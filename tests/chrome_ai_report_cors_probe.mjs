@@ -1,14 +1,16 @@
-// AI 報告可行性探針：真實 Chrome、file:// 開 ai-report-probe.html，確認無效金鑰得到 HTTP 401（不是 CORS／網路／SDK 載入失敗）。
+// AI 報告可行性探針：真實 Chrome、file:// 開探針頁，確認無效金鑰得到 HTTP 401（不是 CORS／網路／SDK 載入失敗）。
+// 預設探 ai-report-probe.html（Anthropic）；第三個參數給 ai-report-probe-openai.html 則探 OpenAI。
 //
-// 用法：node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <work-dir>
+// 用法：node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <work-dir> [probe-page]
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
-const [chromePath, workDir] = process.argv.slice(2);
-if (!chromePath || !workDir) throw new Error('Usage: node chrome_ai_report_cors_probe.mjs <chrome> <work-dir>');
+const [chromePath, workDir, probePage = 'ai-report-probe.html'] = process.argv.slice(2);
+if (!chromePath || !workDir) throw new Error('Usage: node chrome_ai_report_cors_probe.mjs <chrome> <work-dir> [probe-page]');
+if (!/^ai-report-probe(-openai)?\.html$/.test(probePage)) throw new Error(`未知的探針頁：${probePage}`);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cdpPort = Number(process.env.CDP_PORT || 9242);   // 9305–9404 在這台 Windows 被保留
 fs.mkdirSync(workDir, { recursive: true });
@@ -53,10 +55,10 @@ try {
   await send('Page.enable');
   await send('Runtime.enable');
 
-  await send('Page.navigate', { url: pathToFileURL(path.join(root, 'ai-report-probe.html')).href });
+  await send('Page.navigate', { url: pathToFileURL(path.join(root, probePage)).href });
   const code = await poll(() => evaluate("document.readyState === 'complete' && document.body.dataset.probe || ''"), 45000, 'probe result');
   const text = await evaluate("document.getElementById('result').textContent");
-  process.stdout.write(JSON.stringify({ code, text }, null, 2) + '\n');
+  process.stdout.write(JSON.stringify({ page: probePage, code, text }, null, 2) + '\n');
   assert.equal(code, '401', `探針結果應為 401，實際：${code}（${text}）`);
 } finally {
   try { socket?.close(); } catch { /* 忽略 */ }
