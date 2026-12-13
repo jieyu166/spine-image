@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>AI 報告：瀏覽器呼叫 OpenAI API 可行性探針</title>
+<style>
+  body { font-family: 'Microsoft JhengHei', Arial, sans-serif; margin: 20px; max-width: 900px; }
+  .warn { background: #fff7e0; border: 1px solid #f0d58c; border-radius: 6px; padding: 8px 12px; }
+  section { border: 1px solid #ccc; border-radius: 6px; padding: 8px 14px; margin: 14px 0; }
+  pre { white-space: pre-wrap; background: #f4f5f7; padding: 8px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>AI 報告：瀏覽器呼叫 OpenAI API 可行性探針</h1>
+<p class="warn" id="costWarning"><b>注意：</b>第 1 部分用假 key，不會產生費用。第 2 部分「真 key 最小測試」會用你的 OpenAI key 送出一次真正的請求，<b>會產生極小額的真實費用（低於 0.01 美元）</b>；只在醫師自己的電腦上使用，不要在共用電腦上輸入 key。</p>
+
+<section id="fakeSection">
+  <h2>1. 假 key 探針（自動執行，免費）</h2>
+  <p>以無效金鑰（sk-invalid-probe）送出最小請求。顯示 401 代表瀏覽器讀得到 api.openai.com 的錯誤回應；顯示「CORS 或網路錯誤」是已知現象：OpenAI 的錯誤回應（包括這個 401）沒有帶 CORS 標頭，瀏覽器讀不到。只要不是「SDK 載入失敗」，就代表 SDK 載入正常、請求有送出；成功的回應讀不讀得到，請用第 2 部分確認（2026-12-13 已確認讀得到）。</p>
+  <pre id="result">執行中…</pre>
+</section>
+
+<section id="realKeySection">
+  <h2>2. 真 key 最小測試（會產生極小額費用）</h2>
+  <p>確認「成功的回應」在這台電腦的瀏覽器裡讀不讀得到。只送一句很短的英文（不送影像），模型 gpt-6.3-astra，最多回 64 個 token，不保存在 OpenAI（store: false），失敗也不自動重試。</p>
+  <p>
+    <label>OpenAI API Key：
+      <input type="password" id="realKey" autocomplete="off" spellcheck="false" placeholder="sk-…" size="40">
+    </label>
+    <button type="button" id="realKeyBtn">送出最小測試（費用 &lt; 0.01 美元）</button>
+  </p>
+  <p style="color:#666;font-size:13px">key 只存在這個分頁的記憶體，不會儲存；送出後輸入框會清空。</p>
+  <pre id="realResult">尚未測試。</pre>
+</section>
+
+<script>
+// 與 spine-ai-report.html 的 api-client 相同的釘選版本
+const SDK_URL = 'https://cdn.jsdelivr.net/npm/openai@7.74.0/+esm';
+let sdkPromise = null;
+function loadSdk() {
+  if (!sdkPromise) {
+    sdkPromise = import(SDK_URL).then(mod => {
+      const OpenAI = mod.default || mod.OpenAI;
+      if (typeof OpenAI !== 'function') throw new Error('模組未匯出 OpenAI');
+      return OpenAI;
+    });
+    sdkPromise.catch(() => { sdkPromise = null; }); // 載入失敗時下次再試
+  }
+  return sdkPromise;
+}
+// 任何要顯示的文字都先遮蔽：sk- 開頭的字串（含 OpenAI 回應裡半遮的 sk-xxxx****yyyy）與輸入的 key 本身
+function redact(s, key) {
+  let out = String(s == null ? '' : s);
+  if (typeof key === 'string' && key.length >= 4) out = out.split(key).join('[已遮蔽]');
+  return out.replace(/sk-ant-[A-Za-z0-9_\-]*/g, '[已遮蔽]').replace(/(?<![A-Za-z])sk-[A-Za-z0-9_\-*.]*/g, '[已遮蔽]');
+}
+
+// ---------- 1. 假 key 探針 ----------
+(async () => {
+  const out = document.getElementById('result');
+  const show = (code, text) => {
+    document.body.dataset.probe = code;
+    out.textContent = text;
+  };
+  let OpenAI;
+  try {
+    OpenAI = await loadSdk();
+  } catch (e) {
+    show('sdk-load-failed', 'SDK 載入失敗（需要連線到 cdn.jsdelivr.net）：' + redact(e && e.message || e));
+    return;
+  }
+  try {
+    const client = new OpenAI({ apiKey: 'sk-invalid-probe', dangerouslyAllowBrowser: true, maxRetries: 0, timeout: 30000 });
+    await client.responses.create({ model: 'gpt-6.3-astra', input: 'ping', max_output_tokens: 16 });
+    show('unexpected-ok', '非預期：無效金鑰竟然成功');
+  } catch (e) {
+    if (e && e.status === 401) show('401', '401（預期，代表可行）');
+    else if (e && e.status) show('http-' + e.status, 'HTTP ' + e.status + '：' + redact(e.message));
+    else show('cors-or-network', 'CORS 或網路錯誤：' + redact(e && e.message || e));
+  }
+})();
+
+// ---------- 2. 真 key 最小測試 ----------
+// 結果分類（document.body.dataset.realtest）：ok／cors／api-error／other
+const REAL_TEXT = {
+  ok: '成功：瀏覽器讀得到 OpenAI 回應',
+  cors: '被 CORS 擋（或網路不通）：瀏覽器讀不到 OpenAI 的回應',
+  'api-error': 'OpenAI 回錯誤（瀏覽器讀得到錯誤內容）',
+  other: '其他錯誤',
+};
+function responseText(res) {
+  if (res && typeof res.output_text === 'string') return res.output_text;
+  const parts = [];
+  for (const o of (res && res.output) || []) {
+    for (const c of (o && o.content) || []) if (c && c.type === 'output_text' && typeof c.text === 'string') parts.push(c.text);
+  }
+  return parts.join('');
+}
+function isCorsLike(e) {
+  if (!e || Number.isFinite(e.status)) return false;
+  const name = String(e.name || ''), msg = String(e.message || '');
+  return /^APIConnection(Timeout)?Error$/.test(name) || e instanceof TypeError
+    || /connection error|failed to fetch|networkerror|load failed|cors/i.test(msg);
+}
+async function realKeyTest() {
+  const btn = document.getElementById('realKeyBtn'), input = document.getElementById('realKey');
+  const out = document.getElementById('realResult');
+  const show = (code, text) => {
+    document.body.dataset.realtest = code;
+    out.textContent = REAL_TEXT[code] + (text ? '\n' + text : '');
+  };
+  let key = (input.value || '').trim();
+  if (!key) { delete document.body.dataset.realtest; out.textContent = '請先貼上 OpenAI API Key。'; return; }
+  input.value = '';
+  btn.disabled = true; // 避免連點重複付費
+  out.textContent = '送出中…';
+  try {
+    let OpenAI;
+    try { OpenAI = await loadSdk(); } catch (e) {
+      show('other', 'SDK 載入失敗（需要連線到 cdn.jsdelivr.net）：' + redact(e && e.message || e, key));
+      return;
+    }
+    try {
+      const client = new OpenAI({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 0, timeout: 60000 });
+      const res = await client.responses.create({
+        model: 'gpt-6.3-astra',
+        input: 'Reply with OK',
+        max_output_tokens: 64,
+        reasoning: { effort: 'low' },
+        store: false,
+      });
+      const text = responseText(res);
+      const lines = [
+        `回傳文字（前 50 字）：${text ? redact(text.slice(0, 50), key) : '（沒有文字）'}`,
+        `response.model：${redact(res && res.model || '未提供', key)}`,
+        `response.status：${redact(res && res.status || '未提供', key)}`,
+      ];
+      if (res && res.status === 'incomplete') {
+        lines.push(`回應被截斷（${redact(res.incomplete_details && res.incomplete_details.reason || '未提供原因', key)}），但瀏覽器讀得到回應，仍算成功。`);
+      }
+      show('ok', lines.join('\n'));
+    } catch (e) {
+      if (e && Number.isFinite(e.status)) {
+        const code = e.code || (e.error && e.error.code) || '';
+        let hint = '';
+        if (e.status === 404 || code === 'model_not_found') hint = '\n提示：此 API key 的專案可能未啟用 gpt-6.3-astra。';
+        else if (e.status === 401) hint = '\n提示：API Key 無效或已撤銷。';
+        else if (e.status === 429) hint = '\n提示：已達速率上限或額度不足。';
+        show('api-error', `HTTP ${e.status}${code ? '，' + redact(code, key) : ''}：${redact(e.message, key).slice(0, 300)}${hint}`);
+      } else if (isCorsLike(e)) {
+        show('cors', `錯誤訊息：${redact(e && e.message || e, key).slice(0, 300)}\n（瀏覽器的 console 會顯示 CORS 錯誤；瀏覽器無法分辨 CORS 與斷網，若第 1 部分的 SDK 載入成功，多半是 CORS。）`);
+      } else {
+        show('other', `${redact(e && e.name || '', key)}：${redact(e && e.message || e, key).slice(0, 300)}`);
+      }
+    }
+  } finally {
+    key = '';
+    btn.disabled = false;
+  }
+}
+document.getElementById('realKeyBtn').addEventListener('click', realKeyTest);
+</script>
+</body>
+</html>

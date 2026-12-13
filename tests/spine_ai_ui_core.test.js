@@ -180,7 +180,7 @@ test('stageParams：effort／system／schema 來自 prompts，max_tokens 第 1 �
   assert.equal(s1.maxTokens, 32000);
   assert.equal(U.stageParams(prompts, 'stage2', 'claude-opus-5-5', []).maxTokens, 16000);
   assert.equal(U.DEFAULT_MODEL, 'claude-opus-5-5');
-  assert.deepEqual(plain(U.MODELS.map(m => m.id)), ['claude-opus-5-5', 'claude-sonnet-5-5']);
+  assert.deepEqual(plain(U.MODELS.map(m => m.id)), ['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.3-astra']);
 });
 
 // ---------- 椎體、命名、needsManual、報告 ----------
@@ -333,6 +333,44 @@ test('buildExport：method 取該張影像自己的 im.model；servedModels 記�
   const d = plain(U.buildExport(img, 'now'));
   assert.equal(d.annotationReview.method, 'Claude two-stage (claude-sonnet-5-5)');
   assert.deepEqual(d.annotationReview.servedModels, ['claude-sonnet-5-5', 'claude-sonnet-5']);
+});
+
+test('MODELS：第三個選項為 GPT-6.3 Astra（OpenAI）；modelProvider 依 id 分流', () => {
+  assert.deepEqual(plain(U.MODELS.map(m => m.id)), ['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.3-astra']);
+  assert.equal(U.MODELS[2].label, 'GPT-6.3 Astra（OpenAI）');
+  assert.equal(U.DEFAULT_MODEL, 'claude-opus-5-5');
+  for (const m of U.MODELS) assert.equal(U.modelProvider(m.id), m.provider, m.id);
+  assert.equal(U.modelProvider('gpt-6.3-astra'), 'openai');
+  assert.equal(U.modelProvider('claude-opus-5-5'), 'anthropic');
+});
+
+test('buildExport：GPT 跑的影像 method 標為 GPT two-stage，servedModels 記錄實際回應的模型', () => {
+  const img = { role: 'neutral', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: QUAL },
+    imageInfo: null, confirmed: true, confirmedAt: 't', model: 'gpt-6.3-astra',
+    calls: [{ stage: 'stage1', model: 'gpt-6.3-astra' }, { stage: 'stage2', model: 'gpt-6.3-astra' }] };
+  const d = plain(U.buildExport(img, 'now'));
+  assert.equal(d.annotationReview.method, 'GPT two-stage (gpt-6.3-astra)');
+  assert.deepEqual(d.annotationReview.servedModels, ['gpt-6.3-astra']);
+});
+
+test('modelMismatchNote：兩張影像要求的模型不同時給一行提醒；相同或只有一張時為空', () => {
+  assert.equal(U.modelMismatchNote([{ role: 'flexion', model: 'claude-opus-5-5' }, { role: 'extension', model: 'gpt-6.3-astra' }]),
+    '兩張影像使用不同模型：Flexion claude-opus-5-5、Extension gpt-6.3-astra。');
+  assert.equal(U.modelMismatchNote([{ role: 'flexion', model: 'gpt-6.3-astra' }, { role: 'extension', model: 'gpt-6.3-astra' }]), '');
+  assert.equal(U.modelMismatchNote([{ role: 'neutral', model: 'gpt-6.3-astra' }]), '');
+  assert.equal(U.modelMismatchNote([{ role: 'flexion', model: 'gpt-6.3-astra' }, { role: 'extension', model: null }]), '');
+  assert.equal(U.modelMismatchNote([]), '');
+});
+
+test('otherServedModels：OpenAI 帶日期後綴的 snapshot id 不算備援；Claude 維持完全比對', () => {
+  assert.deepEqual(plain(U.otherServedModels({ model: 'gpt-6.3-astra',
+    calls: [{ model: 'gpt-6.3-astra-2026-12-11' }, { model: 'gpt-6.3-astra-20261211' }, { model: 'gpt-6.3-astra' }] })), []);
+  assert.deepEqual(plain(U.otherServedModels({ model: 'gpt-6.3-astra', calls: [{ model: 'gpt-6.3-astra-mini' }, { model: 'gpt-6-astra' }] })),
+    ['gpt-6.3-astra-mini', 'gpt-6-astra']);
+  assert.deepEqual(plain(U.otherServedModels({ model: 'claude-sonnet-5-5', calls: [{ model: 'claude-sonnet-5-5-20260101' }] })),
+    ['claude-sonnet-5-5-20260101']);
+  assert.equal(U.sameServedModel('gpt-6.3-astra-2026-12-11', 'gpt-6.3-astra'), true);
+  assert.equal(U.sameServedModel('gpt-6.3-astra-x', 'gpt-6.3-astra'), false);
 });
 
 test('otherServedModels：只列出與該張要求模型不同的實際回應模型', () => {

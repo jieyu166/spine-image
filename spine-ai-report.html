@@ -75,13 +75,19 @@
     <div class="row hidden" id="rowFlexion"><span class="lbl">Flexion 影像</span><input type="file" id="fileFlexion" accept="image/png,image/jpeg"> <button type="button" id="pasteFlexion">📋 從剪貼簿貼上</button></div>
     <div class="row hidden" id="rowExtension"><span class="lbl">Extension 影像</span><input type="file" id="fileExtension" accept="image/png,image/jpeg"> <button type="button" id="pasteExtension">📋 從剪貼簿貼上</button></div>
     <div class="row">
-      <span class="lbl">API Key</span>
+      <span class="lbl">模型</span>
+      <select id="modelSelect"></select>
+    </div>
+    <div class="row" id="rowAnthropicKey">
+      <span class="lbl">Anthropic API Key</span>
       <input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" size="34">
       <span class="hint">只存在這個分頁的記憶體，不會儲存；關閉或重新整理分頁後需重新輸入。</span>
     </div>
-    <div class="row">
-      <span class="lbl">模型</span>
-      <select id="modelSelect"></select>
+    <div class="row hidden" id="rowOpenaiKey">
+      <span class="lbl">OpenAI API Key</span>
+      <input type="password" id="openaiKey" autocomplete="off" spellcheck="false" placeholder="sk-…" size="34">
+      <span class="hint">只存在這個分頁的記憶體，不會儲存；關閉或重新整理分頁後需重新輸入。GPT 未經本專案評估（提示詞是為 Claude 調的）；
+        OpenAI 的錯誤回應瀏覽器讀不到，失敗時詳細原因請到 OpenAI 後台查看。</span>
     </div>
     <div class="row">
       <button id="startBtn" class="primary">開始標註</button>
@@ -121,6 +127,7 @@
     <h2>4. 報告</h2>
     <div id="reportGate" class="banner warn"></div>
     <div id="reportNotice" class="banner hidden"></div>
+    <div id="reportModels" class="banner warn hidden" role="status"></div>
     <textarea id="reportText" rows="14" spellcheck="false" placeholder="所有影像都完成並按下「節數已確認」後才會產生報告。"></textarea>
     <div id="reportUnchecked" class="banner warn hidden" role="status"></div>
     <div class="row">
@@ -1080,15 +1087,33 @@
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = ReportCore;
 </script>
-<!-- 瀏覽器端 Anthropic SDK 呼叫（node 測試：tests/spine_ai_api_client.test.js）。
-     API Key 只經過 createClient 交給 SDK，不寫入任何儲存、log 或錯誤訊息。 -->
+<!-- 瀏覽器端 API 呼叫：依模型 id 分流到 Anthropic SDK 或 OpenAI SDK（node 測試：tests/spine_ai_api_client.test.js）。
+     API Key 只經過 createClient 交給 SDK，不寫入任何儲存、log 或錯誤訊息。
+     兩條路徑的 callStage 都回傳 { json, usage, model, stopReason, latencyMs }，錯誤都交給 classifyError，
+     所以 pipeline、rules、report 不用知道是哪一家。 -->
 <script id="api-client">
   const ApiClient = (() => {
     'use strict';
     // 與 ai-report-probe.html 相同的釘選版本（file:// 實測可載入）
     const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.20.0/+esm';
+    // 與 ai-report-probe-openai.html 相同的釘選版本
+    const OPENAI_SDK_URL = 'https://cdn.jsdelivr.net/npm/openai@7.74.0/+esm';
     const BETAS = ['server-side-fallback-2026-07-01'];
-    const KINDS = ['auth', 'rate', 'network', 'refusal', 'truncated', 'invalid_json', 'other'];
+    const KINDS = ['auth', 'rate', 'network', 'timeout', 'refusal', 'truncated', 'invalid_json', 'internal', 'other'];
+    // OpenAI：推理 token 也算在 max_output_tokens 內，所以比 Claude 版多給 50%（模型上限 128000）
+    const OPENAI_OUTPUT_FACTOR = 1.5;
+    const OPENAI_MAX_OUTPUT = 128000;
+    // 非串流呼叫：推理 high 可能要好幾分鐘；SDK 不自動重試（重試＝再付費一次，由醫師決定）
+    const OPENAI_TIMEOUT_MS = 20 * 60 * 1000;
+    // detail:'original'：每 32x32 px 一個 patch，單張超過 30000 patches 會被 OpenAI 拒絕
+    const OPENAI_PATCH = 32;
+    const OPENAI_MAX_PATCHES = 30000;
+    // 實測（2026-12-13）：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器讀不到，只看得到 Connection error
+    const OPENAI_UNREADABLE_TEXT = '無法讀取 OpenAI 的回應。可能原因：API key 無效、專案未開通 gpt-6.3-astra、額度不足、'
+      + '請求格式不被 OpenAI 接受，或網路中斷（OpenAI 的錯誤回應瀏覽器無法讀取，詳細原因請到 OpenAI 後台的 Logs 頁面查看）。';
+    const OPENAI_TIMEOUT_TEXT = 'OpenAI 回應逾時。這次請求可能已經計費；按「重試這張」會重新送出並再次收費。';
+    // 嚴格結構化輸出的巢狀上限（OpenAI 文件：最多 10 層）
+    const OPENAI_MAX_NESTING = 10;
 
     class StageError extends Error {
       constructor(kind, message, extra) {
@@ -1099,18 +1124,27 @@
       }
     }
 
-    async function createClient(apiKey, importFn = (u) => import(u)) {
+    // gpt-* 走 OpenAI，其餘走 Anthropic
+    function providerOf(model) {
+      return typeof model === 'string' && /^gpt-/i.test(model.trim()) ? 'openai' : 'anthropic';
+    }
+
+    async function createClient(apiKey, importFn = (u) => import(u), provider = 'anthropic') {
+      const openai = provider === 'openai';
       const key = typeof apiKey === 'string' ? apiKey.trim() : '';
-      if (!key) throw new StageError('auth', 'missing api key');
-      let Anthropic;
+      if (!key) throw new StageError('auth', 'missing api key', { provider });
+      let Ctor;
       try {
-        const mod = await importFn(SDK_URL);
-        Anthropic = mod && (mod.default || mod.Anthropic);
+        const mod = await importFn(openai ? OPENAI_SDK_URL : SDK_URL);
+        Ctor = mod && (mod.default || (openai ? mod.OpenAI : mod.Anthropic));
       } catch (e) {
-        throw new StageError('sdk', 'sdk load failed');
+        throw new StageError('sdk', 'sdk load failed', { provider });
       }
-      if (typeof Anthropic !== 'function') throw new StageError('sdk', 'sdk has no Anthropic export');
-      return new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+      if (typeof Ctor !== 'function') throw new StageError('sdk', 'sdk has no client export', { provider });
+      if (openai) {
+        return new Ctor({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 0, timeout: OPENAI_TIMEOUT_MS });
+      }
+      return new Ctor({ apiKey: key, dangerouslyAllowBrowser: true });
     }
 
     // 與 llm_eval/run_two_stage.py _request() 相同；不送 thinking（Opus 5.5 預設 adaptive）
@@ -1126,9 +1160,217 @@
       };
     }
 
+    // ---------- OpenAI strict 結構化輸出 ----------
+    // 送 OpenAI 前才轉換；不改動輸入（同一份 schema 也要送 Claude）。
+    // 每層 object：所有屬性列入 required、additionalProperties:false；原本可選的屬性改成可為 null。
+    const UNSUPPORTED = ['allOf', 'oneOf', 'not', 'if', 'then', 'else', 'dependentRequired', 'dependentSchemas',
+      'patternProperties', 'unevaluatedProperties', 'propertyNames', 'prefixItems'];
+    function nullable(s) {
+      if (s.$ref || s.anyOf) {
+        const opts = s.anyOf ? s.anyOf.slice() : [{ $ref: s.$ref }];
+        if (!opts.some(o => o && o.type === 'null')) opts.push({ type: 'null' });
+        const out = { ...s, anyOf: opts };
+        delete out.$ref;
+        return out;
+      }
+      const out = { ...s };
+      if (typeof s.type === 'string') out.type = s.type === 'null' ? 'null' : [s.type, 'null'];
+      else if (Array.isArray(s.type)) out.type = s.type.includes('null') ? s.type.slice() : [...s.type, 'null'];
+      else throw new Error('toStrictSchema：可選屬性缺少 type，無法改成可為 null');
+      if (Array.isArray(s.enum) && !s.enum.includes(null)) out.enum = [...s.enum, null];
+      return out;
+    }
+    // depth：根層為 1，每進一層 properties 或 items 加 1（anyOf 的選項與 $defs 不另加層）
+    function strictNode(s, where, depth = 1) {
+      if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error(`toStrictSchema：${where} 不是 schema 物件`);
+      if (depth > OPENAI_MAX_NESTING) throw new Error(`toStrictSchema：${where} 超過 OpenAI strict 的巢狀上限 ${OPENAI_MAX_NESTING} 層`);
+      for (const k of UNSUPPORTED) if (k in s) throw new Error(`toStrictSchema：${where} 使用 OpenAI strict 不支援的 ${k}`);
+      const out = { ...s };
+      const isObject = s.type === 'object' || (Array.isArray(s.type) && s.type.includes('object')) || s.properties;
+      if (isObject) {
+        const props = s.properties || {};
+        const req = new Set(Array.isArray(s.required) ? s.required : []);
+        if (s.additionalProperties && s.additionalProperties !== false) {
+          throw new Error(`toStrictSchema：${where} 的 additionalProperties 不是 false，OpenAI strict 不支援`);
+        }
+        out.properties = {};
+        for (const [name, sub] of Object.entries(props)) {
+          const conv = strictNode(sub, `${where}.properties.${name}`, depth + 1);
+          out.properties[name] = req.has(name) ? conv : nullable(conv);
+        }
+        out.required = Object.keys(props);
+        out.additionalProperties = false;
+      }
+      if (s.items) out.items = strictNode(s.items, `${where}.items`, depth + 1);
+      if (Array.isArray(s.anyOf)) out.anyOf = s.anyOf.map((x, i) => strictNode(x, `${where}.anyOf[${i}]`, depth));
+      for (const defs of ['$defs', 'definitions']) {
+        if (s[defs]) {
+          out[defs] = {};
+          // $ref 可能從任何深度引用，保守地從被引用處（至少第 2 層）起算
+          for (const [name, sub] of Object.entries(s[defs])) out[defs][name] = strictNode(sub, `${where}.${defs}.${name}`, depth + 1);
+        }
+      }
+      return out;
+    }
+    function toStrictSchema(schema) {
+      if (!schema || schema.type !== 'object') throw new Error('toStrictSchema：根層必須是 object');
+      if (schema.anyOf) throw new Error('toStrictSchema：根層不可以是 anyOf');
+      return strictNode(JSON.parse(JSON.stringify(schema)), '#');
+    }
+
+    // OpenAI 回傳的 null：只刪除 toStrictSchema 改成可為 null 的欄位（原本可選、未列在 required），
+    // 視同欄位不存在，讓 validateStage1／validateStage2 照常運作。原本就允許 null 的欄位（stage2 的角點）保留。
+    function denullOptional(value, schema, root = schema) {
+      if (!schema || typeof schema !== 'object' || value === null || typeof value !== 'object') return value;
+      let s = schema;
+      for (let guard = 0; s && s.$ref && guard < 20; guard++) {
+        const m = /^#\/(\$defs|definitions)\/(.+)$/.exec(s.$ref);
+        s = m && root[m[1]] ? root[m[1]][m[2]] : null;
+      }
+      if (!s) return value;
+      if (Array.isArray(value)) return s.items ? value.map(v => denullOptional(v, s.items, root)) : value;
+      if (Array.isArray(s.anyOf)) {
+        const objOpt = s.anyOf.find(o => o && (o.$ref || o.properties || o.type === 'object'));
+        return objOpt ? denullOptional(value, objOpt, root) : value;
+      }
+      if (!s.properties) return value;
+      const req = new Set(Array.isArray(s.required) ? s.required : []);
+      const out = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (v === null && !req.has(k) && Object.prototype.hasOwnProperty.call(s.properties, k)) continue;
+        out[k] = s.properties[k] ? denullOptional(v, s.properties[k], root) : v;
+      }
+      return out;
+    }
+
+    // ---------- OpenAI 影像 ----------
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    function b64Bytes(s, n) {
+      const out = [];
+      let buf = 0, bits = 0;
+      for (let i = 0; i < s.length && out.length < n; i++) {
+        const v = B64.indexOf(s[i]);
+        if (v < 0) break;
+        buf = (buf << 6) | v; bits += 6;
+        if (bits >= 8) { bits -= 8; out.push((buf >> bits) & 0xff); }
+      }
+      return out;
+    }
+    // PNG 的 IHDR：位元組 16–23 是寬、高（big-endian）
+    function pngSize(b64) {
+      const b = b64Bytes(String(b64 || ''), 24);
+      if (b.length < 24 || b[0] !== 0x89 || b[1] !== 0x50 || b[2] !== 0x4e || b[3] !== 0x47) return null;
+      const u32 = i => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+      return { width: u32(16), height: u32(20) };
+    }
+    const openAIPatches = (w, h) => Math.ceil(w / OPENAI_PATCH) * Math.ceil(h / OPENAI_PATCH);
+    // Anthropic 內容區塊（UiCore.imageBlock／text）→ Responses API 的 input_image／input_text
+    function toOpenAIContent(content) {
+      return (content || []).map(b => {
+        if (b && b.type === 'text') return { type: 'input_text', text: b.text };
+        if (b && b.type === 'image' && b.source && b.source.type === 'base64') {
+          const size = pngSize(b.source.data);
+          if (!size) throw new StageError('image_limit', 'image size unreadable', { provider: 'openai' });
+          const patches = openAIPatches(size.width, size.height);
+          // 超過時報錯，不讓 OpenAI 自行縮小或拒絕
+          if (patches > OPENAI_MAX_PATCHES) {
+            throw new StageError('image_limit', 'too many patches', { provider: 'openai', width: size.width, height: size.height, patches });
+          }
+          return { type: 'input_image', image_url: `data:${b.source.media_type || 'image/png'};base64,${b.source.data}`, detail: 'original' };
+        }
+        throw new StageError('other', 'unsupported content block', { provider: 'openai' });
+      });
+    }
+    function buildOpenAIRequest({ model, effort, system, content, schema, maxTokens = 16000 }) {
+      return {
+        model,
+        instructions: system,
+        input: [{ role: 'user', content: toOpenAIContent(content) }],
+        reasoning: { effort },
+        max_output_tokens: Math.min(OPENAI_MAX_OUTPUT, Math.ceil(maxTokens * OPENAI_OUTPUT_FACTOR)),
+        text: { format: { type: 'json_schema', name: 'spine_stage', schema: toStrictSchema(schema), strict: true } },
+        store: false, // 不把這次請求存成可再取用的 response 物件
+      };
+    }
+    function openAIText(res) {
+      if (res && typeof res.output_text === 'string' && res.output_text) return res.output_text;
+      const parts = [];
+      for (const o of (res && Array.isArray(res.output) ? res.output : [])) {
+        for (const c of (o && Array.isArray(o.content) ? o.content : [])) {
+          if (c && c.type === 'output_text' && typeof c.text === 'string') parts.push(c.text);
+        }
+      }
+      return parts.length ? parts.join('') : null;
+    }
+
     const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 
+    // responses.create 拋出的錯誤 → 分類：
+    //   有 HTTP status（目前瀏覽器讀不到，保留給將來或測試）→ 原樣交給 classifyError
+    //   逾時 → openai_timeout（可能已計費）
+    //   Connection error／CORS／斷網（瀏覽器無法分辨）→ openai_unreadable，統一一句話
+    //   其他（TypeError 等程式錯誤）→ internal，不算連線問題
+    function isTimeoutError(e) {
+      const name = String((e && e.name) || ''), msg = String((e && e.message) || '');
+      return /^APIConnectionTimeoutError$|^TimeoutError$/.test(name) || /timed? ?out/i.test(msg);
+    }
+    function isConnectionError(e) {
+      const name = String((e && e.name) || ''), msg = String((e && e.message) || '');
+      return name === 'APIConnectionError' || /connection error|failed to fetch|networkerror|network error|load failed|cors/i.test(msg);
+    }
+    function openAICallError(e) {
+      if (e && typeof e === 'object' && Number.isFinite(e.status)) {
+        try { e.provider = 'openai'; } catch (_) { /* 唯讀就算了 */ }
+        return e;
+      }
+      if (isTimeoutError(e)) return new StageError('openai_timeout', 'openai timeout', { provider: 'openai' });
+      if (isConnectionError(e)) return new StageError('openai_unreadable', 'openai response unreadable', { provider: 'openai' });
+      return new StageError('internal', 'internal error', { provider: 'openai', errorName: safeWord(e && e.name) || 'Error' });
+    }
+
+    async function callOpenAIStage(client, params) {
+      const req = buildOpenAIRequest(params);
+      const t0 = nowMs();
+      let res;
+      try {
+        res = await client.responses.create(req);
+      } catch (e) {
+        throw openAICallError(e);
+      }
+      const info = {
+        usage: (res && res.usage) || {},
+        model: (res && res.model) || null,
+        stopReason: (res && res.status) || null,
+        latencyMs: Math.round(nowMs() - t0),
+      };
+      const extra = { provider: 'openai', ...info };
+      if (info.stopReason === 'incomplete') {
+        const reason = res.incomplete_details && res.incomplete_details.reason;
+        if (reason === 'content_filter') {
+          throw new StageError('refusal', 'content_filter', { ...extra, stopDetails: { category: 'content_filter', explanation: '' } });
+        }
+        throw new StageError('truncated', 'max_output_tokens', extra);
+      }
+      if (info.stopReason === 'failed') {
+        throw new StageError('api_failed', 'response failed', { ...extra, apiMessage: (res.error && res.error.message) || '' });
+      }
+      // completed 以外的狀態（cancelled、queued、in_progress 或沒給）都不是完成的回應
+      if (info.stopReason !== 'completed') {
+        throw new StageError('openai_status', 'unexpected response status', { ...extra, responseStatus: safeWord(info.stopReason) || '未提供' });
+      }
+      for (const o of (res && Array.isArray(res.output) ? res.output : [])) {
+        const r = (o && Array.isArray(o.content) ? o.content : []).find(c => c && c.type === 'refusal');
+        if (r) throw new StageError('refusal', 'refusal', { ...extra, stopDetails: { category: 'refusal', explanation: String(r.refusal || '') } });
+      }
+      const text = openAIText(res);
+      if (typeof text !== 'string') throw new StageError('invalid_json', 'no output_text', extra);
+      let json;
+      try { json = JSON.parse(text); } catch (e) { throw new StageError('invalid_json', 'unparseable JSON', extra); }
+      return { json: denullOptional(json, params.schema), ...info };
+    }
+
     async function callStage(client, params) {
+      if (providerOf(params && params.model) === 'openai') return callOpenAIStage(client, params);
       const req = buildRequest(params);
       const t0 = nowMs();
       let msg;
@@ -1159,40 +1401,79 @@
       return { json, ...info };
     }
 
+    // sk-ant-…、sk-proj-…、sk-…，以及 OpenAI 錯誤訊息裡半遮的 sk-xxxx****yyyy
     function redact(s, secrets) {
-      let out = String(s == null ? '' : s).replace(/sk-ant-[A-Za-z0-9_\-]*/g, '[已遮蔽]');
+      let out = String(s == null ? '' : s);
       for (const k of secrets || []) {
         if (typeof k === 'string' && k.length >= 4) out = out.split(k).join('[已遮蔽]');
       }
+      out = out.replace(/sk-ant-[A-Za-z0-9_\-]*/g, '[已遮蔽]'); // Anthropic key：不論前面是什麼字元都遮
+      // 一般 sk-：前面是字母不算（risk-free）；含 * 與 .（半遮的 sk-xxxx****yyyy、sk-abc1...wxyz）
+      out = out.replace(/(?<![A-Za-z])sk-[A-Za-z0-9_\-*.]*/g, '[已遮蔽]');
       return out.slice(0, 300);
     }
     const safeWord = (s, n = 40) => (typeof s === 'string' && /^[A-Za-z0-9_.\-]+$/.test(s) ? s.slice(0, n) : '');
 
-    // userMessage 只由固定字串與狀態碼／類別組成，不引用原始錯誤訊息；detail 為遮蔽後的 API 說明
-    function classifyError(err, secrets = []) {
+    // userMessage 只由固定字串與狀態碼／類別組成，不引用原始錯誤訊息；detail 為遮蔽後的 API 說明。
+    // provider 未給時取錯誤物件上的 provider（OpenAI 路徑會標上），否則視為 Anthropic。
+    function classifyError(err, secrets = [], provider) {
       const e = typeof err === 'string' ? { message: err } : (err && typeof err === 'object' ? err : {});
+      const pv = provider || (e.provider === 'openai' ? 'openai' : 'anthropic');
+      const openai = pv === 'openai';
+      const vendor = openai ? 'OpenAI' : 'Anthropic';
       const message = typeof e.message === 'string' ? e.message : '';
       const name = typeof e.name === 'string' ? e.name : '';
       const status = Number.isFinite(e.status) ? e.status : null;
       const inner = e.error && typeof e.error === 'object' ? e.error : null;
       const type = safeWord(e.type) || safeWord(inner && inner.error && inner.error.type)
         || (inner && inner.type !== 'error' ? safeWord(inner.type) : '');
+      const code = safeWord(e.code) || safeWord(inner && inner.code) || safeWord(inner && inner.error && inner.error.code);
       const apiMsg = inner && inner.error && typeof inner.error.message === 'string' ? inner.error.message
         : (inner && typeof inner.message === 'string' ? inner.message : '');
       const out = (kind, userMessage, detail = '') => ({ kind, userMessage, detail: redact(detail, secrets) });
 
       if (e.kind === 'sdk') {
-        return out('network', '無法載入 Anthropic SDK（需要連線到 cdn.jsdelivr.net），請確認網路後重試。');
+        return out('network', `無法載入 ${vendor} SDK（需要連線到 cdn.jsdelivr.net），請確認網路後重試。`);
       }
+      if (e.kind === 'openai_unreadable') return out('network', OPENAI_UNREADABLE_TEXT);
+      if (e.kind === 'openai_timeout') return out('timeout', OPENAI_TIMEOUT_TEXT);
+      if (e.kind === 'openai_status') return out('other', `OpenAI 回應狀態異常（${safeWord(e.responseStatus) || '未提供'}），回應沒有完成，請重試。`);
+      if (e.kind === 'internal') return out('internal', `頁面程式內部錯誤（${safeWord(e.errorName) || 'Error'}），不是連線問題；請重新整理頁面後重試，若一再發生請回報。`);
+      if (e.kind === 'image_limit') {
+        const dims = Number.isFinite(e.width) && Number.isFinite(e.height) ? `（${e.width}x${e.height}，${e.patches} patches）` : '';
+        return out('other', `影像超過 OpenAI original 模式的 ${OPENAI_MAX_PATCHES.toLocaleString('en-US')} patches 上限或無法判讀尺寸${dims}，未送出。`);
+      }
+      if (e.kind === 'api_failed') return out('other', 'OpenAI 回報這次請求失敗，請重試。', typeof e.apiMessage === 'string' ? e.apiMessage : '');
       if (e.kind === 'refusal') {
         const sd = e.stopDetails || {};
         const cat = safeWord(sd.category);
         return out('refusal', `模型拒絕回應（類別：${cat || '未提供'}）。可改用另一個模型重試，或改為人工標註。`,
           typeof sd.explanation === 'string' ? sd.explanation : '');
       }
-      if (e.kind === 'truncated') return out('truncated', '回應超過 max_tokens 被截斷，請重試；若一再發生請改用另一個模型。');
+      if (e.kind === 'truncated') {
+        return out('truncated', openai
+          ? '回應超過 max_output_tokens（含推理 token）被截斷，請重試；若一再發生請改用另一個模型。'
+          : '回應超過 max_tokens 被截斷，請重試；若一再發生請改用另一個模型。');
+      }
       if (e.kind === 'invalid_json') return out('invalid_json', '回應不是可解析的 JSON，請重試。');
-      if (e.kind === 'auth' && !status) return out('auth', '請先輸入 API Key。');
+      if (e.kind === 'auth' && !status) return out('auth', `請先輸入 ${vendor} API Key。`);
+
+      if (openai) {
+        // 目前瀏覽器讀不到 OpenAI 的錯誤回應；這些分支在讀得到時（或測試）才會用到
+        if (status === 401) return out('auth', 'OpenAI API Key 無效或已撤銷，請確認後重新輸入。');
+        if (status === 404 || code === 'model_not_found') return out('auth', '此 API key 的專案可能未啟用 gpt-6.3-astra。');
+        if (status === 403) return out('auth', '這組 OpenAI API Key 沒有權限：此 API key 的專案可能未啟用 gpt-6.3-astra，或所在地區不支援。');
+        if (status === 429 && /quota|credit|spend_limit/i.test(code || type)) {
+          return out('rate', 'OpenAI 帳戶額度不足或已達支出上限，重試無效，請到 OpenAI 後台確認。');
+        }
+        if (status === 429) return out('rate', '已達 OpenAI API 速率上限，請稍候一分鐘再試。');
+        if (status && status >= 500) return out('other', `OpenAI 伺服器錯誤（HTTP ${status}），請稍後重試。`, apiMsg);
+        if (status) return out('other', `OpenAI API 拒絕這次請求（HTTP ${status}${code ? '，' + code : ''}）。`, apiMsg);
+        if (isTimeoutError(e)) return out('timeout', OPENAI_TIMEOUT_TEXT);
+        if (isConnectionError(e)) return out('network', OPENAI_UNREADABLE_TEXT);
+        const n = safeWord(name);
+        return out('internal', `頁面程式內部錯誤${n ? '（' + n + '）' : ''}，不是連線問題；請重新整理頁面後重試，若一再發生請回報。`);
+      }
 
       if (status === 401 || type === 'authentication_error') return out('auth', 'API Key 無效或已撤銷，請確認後重新輸入。');
       if (status === 403 || type === 'permission_error') return out('auth', '這組 API Key 沒有使用所選模型的權限。');
@@ -1211,7 +1492,9 @@
       return out('other', `發生未預期的錯誤${n ? '（' + n + '）' : ''}，請重試。`);
     }
 
-    return { SDK_URL, BETAS, KINDS, StageError, createClient, buildRequest, callStage, classifyError, redact };
+    return { SDK_URL, OPENAI_SDK_URL, BETAS, KINDS, OPENAI_MAX_PATCHES, OPENAI_TIMEOUT_MS, OPENAI_UNREADABLE_TEXT, OPENAI_TIMEOUT_TEXT, OPENAI_MAX_NESTING,
+      StageError, providerOf, createClient, buildRequest, buildOpenAIRequest, toStrictSchema, denullOptional,
+      pngSize, openAIPatches, toOpenAIContent, callStage, classifyError, redact };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = ApiClient;
 </script>
@@ -1224,9 +1507,13 @@
     const EPS = 1e-9;
     const DEFAULT_MODEL = 'claude-opus-5-5';
     const MODELS = [
-      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5（預設）' },
-      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5（較快、較便宜）' },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5（預設）', provider: 'anthropic' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5（較快、較便宜）', provider: 'anthropic' },
+      // 未經本專案評估；提示詞是為 Claude 調的
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra（OpenAI）', provider: 'openai' },
     ];
+    // 與 ApiClient.providerOf 相同的規則：gpt-* 走 OpenAI
+    const modelProvider = id => (typeof id === 'string' && /^gpt-/i.test(id.trim()) ? 'openai' : 'anthropic');
     const MAX_TOKENS = { stage1: 32000, stage2: 16000 }; // R13
     const STEPS = { panorama: 200, anchor: 100, crop: 25 };
     const REPORT_ORDER = ['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1'];
@@ -1517,8 +1804,20 @@
       for (const c of calls || []) if (c && typeof c.model === 'string' && c.model && !out.includes(c.model)) out.push(c.model);
       return out;
     }
+    // OpenAI 可能回帶日期的 snapshot id（例如 gpt-6.3-astra-2026-12-11），那是同一個模型，不是備援
+    function sameServedModel(served, requested) {
+      if (served === requested) return true;
+      if (modelProvider(requested) !== 'openai' || typeof served !== 'string') return false;
+      return served.startsWith(requested + '-') && /^(\d{4}-\d{2}-\d{2}|\d{8})$/.test(served.slice(requested.length + 1));
+    }
+    // 兩張模式下兩張影像要求的模型不同（例如換模型後只重試其中一張）：給報告區的一行提醒；相同時回傳空字串
+    function modelMismatchNote(images) {
+      const list = (images || []).filter(im => im && typeof im.model === 'string' && im.model);
+      if (new Set(list.map(im => im.model)).size < 2) return '';
+      return '兩張影像使用不同模型：' + list.map(im => `${ROLE_TEXT[im.role] || im.role} ${im.model}`).join('、') + '。';
+    }
     function otherServedModels(im) {
-      return servedModels(im && im.calls).filter(m => m !== (im && im.model));
+      return servedModels(im && im.calls).filter(m => !sameServedModel(m, im && im.model));
     }
     function buildExport(im, exportDate) {
       const P = PipelineCore;
@@ -1529,6 +1828,8 @@
         hasImplant: hw.length > 0, implantNote: hw.map(h => h.description).join('; '),
       });
       data.annotationReview.servedModels = servedModels(im.calls);
+      // pipeline-core 的 method 寫死 Claude；GPT 跑的改標 GPT two-stage
+      if (modelProvider(im.model) === 'openai') data.annotationReview.method = 'GPT two-stage (' + im.model + ')';
       return data;
     }
 
@@ -1780,7 +2081,7 @@
       return `新增 ${name}：請點${CORNER_LABEL[`${end}.${side}`]}（${doneCount + 1}/${req.length}）；Esc 取消`;
     }
 
-    return { EPS, DEFAULT_MODEL, MODELS, MAX_TOKENS, STEPS, roundHalfEven,
+    return { EPS, DEFAULT_MODEL, MODELS, modelProvider, sameServedModel, modelMismatchNote, MAX_TOKENS, STEPS, roundHalfEven,
       defaultMasksPx, normalizeRect, maskAt, fitsApi, renderSize, stage1Plan, stage2Plan, gridTicks, gridFontSize,
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
       stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
@@ -1795,6 +2096,8 @@
      測試掛勾：window.__SPINE_AI_MOCK__ = { respond: async (request, meta) => message }
        request 為實際要送給 API 的完整請求物件，meta = { stage:'stage1'|'stage2', imageIndex, role }；
        回傳仿 Anthropic Message 的物件（content、stop_reason、stop_details、usage、model），或拋出仿 SDK 的錯誤。
+       選 GPT 模型時 meta.provider === 'openai'，request 為 Responses API 請求（input、image_url），
+       要回傳仿 OpenAI Response 的物件（status、output、usage、model）；Anthropic 時 meta.provider === 'anthropic'。
        設定後不載入 SDK、不需要 API Key；每次呼叫時才讀取，所以可在頁面載入後再設定。
      window.SpineAiApp 提供 snapshot() 與幾個操作函式，供測試檢查狀態。 -->
 <script id="app-main">
@@ -2074,13 +2377,25 @@
   function clientFor(client, meta) {
     const mock = mockHook();
     if (!mock) return client;
-    return { beta: { messages: { stream: req => ({ finalMessage: () => mock.respond(req, meta) }) } } };
+    return {
+      beta: { messages: { stream: req => ({ finalMessage: () => mock.respond(req, { ...meta, provider: 'anthropic' }) }) } },
+      responses: { create: async req => mock.respond(req, { ...meta, provider: 'openai' }) },
+    };
   }
-  async function makeClient() {
-    if (mockHook()) return { client: null, secrets: [] };
-    const key = $('apiKey').value || '';
-    if (!key.trim()) throw new ApiClient.StageError('auth', 'missing api key');
-    return { client: await ApiClient.createClient(key), secrets: [key, key.trim()] };
+  const keyInputId = provider => (provider === 'openai' ? 'openaiKey' : 'apiKey');
+  // 兩個 key 都列入遮蔽清單，不論這次用哪一家
+  const allSecrets = () => ['apiKey', 'openaiKey'].flatMap(id => { const v = $(id).value || ''; return [v, v.trim()]; });
+  async function makeClient(provider) {
+    if (mockHook()) return { client: null, secrets: allSecrets() };
+    const key = $(keyInputId(provider)).value || '';
+    if (!key.trim()) throw new ApiClient.StageError('auth', 'missing api key', { provider });
+    return { client: await ApiClient.createClient(key, undefined, provider), secrets: allSecrets() };
+  }
+  // 選 GPT 時顯示 OpenAI key 欄，其餘顯示 Anthropic key 欄；兩欄各自保留，切換時不互相覆蓋
+  function renderKeyRows() {
+    const openai = UiCore.modelProvider($('modelSelect').value) === 'openai';
+    $('rowOpenaiKey').classList.toggle('hidden', !openai);
+    $('rowAnthropicKey').classList.toggle('hidden', openai);
   }
 
   class LocalError extends Error {
@@ -2134,7 +2449,7 @@
       im.status = 'failed';
       if (e && e.local) im.error = { kind: 'other', userMessage: e.userMessage, detail: ApiClient.redact(e.detail || '', secrets) };
       else {
-        im.error = ApiClient.classifyError(e, secrets);
+        im.error = ApiClient.classifyError(e, secrets, UiCore.modelProvider(model));
         if (e && e.kind === 'refusal') im.error.stopDetails = e.stopDetails || null;
       }
     } finally {
@@ -2173,8 +2488,9 @@
     renderAll();
     let made = null, timer = null;
     try {
-      try { made = await makeClient(); } catch (e) {
-        setGlobalError(ApiClient.classifyError(e, [$('apiKey').value || '']));
+      const provider = UiCore.modelProvider(state.runModel);
+      try { made = await makeClient(provider); } catch (e) {
+        setGlobalError(ApiClient.classifyError(e, allSecrets(), provider));
         return;
       }
       // I1／R21a：等待 SDK 載入時遮罩可能被改；送出前（同步、緊接著建立塗黑影像）再檢查一次
@@ -2213,6 +2529,9 @@
       txt.textContent = `完成：第 1 階段 ${sec(c1 && c1.latencyMs)}、第 2 階段 ${sec(c2 && c2.latencyMs)}；`
         + `輸入 ${tin.toLocaleString()}／輸出 ${tout.toLocaleString()} tokens。`;
       txt.textContent += `（要求模型 ${im.model}）`;
+      // 同一模型但實際 id 不同（OpenAI 帶日期的 snapshot）：照實記錄，不算備援
+      const sameButDated = UiCore.servedModels(im.calls).filter(m => m !== im.model && UiCore.sameServedModel(m, im.model));
+      if (sameButDated.length) txt.textContent += `（實際回應 ${sameButDated.join('、')}）`;
       const served = UiCore.otherServedModels(im);
       if (served.length) txt.textContent += `（部分由備援模型 ${served.join('、')} 回應）`;
     } else if (im.status === 'failed') {
@@ -2892,6 +3211,9 @@
     $('exportBtn').disabled = !v.exportEnabled;
     $('regenBtn').classList.toggle('hidden', !v.showRegen);
     $('keepBtn').classList.toggle('hidden', !v.showKeep);
+    const modelNote = UiCore.modelMismatchNote(list.filter(im => im.status === 'done' || im.status === 'failed'));
+    $('reportModels').textContent = modelNote;
+    $('reportModels').classList.toggle('hidden', !modelNote);
     // I4b：報告未涵蓋的椎體與節段，列在複製鈕上方
     state.unchecked = composed ? composed.unchecked : [];
     const box = $('reportUnchecked');
@@ -2988,6 +3310,8 @@
     $('modelSelect').appendChild(o);
   }
   $('modelSelect').value = UiCore.DEFAULT_MODEL;
+  $('modelSelect').addEventListener('change', renderKeyRows);
+  renderKeyRows();
   for (const id of ['modeSingle', 'modeDynamic']) {
     $(id).addEventListener('change', e => {
       if (state.running) {
@@ -3046,9 +3370,10 @@
     snapshot() {
       return JSON.parse(JSON.stringify({
         mode: state.mode, pasteTarget: pasteTarget(), fileInputs: { neutral: $('fileNeutral').value, flexion: $('fileFlexion').value, extension: $('fileExtension').value },
+        keyRows: { anthropic: !$('rowAnthropicKey').classList.contains('hidden'), openai: !$('rowOpenaiKey').classList.contains('hidden') },
         active: state.active, adding: state.adding ? { name: state.adding.name, done: state.adding.done } : null, tool: state.tool, running: state.running, runModel: state.runModel,
         globalError: state.globalError, reportText: $('reportText').value, reportDirty: state.reportDirty,
-        reportCarried: state.reportCarried, reportNotice: $('reportNotice').textContent,
+        reportCarried: state.reportCarried, reportNotice: $('reportNotice').textContent, reportModelsText: $('reportModels').textContent,
         reportGateClass: $('reportGate').className, reportGateText: $('reportGate').textContent,
         unchecked: state.unchecked, uncheckedText: $('reportUnchecked').textContent,
         uncheckedVisible: !$('reportUnchecked').classList.contains('hidden'),
