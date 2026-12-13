@@ -64,7 +64,7 @@
       <label><input type="radio" name="mode" id="modeSingle" value="single" checked> 單張側照（neutral）</label>
       <label><input type="radio" name="mode" id="modeDynamic" value="dynamic"> 兩張（flexion＋extension）</label>
     </div>
-    <div class="row"><span class="lbl"></span><span class="hint">可上傳檔案，或在頁面上按 Ctrl+V 貼上截圖</span></div>
+    <div class="row"><span class="lbl"></span><span class="hint">可上傳檔案，或在頁面上按 Ctrl+V 貼上截圖（若游標在輸入框內，請先點頁面空白處再貼上）</span></div>
     <div class="row" id="rowNeutral"><span class="lbl">側照影像</span><input type="file" id="fileNeutral" accept="image/png,image/jpeg"> <button type="button" id="pasteNeutral">📋 從剪貼簿貼上</button></div>
     <div class="row hidden" id="rowFlexion"><span class="lbl">Flexion 影像</span><input type="file" id="fileFlexion" accept="image/png,image/jpeg"> <button type="button" id="pasteFlexion">📋 從剪貼簿貼上</button></div>
     <div class="row hidden" id="rowExtension"><span class="lbl">Extension 影像</span><input type="file" id="fileExtension" accept="image/png,image/jpeg"> <button type="button" id="pasteExtension">📋 從剪貼簿貼上</button></div>
@@ -1786,14 +1786,15 @@
   }
 
   async function loadFile(role, file) {
-    if (!file) return;
-    if (state.running) { setGlobalError({ userMessage: '標註進行中，請等完成後再換影像。' }); return; }
+    if (!file) return false;
+    if (state.running) { setGlobalError({ userMessage: '標註進行中，請等完成後再換影像。' }); return false; }
     if (!/^image\/(png|jpeg)$/.test(file.type || '') && !/\.(png|jpe?g)$/i.test(file.name || '')) {
       setGlobalError({ userMessage: '只支援 PNG 或 JPG 影像。' });
-      return;
+      return false;
     }
     applyStudyChange(); // C1：新影像＝新的一份檢查
     const url = URL.createObjectURL(file);
+    let ok = false;
     try {
       const img = new Image();
       img.src = url;
@@ -1805,12 +1806,14 @@
       state.tool = 'mask';
       state.placing = null;
       setGlobalError(null);
+      ok = true;
     } catch (e) {
       setGlobalError({ userMessage: '影像無法開啟，請確認檔案是 PNG 或 JPG。' });
     } finally {
       URL.revokeObjectURL(url);
     }
     renderAll();
+    return ok;
   }
 
   // ---------- 剪貼簿貼上（走同一個 loadFile）----------
@@ -1824,34 +1827,39 @@
     const target = state.mode === 'dynamic' ? pasteTarget() : null;
     for (const r of ['neutral', 'flexion', 'extension']) $('row' + roleCap(r)).classList.toggle('paste-sel', r === target);
   }
-  function pasteBlob(role, blob) {
+  let pasting = false; // 貼上處理中（影像解碼未完成）時忽略新的貼上，避免兩次落在同一欄
+  const UNSUPPORTED_PASTE = '只支援 PNG 或 JPEG 影像（剪貼簿裡是其他格式的影像）。';
+  async function pasteBlob(role, blob) {
     const type = blob.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
     const file = new File([blob], `clipboard-${role}.${type === 'image/jpeg' ? 'jpg' : 'png'}`, { type, lastModified: Date.now() });
-    if (!state.running) $('file' + roleCap(role)).value = ''; // 避免顯示舊檔名（標註進行中 loadFile 會拒絕，保留原狀）
-    return loadFile(role, file);
+    pasting = true;
+    try {
+      if (await loadFile(role, file)) $('file' + roleCap(role)).value = ''; // 載入成功才清掉舊檔名
+    } finally { pasting = false; }
   }
   const isPasteImage = t => t === 'image/png' || t === 'image/jpeg';
   function onPaste(e) {
     if (UiCore.isTextInputTarget(e.target)) return; // API key、報告編輯框等照常貼文字
-    const items = (e.clipboardData && e.clipboardData.items) || [];
-    for (const it of items) {
-      if (it.kind === 'file' && isPasteImage(it.type)) {
-        const blob = it.getAsFile();
-        if (!blob) continue;
-        e.preventDefault();
-        pasteBlob(pasteTarget(), blob);
-        return;
-      }
+    const items = Array.from((e.clipboardData && e.clipboardData.items) || []);
+    const hit = items.find(it => it.kind === 'file' && isPasteImage(it.type) && it.getAsFile());
+    if (hit) {
+      e.preventDefault();
+      if (pasting) return;
+      pasteBlob(pasteTarget(), hit.getAsFile());
+    } else if (items.some(it => it.kind === 'file' && /^image\//.test(it.type))) {
+      e.preventDefault();
+      setGlobalError({ userMessage: UNSUPPORTED_PASTE });
     }
   }
   async function pasteFromButton(role) {
+    if (pasting) return;
     try {
       const items = await navigator.clipboard.read();
       for (const it of items) {
         const type = it.types.find(isPasteImage);
         if (type) { await pasteBlob(role, await it.getType(type)); return; }
       }
-      setGlobalError({ userMessage: PASTE_ERR });
+      setGlobalError({ userMessage: items.some(it => it.types.some(t => /^image\//.test(t))) ? UNSUPPORTED_PASTE : PASTE_ERR });
     } catch (e) {
       setGlobalError({ userMessage: PASTE_ERR });
     }
@@ -2733,6 +2741,7 @@
 
   // 測試用：狀態快照（不含影像與 API Key）與操作函式
   window.SpineAiApp = {
+    clearGlobalError() { setGlobalError(null); }, // 測試用
     snapshot() {
       return JSON.parse(JSON.stringify({
         mode: state.mode, pasteTarget: pasteTarget(), fileInputs: { neutral: $('fileNeutral').value, flexion: $('fileFlexion').value, extension: $('fileExtension').value },
