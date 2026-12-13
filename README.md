@@ -260,9 +260,19 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #    兩者相同 13 行、只出現在 AI 角點報告 13 行、只出現在醫師角點報告 40 行。這次比對的節段命名是用已知答案校正過的，
 #    而且是在最新一次裁切範圍調整之前跑的（實際使用時節段命名也可能出錯）。所以報告只是草稿，每一行所見都必須由醫師自行核對。
 #    首次在醫院電腦使用前：先開 ai-report-probe.html 一次，確認顯示 401（代表該電腦連得到 API；用假 key，不會產生費用）。
+#    OpenAI 連線測試（評估中，GPT 選項尚未加入報告頁）：ai-report-probe-openai.html 分兩部分。
+#      第 1 部分自動用假 key 探測（免費）。2026-12-13 實測顯示「CORS 或網路錯誤」：OpenAI 的 401 回應沒有 CORS 標頭，瀏覽器讀不到，
+#      這不代表成功的回應也讀不到。
+#      第 2 部分「真 key 最小測試」要醫師自己貼 OpenAI key，按「送出最小測試」（gpt-6.3-astra、一句英文、最多 64 tokens、
+#      store: false、不重試、不送影像；會產生真實費用，低於 0.01 美元；只在自己的電腦上用，key 送出後就清空、不會儲存）。
+#      結果代表：「成功」＝瀏覽器讀得到 OpenAI 的成功回應，GPT 選項可行（但錯誤回應仍讀不到，錯誤只能顯示成連線錯誤）；
+#      「被 CORS 擋」＝瀏覽器連成功回應都讀不到，頁面直接呼叫 OpenAI 不可行；「OpenAI 回錯誤」＝讀得到錯誤內容
+#      （例如 404 model_not_found 代表這把 key 的專案未啟用 gpt-6.3-astra）。
 #    驗證：node --test tests/spine_ai_api_client.test.js tests/spine_ai_pipeline_core.test.js tests/spine_ai_report_core.test.js tests/spine_ai_rules_core.test.js tests/spine_ai_ui_core.test.js
 #          CDP_PORT=9242 node tests/chrome_ai_report_smoke.mjs <chrome.exe> <暫存資料夾>        （mock Claude，真滑鼠操作的端到端）
 #          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾>   （file:// 對 API 的 CORS 探測）
+#          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾> ai-report-probe-openai.html
+#            （OpenAI 版：只用假 key；也檢查真 key 區塊存在、假 key 按下後分類為「被 CORS 擋」或「OpenAI 回錯誤」）
 #          python -m pytest tests/test_score_corners.py tests/test_html_blocks.py tests/test_llm_eval_imaging.py
 #    離線評估（含計分）見 llm_eval/README.md；設計與計畫見 docs/superpowers/specs/ 與 docs/superpowers/plans/。
 

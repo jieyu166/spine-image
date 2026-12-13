@@ -59,6 +59,26 @@ try {
   const code = await poll(() => evaluate("document.readyState === 'complete' && document.body.dataset.probe || ''"), 45000, 'probe result');
   const text = await evaluate("document.getElementById('result').textContent");
   process.stdout.write(JSON.stringify({ page: probePage, code, text }, null, 2) + '\n');
+  if (probePage === 'ai-report-probe-openai.html') {
+    // 「真 key 最小測試」區塊：腳本只走假 key（不收費），永遠不用真 key
+    const FAKE = 'sk-invalid-probe-realblock';
+    const block = await evaluate(`(() => ({
+      section: !!document.getElementById('realKeySection'),
+      inputType: document.getElementById('realKey')?.type,
+      button: document.getElementById('realKeyBtn')?.textContent || '',
+      warning: document.getElementById('costWarning')?.textContent || '' }))()`);
+    assert.ok(block.section && block.inputType === 'password' && /送出最小測試/.test(block.button), `真 key 區塊不完整：${JSON.stringify(block)}`);
+    assert.match(block.warning, /真實費用/, '頁面上方應註明會產生真實費用');
+    await evaluate(`document.getElementById('realKey').value = ${JSON.stringify(FAKE)}; document.getElementById('realKeyBtn').click(); true`);
+    const real = await poll(() => evaluate("document.body.dataset.realtest || ''"), 45000, 'real-key block result');
+    const realText = await evaluate("document.getElementById('realResult').textContent");
+    const keyLeft = await evaluate("document.getElementById('realKey').value");
+    process.stdout.write(JSON.stringify({ realKeyBlockWithFakeKey: real, realText }, null, 2) + '\n');
+    assert.ok(['cors', 'api-error'].includes(real), `假 key 應得到「被 CORS 擋」或「OpenAI 回錯誤」，實際：${real}（${realText}）`);
+    assert.ok(!realText.includes('sk-') && !realText.includes(FAKE), `輸出未遮蔽 key：${realText}`);
+    assert.equal(keyLeft, '', '送出後 key 輸入框應清空');
+    process.stdout.write('PASS 真 key 區塊存在；假 key 按鈕分類正確、key 已遮蔽、輸入框已清空\n');
+  }
   assert.equal(code, '401', `探針結果應為 401，實際：${code}（${text}）`);
 } finally {
   try { socket?.close(); } catch { /* 忽略 */ }
