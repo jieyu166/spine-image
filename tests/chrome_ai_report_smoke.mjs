@@ -4,6 +4,8 @@
 //      → 把 mock 標成 S1 的第 7 節改名為 L5（點位不動、名稱下移、第 8 節成為 S1、報告重新產生且不同）
 //      → 拖動角點後報告更新 → 匯出 v2.3 JSON（版本、無中點、像素雜湊＝塗黑前、method 含模型）
 //      → 同時檢查實際送出的影像：燒入文字區在全景／錨點中已塗黑。
+//      → 一節缺角點時複製鈕旁列出未評估節段、閘門不為綠色（I4）；換影像時手動修改的報告要詢問（確定清除／取消保留但不能複製，C1）；
+//      連點開始鈕只送出一次（I1）。
 //   B. 兩張：flexion＋extension，一節角度差 ≥ 12° → hypermobility；兩張都確認後才有報告，第一行 L-S Spine (Flex.+Ext.):
 //
 // 用法：node tests/chrome_ai_report_smoke.mjs <chrome.exe> <work-dir>      （CDP_PORT 可指定埠，預設 9242）
@@ -346,7 +348,8 @@ try {
   check('A12 未確認節數前報告為空、複製與匯出停用', sDone.reportText === '' && !sDone.copyEnabled && !sDone.exportEnabled, { r: sDone.reportText, c: sDone.copyEnabled, e: sDone.exportEnabled });
   check('A13 初始命名：第 7 節（index 6）被 mock 標成 S1',
     JSON.stringify(sDone.images[0].labels) === JSON.stringify(['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1', 'S2', null]), sDone.images[0].labels);
-  check('A14 沒有出現遮罩覆蓋確認對話框', !dialogs.some(d => d.type === 'confirm'), dialogs);
+  const maskConfirm = d => d.type === 'confirm' && d.message.includes('遮罩未完整覆蓋');
+  check('A14 沒有出現遮罩覆蓋確認對話框', !dialogs.some(maskConfirm), dialogs);
 
   const px2 = await evaluate('window.__pixel2');
   const topHit = px2.filter(c => c.block === 1), botHit = px2.filter(c => c.block === 3);
@@ -398,6 +401,8 @@ try {
   check('A24 拖動角點後報告自動更新並出現 L3 compression fracture',
     sDrag.reportText !== sMouse.reportText && /L3 compression fracture/.test(sDrag.reportText), sDrag.reportText);
   check('A25 拖動角點不取消節數確認', sDrag.images[0].confirmed === true && sDrag.exportEnabled, sDrag.images[0].confirmed);
+  check('A25b 所有節段都評估到：報告閘門為綠色、未評估清單隱藏',
+    /\bok\b/.test(sDrag.reportGateClass) && sDrag.unchecked.length === 0 && !sDrag.uncheckedVisible, { gate: sDrag.reportGateClass, unchecked: sDrag.unchecked });
 
   // 匯出 v2.3
   await click('exportBtn');
@@ -415,6 +420,63 @@ try {
     JSON.stringify(vS1.points.anteriorSuperior) === JSON.stringify(pt(7, 'SA')) && JSON.stringify(vS1.points.posteriorSuperior) === JSON.stringify(pt(7, 'SP'))
     && JSON.stringify(vL3.points.anteriorSuperior) === JSON.stringify(dragged), { vS1: vS1.points, vL3: vL3.points });
   check('A33 匯出 JSON 不含影像資料（無 base64）', !JSON.stringify(exp).includes('iVBOR'), 'png in export');
+
+  // ---------- I4：需人工的節段要列在複製鈕旁，閘門不得為綠色 ----------
+  await evaluate(`window.SpineAiApp.setCorner(0, 5, 'inf', 'p', null); true`);   // index 5 = L4
+  const sGap = await snap();
+  check('A34 L4 缺角點：複製鈕旁清單列出 L4，閘門不是綠色',
+    sGap.uncheckedVisible && /需人工補點 L4/.test(sGap.uncheckedText) && /未評估的椎體 L4/.test(sGap.uncheckedText)
+    && !/\bok\b/.test(sGap.reportGateClass) && /warn/.test(sGap.reportGateClass), { gate: sGap.reportGateClass, text: sGap.uncheckedText });
+  check('A35 R19：L4 未評估時報告沒有 No definite compression fracture', !sGap.reportText.includes('No definite compression fracture.'), sGap.reportText);
+  await evaluate(`window.SpineAiApp.setCorner(0, 5, 'inf', 'p', ${JSON.stringify(pt(5, 'IP'))}); true`);
+  const sFill = await snap();
+  check('A36 補回角點後清單消失、閘門恢復綠色', !sFill.uncheckedVisible && /\bok\b/.test(sFill.reportGateClass), { gate: sFill.reportGateClass, text: sFill.uncheckedText });
+
+  // ---------- C1：手動修改的報告不得帶到下一份檢查 ----------
+  const typeReport = text => evaluate(`(() => { const t = document.getElementById('reportText'); t.value = ${JSON.stringify(text)};
+    t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await typeReport('EDITED REPORT OF STUDY A');
+  const sEdit = await snap();
+  check('C1a 醫師修改報告後為手動修改狀態、可複製', sEdit.reportDirty && sEdit.copyEnabled && sEdit.reportText === 'EDITED REPORT OF STUDY A', sEdit);
+  const discardBefore = dialogs.filter(d => d.type === 'confirm' && d.message.includes('清除上一份手動修改的報告')).length;
+  await setFile('fileNeutral', 0, 'case_next.png');   // CDP 自動按「確定」
+  await poll(async () => (await snap()).images[0]?.imageInfo?.filename === 'case_next.png', 20000, 'next image');
+  const sNext = await snap();
+  check('C1b 換影像時詢問是否清除上一份手動修改的報告（確定＝清除）',
+    dialogs.filter(d => d.type === 'confirm' && d.message.includes('清除上一份手動修改的報告')).length === discardBefore + 1
+    && sNext.reportText === '' && !sNext.reportDirty && !sNext.reportCarried && !sNext.copyEnabled, { dialogs, r: sNext.reportText });
+  // 第二份：跑完、確認、修改，換第三張影像時按「取消」（保留）
+  const callsBefore = (await evaluate('window.__calls')).length;
+  await evaluate(`(() => { const b = document.getElementById('startBtn'); b.click(); b.click(); return true; })()`);   // I1：連點兩下
+  await waitDone(1);
+  check('I1a 連點「開始標註」兩下只送出一次（第 1、2 階段各一次）', (await evaluate('window.__calls')).length === callsBefore + 2,
+    { before: callsBefore, after: (await evaluate('window.__calls')).length });
+  await click('confirmBtn');
+  await typeReport('EDITED REPORT OF STUDY B');
+  await evaluate(`window.__origConfirm = window.confirm; window.__confirms = [];
+    window.confirm = m => { window.__confirms.push(m); return false; }; true`);
+  await setFile('fileNeutral', 0, 'case_third.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.filename === 'case_third.png', 20000, 'third image');
+  const sKeep = await snap();
+  check('C1c 按「取消」：文字保留但標成上一份檢查，複製與匯出停用',
+    sKeep.reportText === 'EDITED REPORT OF STUDY B' && sKeep.reportCarried && !sKeep.copyEnabled && !sKeep.exportEnabled
+    && /上一份檢查/.test(sKeep.reportNotice), sKeep);
+  await click('startBtn');   // 整批重跑會再問一次；仍按「取消」
+  await waitDone(1);
+  await click('confirmBtn');
+  const sCarry = await snap();
+  check('C1d 新影像節數確認後，上一份的手動報告仍不可複製匯出，顯示「重新產生」與「保留為本次報告」',
+    sCarry.reportText === 'EDITED REPORT OF STUDY B' && sCarry.reportCarried && !sCarry.copyEnabled && !sCarry.exportEnabled
+    && sCarry.regenVisible && sCarry.keepVisible, sCarry);
+  check('C1e 換影像與整批重跑各詢問一次', JSON.stringify(await evaluate('window.__confirms.map(m => m.split("\\n")[0])'))
+    === JSON.stringify(['清除上一份手動修改的報告？', '清除上一份手動修改的報告？']), await evaluate('window.__confirms'));
+  await evaluate('window.confirm = window.__origConfirm; true');
+  await click('keepBtn');
+  const sKept = await snap();
+  check('C1f 按「保留為本次報告」後可複製，文字不變', sKept.copyEnabled && !sKept.reportCarried && sKept.reportText === 'EDITED REPORT OF STUDY B', sKept);
+  await click('regenBtn');
+  const sRegen = await snap();
+  check('C1g 按「重新產生報告」後為本次結果', firstLine(sRegen.reportText) === 'L-S Spine (Lat.):' && !sRegen.reportDirty && sRegen.copyEnabled, sRegen.reportText);
 
   // ================= B. 兩張 =================
   await open('?dynamic');
@@ -441,6 +503,7 @@ try {
   await click('confirmBtn');
   const d2 = await snap();
   check('B4 兩張都確認後才出現報告，第一行為 L-S Spine (Flex.+Ext.):', firstLine(d2.reportText) === 'L-S Spine (Flex.+Ext.):', d2.reportText);
+  check('B4b 兩張都評估齊全：閘門為綠色、未評估清單隱藏', /\bok\b/.test(d2.reportGateClass) && d2.unchecked.length === 0 && !d2.uncheckedVisible, { gate: d2.reportGateClass, unchecked: d2.unchecked });
   check('B5 差 16° 的 L3/4 出現 hypermobility 行', /L3\/4 hypermobility, with approximately 16-degree angular change\./.test(d2.reportText), d2.reportText);
   check('B6 只有該節出現 hypermobility（其他節段不報）', (d2.reportText.match(/hypermobility, with approximately/g) || []).length === 1, d2.reportText);
   check('B7 兩張模式匯出啟用，各一個 json', d2.exportEnabled && d2.copyEnabled, d2);
@@ -455,7 +518,7 @@ try {
   check('B12 兩張模式的第 2 階段 crop 重疊區也已塗黑', px2d.length > 0 && px2d.every(c => c.gray === 0), px2d.filter(c => c.gray !== 0));
   check('B8 匯出兩個檔：flex.json、ext.json', JSON.stringify(dNames) === JSON.stringify(['flex.json', 'ext.json']), dNames);
 
-  check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(d => d.type === 'confirm'), dialogs);
+  check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
 
   Object.assign(extra, { dialogs, consoleProblems });
