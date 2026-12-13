@@ -858,12 +858,36 @@ try {
   await pressEsc();
   const s8c = await snap();
   check('R8c Esc 取消後命名與節數完全回到原狀', s8c.adding === null && JSON.stringify(s8c.images[0].labels) === JSON.stringify(s8a.images[0].labels) && s8c.images[0].bodies.length === nBase, s8c.images[0].labels);
-  // R10：新增進行中切換模式：先取消，不留下半成品
+  // R11：新增進行中，在新節段自己的框內右鍵補角：不取消、直接放角；改名按鈕停用；補齊後結束新增
   await rightClickImg(addOutside);
   await clickMenu('新增 L2');
+  const own = { x: 400, y: 60 };   // 新節段初始框內（只在新框內）
+  await rightClickImg(own);
+  const qm11 = await menuState();
+  await clickMenu('補：下終板後角');
+  const qs11 = await snap();
+  const nb11 = qs11.images[0].bodies[0];
+  check('R11a 新節段框內右鍵補角：標題 L2、新節段仍在、新增模式未結束、角點在右鍵位置',
+    qm11 && qm11.title === 'L2' && qs11.adding?.name === 'L2' && qs11.images[0].bodies.length === nBase + 1 && nb11.added
+    && Math.abs(nb11.inf.p.x - own.x) <= 4 && Math.abs(nb11.inf.p.y - own.y) <= 4, { qm11, adding: qs11.adding, n: qs11.images[0].bodies.length });
+  const hint11 = await evaluate(`document.getElementById('toolHint').textContent`);
+  check('R11b 提示指向下一個還沒放的角（上終板後角 2/4）', /新增 L2：請點上終板後角（2\/4）/.test(hint11), hint11);
+  check('R11c 新增中對新節段「設為此名稱」停用並提示', await evaluate(`document.getElementById('applyLabelBtn').disabled && /請先完成或按 Esc 取消新增/.test(document.getElementById('sidePanel').textContent)`), 'apply');
+  await evaluate(`window.SpineAiApp.relabel(0, 0, 'L5'); true`);
+  const qs11b = await snap();
+  check('R11d 對新節段改名不做事：新節段與命名都還在', qs11b.adding?.name === 'L2' && qs11b.images[0].bodies.length === nBase + 1 && qs11b.images[0].labels[0] === 'L2', qs11b.images[0].labels);
+  await mouseClickImg({ x: 390, y: 40 });
+  await mouseClickImg({ x: 250, y: 100 });
+  const qs11c = await snap(), nb11c = qs11c.images[0].bodies[0];
+  check('R11e 其餘角點依序補齊後結束新增模式，四角點齊全', qs11c.adding === null && nb11c.sup.a && nb11c.sup.p && nb11c.inf.a && nb11c.inf.p && !qs11c.images[0].needsManual.includes('L2'), { adding: qs11c.adding, nm: qs11c.images[0].needsManual });
+  const nB11 = qs11c.images[0].bodies.length;
+
+  // R10：新增進行中切換模式：先取消，不留下半成品
+  await rightClickImg(addOutside);
+  await clickMenu('新增 L1');
   await click('modeDynamic');
   const qs10 = await snap();
-  check('R10 新增進行中切換模式：新增狀態清除、沒有殘留的手動新增節段', qs10.adding === null && qs10.images.every(i => !(i.bodies || []).some(b => b.added)), qs10.adding);
+  check('R10 新增進行中切換模式：新增狀態清除、原影像沒有殘留未完成節段（節數回到新增前）', qs10.adding === null && qs10.images.every(i => !(i.bodies || []).length || (i.bodies.length === nB11 && i.bodies.every(b => !b.added || (b.sup.a && b.sup.p && b.inf.a && b.inf.p)))), { adding: qs10.adding, n: qs10.images.map(i => (i.bodies || []).length), nB11 });
 
   check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);

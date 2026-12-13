@@ -2545,6 +2545,15 @@
           // 與右側「補點／重新放置」相同的後續流程：afterEdit 重算需人工、側欄、報告閘門
           // 取消進行中的新增會移除新節段、改變索引：以物件重找目標節，目標就是被移除的新節段時不做事
           const target = im.bodies[pos];
+          // 目標就是正在新增的那一節：不取消，直接把該角點放進去；四角補齊就結束新增模式
+          if (state.adding && state.adding.pos != null && im.bodies[state.adding.pos] === target) {
+            target[it.end][it.side] = at;
+            im.selected = pos;
+            advanceAdding(im);
+            afterEdit();
+            renderToolbar();
+            return;
+          }
           cancelAdding();
           const tp = im.bodies.indexOf(target);
           if (tp < 0) return;
@@ -2639,11 +2648,18 @@
       const [end, side] = UiCore.requiredCorners(a.name)[a.done];
       im.bodies[a.pos][end][side] = pt;
     }
-    a.done++;
     im.selected = a.pos;
-    if (a.done >= UiCore.requiredCorners(a.name).length) state.adding = null;
+    advanceAdding(im);
     afterEdit();
     renderToolbar();
+  }
+  // 下一個要放的角點＝必要角點中第一個還沒有的（右鍵補點也可能先補了後面的角）；全齊就結束新增模式
+  function advanceAdding(im) {
+    const a = state.adding;
+    if (!a) return;
+    const b = im.bodies[a.pos];
+    const idx = UiCore.requiredCorners(a.name).findIndex(([e, sd]) => !(b && b[e] && Number.isFinite(b[e][sd] && b[e][sd].x)));
+    if (idx < 0) state.adding = null; else a.done = idx;
   }
   // Esc／換影像／重跑：移除未完成的新節段，回到加入前的狀態
   function cancelAdding() {
@@ -2661,6 +2677,8 @@
   function relabel(imageIndex, pos, label) {
     const im = images()[imageIndex];
     if (!im || !im.bodies) return;
+    // 對未完成的新節段改名一律不做事（取消會把它刪掉）；側欄按鈕同時停用
+    if (state.adding && state.adding.pos === pos) return;
     // 改名前先取消進行中的新增（會移除未完成的新節段、索引改變）：以物件重找這一節，不用舊索引
     const body = im.bodies[pos];
     cancelAdding();
@@ -2784,12 +2802,14 @@
     }
     const apply = h('button', '設為此名稱');
     apply.id = 'applyLabelBtn';
+    const addingThis = Boolean(state.adding && state.adding.pos === pos);
+    apply.disabled = addingThis;
     apply.title = '其他節依位置自動重新命名，點位不動';
     apply.addEventListener('click', () => relabel(state.active, pos, sel.value));
     row.appendChild(sel);
     row.appendChild(apply);
     el.appendChild(row);
-    el.appendChild(h('p', '其他節會依位置自動重新命名，點位不動；改名後需重新按「節數已確認」。', 'hint'));
+    el.appendChild(h('p', addingThis ? '請先完成或按 Esc 取消新增' : '其他節會依位置自動重新命名，點位不動；改名後需重新按「節數已確認」。', addingThis ? 'missing' : 'hint'));
     const req = UiCore.requiredCorners(label).map(([e, s]) => `${e}.${s}`);
     const table = h('table');
     for (const key of ['sup.a', 'sup.p', 'inf.a', 'inf.p']) {
