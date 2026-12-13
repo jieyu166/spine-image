@@ -83,6 +83,21 @@ def test_contrast_stretch_maps_percentiles_to_full_range():
     assert g.mode == "L" and np.asarray(g)[0, 0] == 0 and np.asarray(g)[0, 1] == 255
 
 
+def test_contrast_stretch_ignores_black_pixels_for_percentiles():
+    import numpy as np
+    a = np.zeros((100, 100), dtype=np.uint8)   # 50% mask/air black
+    a[:, 50:75] = 120
+    a[:, 75:] = 140
+    o = np.asarray(imaging.contrast_stretch(Image.fromarray(a)))
+    assert o[10, 60] == 0 and o[10, 90] == 255  # percentiles from the 120/140 pixels only
+    assert o[10, 10] == 0
+    # fewer than 1% non-zero -> fall back to all pixels (no division blow-up, mapping stays sane)
+    b = np.zeros((100, 100), dtype=np.uint8)
+    b[0, :50] = 200                            # 0.5% non-zero
+    ob = np.asarray(imaging.contrast_stretch(Image.fromarray(b)))
+    assert ob.shape == (100, 100) and ob[50, 50] == 0
+
+
 def test_render_grid_stretch_applies_before_gridlines():
     import numpy as np
     a = np.full((200, 200), 120, dtype=np.uint8)

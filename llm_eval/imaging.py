@@ -124,10 +124,14 @@ def apply_masks(img, mask_defaults):
 
 def contrast_stretch(img, lo=1, hi=99):
     """Map the grayscale lo..hi percentiles of this image to 0..255 (clipped).
+    Percentiles use pixels > 0 only, so mask/air black does not pin the low end (ruling R10);
+    if fewer than 1% of pixels are non-zero, all pixels are used.
     Returns the input mode for L/RGB (RGB comes back as gray RGB); a flat image is returned as is."""
     import numpy as np
     gray = np.asarray(img.convert("L"), dtype=np.float64)
-    p_lo, p_hi = np.percentile(gray, [lo, hi])
+    nz = gray[gray > 0]
+    sample = nz if nz.size >= 0.01 * gray.size else gray
+    p_lo, p_hi = np.percentile(sample, [lo, hi])
     if p_hi <= p_lo:
         return img.copy()
     out = np.clip((gray - p_lo) * (255.0 / (p_hi - p_lo)), 0, 255).round().astype(np.uint8)
