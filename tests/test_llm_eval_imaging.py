@@ -48,8 +48,8 @@ def test_stage2_crop_boxes_hand_values():
         {"index": 2, "bbox": [360, 360, 640, 480]},
     ]
     boxes = imaging.stage2_crop_boxes(three, 1000, 1000)
-    assert boxes[0] == {"key": "top", "upperIndex": None, "lowerIndex": 0, "box": [360, 65, 640, 135]}
-    assert boxes[1] == {"key": "0-1", "upperIndex": 0, "lowerIndex": 1, "box": [332, 165, 668, 265]}
+    assert boxes[0] == {"key": "top", "upperIndex": None, "lowerIndex": 0, "box": [320, 65, 680, 135]}
+    assert boxes[1] == {"key": "0-1", "upperIndex": 0, "lowerIndex": 1, "box": [284, 165, 716, 265]}
     assert [b["key"] for b in boxes] == ["top", "0-1", "1-2"]
 
 
@@ -59,12 +59,12 @@ def test_stage2_crop_boxes_overlapping_pair_covers_both_endplates():
         {"index": 1, "bbox": [420, 140, 620, 340]},
     ]
     boxes = imaging.stage2_crop_boxes(tilted, 1000, 1000)
-    assert boxes[1]["box"] == [356, 70, 664, 370]
+    assert boxes[1]["box"] == [312, 70, 708, 370]
     zero = imaging.stage2_crop_boxes([
         {"index": 0, "bbox": [200, 100, 400, 300]},
         {"index": 1, "bbox": [200, 160, 400, 360]},
     ], 1000, 1000)
-    assert zero[1]["box"] == [160, 90, 440, 370]
+    assert zero[1]["box"] == [120, 90, 480, 370]
 
 
 def test_contrast_stretch_maps_percentiles_to_full_range():
@@ -285,7 +285,7 @@ def test_build_stage1_request_shape():
     p = _prompts()
     req = rts.build_stage1_request(img, p, "claude-opus-5-5")
     assert req["model"] == "claude-opus-5-5"
-    assert req["max_tokens"] == 16000
+    assert req["max_tokens"] == 32000  # R13: stage 1 gets 32k, stage 2 keeps 16k
     assert req["betas"] == ["server-side-fallback-2026-07-01"]
     assert req["fallbacks"] == "default"
     assert "thinking" not in req and "tool_choice" not in req
@@ -324,6 +324,7 @@ def test_build_stage2_request_describes_each_crop():
             assert "body {}".format(b["upperIndex"]) in t
         assert "body {}".format(b["lowerIndex"]) in t
     assert req["output_config"]["format"]["schema"] == p["stage2"]["schema"]
+    assert req["max_tokens"] == 16000
 
 
 def test_standin_bodies_from_gt():

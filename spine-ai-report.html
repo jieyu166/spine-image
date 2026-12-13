@@ -341,7 +341,7 @@
     }
   },
   "effort": {
-    "stage1": "xhigh",
+    "stage1": "high",
     "stage2": "high"
   }
 }
@@ -397,7 +397,7 @@
     }
 
     // 第一個 box：最上面那節的上終板（y = 上緣 ± 35% 椎體高）。
-    // 之後每對相鄰椎體一個：x 取兩節 bbox 聯集左右各外推 20% 寬；
+    // 之後每對相鄰椎體一個：x 取兩節 bbox 聯集左右各外推 40% 寬（R14，頂端 box 也是 40%）；
     // y 從 min(上節下緣, 下節上緣) 往上 35% 上節高，到 max(上節下緣, 下節上緣) 往下 35% 下節高。
     function stage2CropBoxes(bodies, imgW, imgH) {
       const out = [];
@@ -409,7 +409,7 @@
         key: 'top',
         upperIndex: null,
         lowerIndex: first.index,
-        box: clipBox(fx0 - 0.2 * fw, fy0 - 0.35 * fh, fx1 + 0.2 * fw, fy0 + 0.35 * fh, imgW, imgH),
+        box: clipBox(fx0 - 0.4 * fw, fy0 - 0.35 * fh, fx1 + 0.4 * fw, fy0 + 0.35 * fh, imgW, imgH),
       });
       for (let i = 0; i + 1 < bodies.length; i++) {
         const u = bodies[i].bbox, l = bodies[i + 1].bbox;
@@ -420,8 +420,8 @@
           upperIndex: bodies[i].index,
           lowerIndex: bodies[i + 1].index,
           // 傾斜椎體重疊時上節下緣可能低於下節上緣：取兩者 min/max 再外推，box 一定涵蓋兩個終板（R7）
-          box: clipBox(x0 - 0.2 * w, Math.min(u[3], l[1]) - 0.35 * (u[3] - u[1]),
-            x1 + 0.2 * w, Math.max(u[3], l[1]) + 0.35 * (l[3] - l[1]), imgW, imgH),
+          box: clipBox(x0 - 0.4 * w, Math.min(u[3], l[1]) - 0.35 * (u[3] - u[1]),
+            x1 + 0.4 * w, Math.max(u[3], l[1]) + 0.35 * (l[3] - l[1]), imgW, imgH),
         });
       }
       return out;

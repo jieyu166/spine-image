@@ -167,12 +167,12 @@ test('stage2CropBoxes：3 節回傳頂端一個加 2 個交界', () => {
   assert.ok(boxes[0].box[1] < 100 && boxes[0].box[3] > 100);
 });
 
-test('stage2CropBoxes：數值符合 20% 外推與 35% 高度，並 floor/ceil 成整數', () => {
+test('stage2CropBoxes：數值符合 40% 外推（R14）與 35% 高度，並 floor/ceil 成整數', () => {
   const boxes = plain(C.stage2CropBoxes(threeBodies, 1000, 1000));
-  // 交界 0-1：x 聯集 380..620（寬 240）外推 48；y 200-35=165 到 230+35=265
-  assert.deepEqual(boxes[1].box, [332, 165, 668, 265]);
-  // 頂端：x 400..600 外推 40；y 100±35
-  assert.deepEqual(boxes[0].box, [360, 65, 640, 135]);
+  // 交界 0-1：x 聯集 380..620（寬 240）外推 96；y 200-35=165 到 230+35=265
+  assert.deepEqual(boxes[1].box, [284, 165, 716, 265]);
+  // 頂端：x 400..600 外推 80；y 100±35
+  assert.deepEqual(boxes[0].box, [320, 65, 680, 135]);
 });
 
 test('stage2CropBoxes：超出影像的範圍會被裁掉', () => {
@@ -192,14 +192,14 @@ test('stage2CropBoxes：傾斜重疊時交界 box 仍涵蓋兩個終板（R7）'
     { index: 1, bbox: [420, 140, 620, 340] },
   ];
   const boxes = plain(C.stage2CropBoxes(tilted, 1000, 1000));
-  assert.deepEqual(boxes[1].box, [356, 70, 664, 370]);
+  assert.deepEqual(boxes[1].box, [312, 70, 708, 370]);
   assert.ok(boxes[1].box[1] < 140 && boxes[1].box[3] > 300, '涵蓋下節上緣與上節下緣');
   // 原本會變成零高度的一對（上節下緣 300、下節上緣 160）
   const zero = plain(C.stage2CropBoxes([
     { index: 0, bbox: [200, 100, 400, 300] },
     { index: 1, bbox: [200, 160, 400, 360] },
   ], 1000, 1000));
-  assert.deepEqual(zero[1].box, [160, 90, 440, 370]);
+  assert.deepEqual(zero[1].box, [120, 90, 480, 370]);
   for (const b of boxes.concat(zero)) assert.ok(b.box[0] < b.box[2] && b.box[1] < b.box[3], JSON.stringify(b));
 });
 
@@ -371,7 +371,7 @@ test('pipeline-prompts 可被 JSON.parse，且固定值照規格', () => {
   assert.equal(p.version, '1');
   assert.deepEqual(p.maskDefaults, [{ x0: 0, y0: 0, x1: 0.30, y1: 0.06 }, { x0: 0, y0: 0.95, x1: 0.30, y1: 1 }]);
   assert.deepEqual(p.anchorCrops, { lumbosacral: { y0: 0.55, y1: 1.0 }, thoracolumbar: { y0: 0.0, y1: 0.45 } });
-  assert.deepEqual(p.effort, { stage1: 'xhigh', stage2: 'high' }); // R12：第一階段 xhigh
+  assert.deepEqual(p.effort, { stage1: 'high', stage2: 'high' }); // R13：xhigh 會用完 token 上限，改回 high
   for (const stage of ['stage1', 'stage2']) {
     assert.equal(typeof p[stage].system, 'string');
     assert.equal(typeof p[stage].user, 'string');

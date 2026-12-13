@@ -18,7 +18,7 @@ from imaging import stage2_crop_boxes  # noqa: E402
 
 CASES = [
     {
-        "name": "three-bodies (hand-checked: top [360,65,640,135], 0-1 [332,165,668,265])",
+        "name": "three-bodies (hand-checked: top [320,65,680,135], 0-1 [284,165,716,265])",
         "imgW": 1000, "imgH": 1000,
         "bodies": [
             {"index": 0, "bbox": [400, 100, 600, 200]},
@@ -45,7 +45,7 @@ CASES = [
         ],
     },
     {
-        "name": "tilted overlapping pair: box spans both endplates (R7, hand-checked: 0-1 [356,70,664,370])",
+        "name": "tilted overlapping pair: box spans both endplates (R7, hand-checked: 0-1 [312,70,708,370])",
         "imgW": 1000, "imgH": 1000,
         "bodies": [
             {"index": 0, "bbox": [400, 100, 600, 300]},
@@ -53,7 +53,7 @@ CASES = [
         ],
     },
     {
-        "name": "pair that was zero-height before R7 (hand-checked: 0-1 [160,90,440,370])",
+        "name": "pair that was zero-height before R7 (hand-checked: 0-1 [120,90,480,370])",
         "imgW": 1000, "imgH": 1000,
         "bodies": [
             {"index": 0, "bbox": [200, 100, 400, 300]},

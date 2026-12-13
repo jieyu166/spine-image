@@ -36,7 +36,7 @@ from score_corners import assign_labels  # noqa: E402
 HTML = os.path.join(REPO, "spine-ai-report.html")
 DEFAULT_MODEL = "claude-opus-5-5"
 BETAS = ["server-side-fallback-2026-07-01"]
-MAX_TOKENS = 16000
+MAX_TOKENS = {"stage1": 32000, "stage2": 16000}  # R13: stage 1 needs room for its thinking
 PANORAMA_STEP, ANCHOR_STEP, CROP_STEP = 200, 100, 25
 # USD per million tokens (input, output); claude-api skill model table, cached 2026-11-03
 PRICES = {
@@ -281,7 +281,7 @@ def image_block(im):
 def _request(prompts, stage, model, content):
     return {
         "model": model,
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": MAX_TOKENS[stage],
         "system": prompts[stage]["system"],
         "messages": [{"role": "user", "content": content}],
         "output_config": {"effort": prompts["effort"][stage],
