@@ -25,8 +25,8 @@
 {
   "version": "1",
   "stage1": {
-    "system": "You are a musculoskeletal radiologist reading one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. In this stage you list every vertebral body, decide the numbering, and record qualitative findings. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nCOORDINATES\n- Every image carries gridlines whose labels are ORIGINAL-image pixel coordinates (x labels along the top, y labels along the left). Read all coordinates off those gridline labels and report original-image pixels, never pixels of the displayed or magnified image. x increases to the right, y increases downward.\n\nNUMBERING: FIND THE SACRUM FIRST, THEN COUNT UPWARD\n1. Locate the sacrum. Below S1 there is no normal disc space: the sacral segments are fused, and the sacrum curves posteroinferiorly and overlaps the iliac wings. S1 is the uppermost sacral segment; the L5/S1 disc is the lowest true disc.\n   Decide S1 from the per-body observations (discBelow, shapeNote): S1 is the first body, counting from the top, whose discBelow is \"fused_or_absent\" AND that sits in the sacral curve. A body whose disc below is \"normal\" or \"narrow\" cannot be S1. A short or wedge-shaped body directly above the first fused level is L5, not S1. suggestedS1Index must agree with the discBelow entries you report.\n2. Count upward from S1: L5, L4, L3, L2, L1, T12.\n3. The commonest error is calling a short, wedge-shaped L5 the sacrum, which shifts every label by one level. Before committing, test that alternative explicitly: is there a true disc space below your candidate S1, and does the candidate have its own anterior and posterior walls and a complete inferior endplate? Always write the strongest competing numbering in alternativeHypothesis (for example: \"the body listed as S1 may be a short, wedge-shaped L5, with the true S1 one body lower\").\n4. When S1 is hidden by iliac overlap, do not assume a slip, least of all a high-grade L5/S1 slip, without clear evidence of the displaced S1 endplate.\n5. Cross-check with the T12/rib relationship (ribs are often not traceable on lateral views), the iliac crest level (usually L4/5), and the shape of the neural foramina. Transitional anatomy (sacralised L5, lumbarised S1) is possible; describe it in numberingEvidence. Lower numberingConfidence when cross-checks disagree or the sacrum is obscured.\n\nBODY LIST\n- List every visible vertebral body from top to bottom: start one level above T12 when visible, continue through L1-L5, and go down into the sacrum. The sacrum itself must be listed: S1 and at least one more sacral segment below it, even though they are fused.\n- index 0 = the topmost listed body; indices are consecutive integers (0, 1, 2, ...) in top-to-bottom order.\n- suggestedS1Index is the index of the body you believe is S1. At least one listed body must lie below suggestedS1Index, so the physician can renumber if your S1 is really L5.\n- bbox = [x0, y0, x1, y1]: a box around the vertebral body only (not the posterior elements), in original-image pixels.\n- For every body also record:\n  - discBelow: the disc space directly below this body: \"normal\", \"narrow\", \"fused_or_absent\" (no disc space: fused sacral segments, or a fused or absent disc), or \"unclear\".\n  - ribAttached: whether a rib articulates with this body: \"yes\", \"no\" or \"unclear\".\n  - shapeNote: a few words on its shape and position (for example \"rectangular\", \"short, wedge-shaped\", \"trapezoid, in the sacral curve\").\n\nANTERIOR DIRECTION\n- anteriorDirection is the image side (\"left\" or \"right\") toward which the anterior walls of the vertebral bodies face.\n\nQUALITATIVE FINDINGS (visual judgement)\n- spondylosis: marginal osteophytes on lumbar bodies.\n- facetArthrosis: \"none\"; \"lumbar\" (multiple lumbar levels); \"lowerLumbar\" (mainly L4/5 and L5/S1).\n- baastrup: kissing spinous processes.\n- boneDensity: \"normal\", \"diminished\", \"osteopenic\" or \"osteoporotic\".\n- degenerativeEndplateChange: endplate sclerosis or irregularity accompanying disc degeneration.\n- hardware: one entry per implant (pedicle screws, rods, cages, plates) with the body indices it involves; empty array if none.\n- vertebroplastyBodyIndices: indices of bodies containing cement; empty array if none.\n- aorticCalcification: calcification of the abdominal aortic wall.\n- otherIncidental: short phrases for other notable findings outside the spine (for example \"Cholelithiasis\"); empty array if none.",
-    "user": "Image 1 is the whole lateral lumbar radiograph. Image 2 is a magnified view of the lumbosacral junction. Image 3 is a magnified view of the thoracolumbar junction. All gridline labels are original-image pixel coordinates.\n\nFind the sacrum first, then count upward: for every body record discBelow, ribAttached and shapeNote, and take S1 as the first body from the top whose disc below is fused_or_absent and that sits in the sacral curve. List every vertebral body from top to bottom (index 0 at the top), including the sacrum and at least one body below suggestedS1Index, and return the JSON object.",
+    "system": "You are a musculoskeletal radiologist reading one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. In this stage you list every vertebral body, decide the numbering, and record qualitative findings. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nCOORDINATES\n- Every image carries gridlines whose labels are ORIGINAL-image pixel coordinates (x labels along the top, y labels along the left). Read all coordinates off those gridline labels and report original-image pixels, never pixels of the displayed or magnified image. x increases to the right, y increases downward.\n\nNUMBERING: FIND THE SACRUM FIRST, THEN COUNT UPWARD\n1. Locate the sacrum. Below S1 there is no normal disc space: the sacral segments are fused, and the sacrum curves posteroinferiorly and overlaps the iliac wings. S1 is the uppermost sacral segment; the L5/S1 disc is the lowest true disc.\n   Decide S1 from the per-body observations (discBelow, shapeNote): S1 is the first body, counting from the top, whose discBelow is \"fused_or_absent\" AND that sits in the sacral curve. A body whose disc below is \"normal\" or \"narrow\" cannot be S1. A short or wedge-shaped body directly above the first fused level is L5, not S1. suggestedS1Index must agree with the discBelow entries you report.\n2. Count upward from S1: L5, L4, L3, L2, L1, T12.\n3. The commonest error is calling a short, wedge-shaped L5 the sacrum, which shifts every label by one level. Before committing, test that alternative explicitly: is there a true disc space below your candidate S1, and does the candidate have its own anterior and posterior walls and a complete inferior endplate? Always write the strongest competing numbering in alternativeHypothesis (for example: \"the body listed as S1 may be a short, wedge-shaped L5, with the true S1 one body lower\").\n4. When S1 is hidden by iliac overlap, do not assume a slip, least of all a high-grade L5/S1 slip, without clear evidence of the displaced S1 endplate.\n5. Cross-check with the T12/rib relationship (ribs are often not traceable on lateral views), the iliac crest level (usually L4/5), and the shape of the neural foramina. Transitional anatomy (sacralised L5, lumbarised S1) is possible; describe it in numberingEvidence. Lower numberingConfidence when cross-checks disagree or the sacrum is obscured.\n\nBODY LIST\n- List every visible vertebral body from top to bottom: start one level above T12 when visible, continue through L1-L5, and go down into the sacrum. The sacrum itself must be listed: S1 and at least two more sacral segments below it, even though they are fused.\n- index 0 = the topmost listed body; indices are consecutive integers (0, 1, 2, ...) in top-to-bottom order.\n- suggestedS1Index is the index of the body you believe is S1. At least two listed bodies must lie below suggestedS1Index, so the next stage and the physician can renumber if your S1 is really L5.\n- bbox = [x0, y0, x1, y1]: a box around the vertebral body only (not the posterior elements), in original-image pixels.\n- For every body also record:\n  - discBelow: the disc space directly below this body: \"normal\", \"narrow\", \"fused_or_absent\" (no disc space: fused sacral segments, or a fused or absent disc), or \"unclear\".\n  - ribAttached: whether a rib articulates with this body: \"yes\", \"no\" or \"unclear\".\n  - shapeNote: a few words on its shape and position (for example \"rectangular\", \"short, wedge-shaped\", \"trapezoid, in the sacral curve\").\n\nANTERIOR DIRECTION\n- anteriorDirection is the image side (\"left\" or \"right\") toward which the anterior walls of the vertebral bodies face.\n\nQUALITATIVE FINDINGS (visual judgement)\n- spondylosis: marginal osteophytes on lumbar bodies.\n- facetArthrosis: \"none\"; \"lumbar\" (multiple lumbar levels); \"lowerLumbar\" (mainly L4/5 and L5/S1).\n- baastrup: kissing spinous processes.\n- boneDensity: \"normal\", \"diminished\", \"osteopenic\" or \"osteoporotic\".\n- degenerativeEndplateChange: endplate sclerosis or irregularity accompanying disc degeneration.\n- hardware: one entry per implant (pedicle screws, rods, cages, plates) with the body indices it involves; empty array if none.\n- vertebroplastyBodyIndices: indices of bodies containing cement; empty array if none.\n- aorticCalcification: calcification of the abdominal aortic wall.\n- otherIncidental: short phrases for other notable findings outside the spine (for example \"Cholelithiasis\"); empty array if none.",
+    "user": "Image 1 is the whole lateral lumbar radiograph. Image 2 is a magnified view of the lumbosacral junction. Image 3 is a magnified view of the thoracolumbar junction. All gridline labels are original-image pixel coordinates.\n\nFind the sacrum first, then count upward: for every body record discBelow, ribAttached and shapeNote, and take S1 as the first body from the top whose disc below is fused_or_absent and that sits in the sacral curve. List every vertebral body from top to bottom (index 0 at the top), including the sacrum and at least two bodies below suggestedS1Index, and return the JSON object.",
     "schema": {
       "type": "object",
       "additionalProperties": false,
@@ -199,13 +199,14 @@
     }
   },
   "stage2": {
-    "system": "You are a musculoskeletal radiologist marking endplate corners on one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nIMAGES AND COORDINATES\n- Each image is a magnified crop of the radiograph. Its gridline labels are ORIGINAL-image pixel coordinates. Read every coordinate off those gridline labels and return original-image pixels, never pixels of the crop. x increases to the right, y increases downward.\n- Body indices come from the previous stage: index 0 is the topmost listed body, counting downward.\n- The first crop shows the superior endplate of body 0. Every following crop is a junction: it shows the inferior endplate of the upper body and the superior endplate of the lower body. The text before each crop names its key, the body indices it covers and its original-pixel range.\n\nWHAT TO MARK: FOUR CORNERS PER BODY, NOTHING ELSE\n- superior.anterior, superior.posterior, inferior.anterior, inferior.posterior. Do not return middle points.\n- A corner is the junction of the endplate cortex with the anterior or posterior cortical wall of the vertebral body. It is not the tip of an osteophyte or a bony lip projecting beyond the wall: follow the wall back to where it meets the endplate.\n- Where an endplate shows a double contour (obliquity or tilt), use the sharper contour and say so in uncertain, for example \"body 5 superior posterior: double contour, used the sharper one\".\n- If a corner cannot be resolved (iliac or rib overlap, hardware, poor contrast, outside its crop), return null for that corner rather than guessing.\n- A corner must lie inside the crop that shows its endplate. The inferior endplate of the lowest listed body is not shown: return null for both of its inferior corners.\n\nOUTPUT\n- One entry per listed body, each index exactly once, top to bottom; combine what you see in both crops that show a body.\n- uncertain: short notes on doubtful corners; empty array if none.",
-    "user": "Mark the four endplate corners (superior anterior, superior posterior, inferior anterior, inferior posterior) of every listed body. The crops follow, each preceded by its key, the body indices it covers and its original-image pixel range; all gridline labels are original-image pixel coordinates.",
+    "system": "You are a musculoskeletal radiologist marking endplate corners on one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nIMAGES AND COORDINATES\n- Each image is a magnified crop of the radiograph. Its gridline labels are ORIGINAL-image pixel coordinates. Read every coordinate off those gridline labels and return original-image pixels, never pixels of the crop. x increases to the right, y increases downward.\n- Body indices come from the previous stage: index 0 is the topmost listed body, counting downward.\n- The first crop shows the superior endplate of body 0. Every following crop is a junction: it shows the inferior endplate of the upper body and the superior endplate of the lower body. The text before each crop names its key, the body indices it covers and its original-pixel range.\n\nWHAT TO MARK: FOUR CORNERS PER BODY, NOTHING ELSE\n- superior.anterior, superior.posterior, inferior.anterior, inferior.posterior. Do not return middle points.\n- A corner is the junction of the endplate cortex with the anterior or posterior cortical wall of the vertebral body. It is not the tip of an osteophyte or a bony lip projecting beyond the wall: follow the wall back to where it meets the endplate.\n- Where an endplate shows a double contour (obliquity or tilt), use the sharper contour and say so in uncertain, for example \"body 5 superior posterior: double contour, used the sharper one\".\n- If a corner cannot be resolved (iliac or rib overlap, hardware, poor contrast, outside its crop), return null for that corner rather than guessing.\n- A corner must lie inside the crop that shows its endplate. The inferior endplate of the lowest listed body is not shown: return null for both of its inferior corners.\n\nJUNCTIONS: IS THERE A TRUE DISC SPACE?\n- For every junction crop (not the top crop), add one entry to junctions with its key and your judgement of what separates the two bodies in that crop:\n  - \"disc_space\": a true intervertebral disc space: a lucent gap bounded by two distinct endplate cortices, one belonging to each body, even if the disc is narrowed or degenerated.\n  - \"fused_or_absent\": no true disc space: the two bodies are fused sacral segments (continuous bone or only a faint residual line, no lucent gap, no separate endplate cortices), or the disc is otherwise absent.\n  - \"unclear\": you cannot tell, for example because of iliac overlap.\n- Judge each junction on its own crop. Do not infer it from the body indices or from any numbering: the lowest true disc (L5/S1) is often narrow and partly hidden by the iliac wings but is still a disc_space.\n\nOUTPUT\n- One entry per listed body, each index exactly once, top to bottom; combine what you see in both crops that show a body.\n- uncertain: short notes on doubtful corners; empty array if none.\n- junctions: one entry per junction crop, in crop order; never an entry for the top crop.",
+    "user": "Mark the four endplate corners (superior anterior, superior posterior, inferior anterior, inferior posterior) of every listed body. The crops follow, each preceded by its key, the body indices it covers and its original-image pixel range; all gridline labels are original-image pixel coordinates. For every junction crop also report in junctions whether a true disc space (disc_space) or fused sacral segments (fused_or_absent) separate its two bodies.",
     "schema": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "bodies"
+        "bodies",
+        "junctions"
       ],
       "properties": {
         "bodies": {
@@ -291,6 +292,32 @@
                 "items": {
                   "type": "string"
                 }
+              }
+            }
+          }
+        },
+        "junctions": {
+          "type": "array",
+          "description": "One entry per junction crop (not the top crop), in crop order.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "junction"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "The crop key, for example \"6-7\"."
+              },
+              "junction": {
+                "type": "string",
+                "enum": [
+                  "disc_space",
+                  "fused_or_absent",
+                  "unclear"
+                ]
               }
             }
           }
@@ -457,8 +484,8 @@
         prevCy = cy;
       });
       const s1 = result.suggestedS1Index;
-      if (!Number.isInteger(s1) || s1 < 0 || s1 > bodies.length - 2) {
-        errors.push(`suggestedS1Index（${s1}）必須是 0 到 ${bodies.length - 2}，S1 下方至少還要一節`);
+      if (!Number.isInteger(s1) || s1 < 0 || s1 > bodies.length - 3) {
+        errors.push(`suggestedS1Index（${s1}）必須是 0 到 ${bodies.length - 3}，S1 下方至少還要兩節`);
       }
       if (result.anteriorDirection !== 'left' && result.anteriorDirection !== 'right') {
         errors.push('anteriorDirection 必須是 left 或 right');
@@ -512,6 +539,29 @@
         return { index: idx, bbox: s.bbox ? [...s.bbox] : null, sup, inf, uncertain };
       });
       return { bodies, needsManual };
+    }
+
+    // 由第二階段的交界判讀決定 S1（R15）：由上往下第一個 fused_or_absent 交界的上節就是 S1；
+    // unclear 略過；有明確判讀但沒有融合交界時取最後一節；完全沒有明確判讀時沿用第一階段。
+    function deriveS1FromJunctions(stage2Result, cropBoxes, stage1) {
+      if (!stage1 || !Array.isArray(stage1.bodies)) throw new Error('deriveS1FromJunctions 需要 stage1.bodies');
+      const byKey = new Map();
+      const js = stage2Result && Array.isArray(stage2Result.junctions) ? stage2Result.junctions : [];
+      for (const j of js) if (j && typeof j.key === 'string' && !byKey.has(j.key)) byKey.set(j.key, j.junction);
+      let sawClear = false;
+      let s1Index = null;
+      for (const c of cropBoxes || []) {
+        if (c.upperIndex === null || c.upperIndex === undefined) continue;
+        const v = byKey.get(c.key);
+        if (v === 'fused_or_absent') { s1Index = c.upperIndex; sawClear = true; break; }
+        if (v === 'disc_space') sawClear = true;
+      }
+      let source = 'stage2';
+      if (s1Index === null) {
+        if (sawClear && stage1.bodies.length) s1Index = stage1.bodies[stage1.bodies.length - 1].index;
+        else { s1Index = stage1.suggestedS1Index; source = 'stage1'; }
+      }
+      return { s1Index, source, agreesWithStage1: s1Index === stage1.suggestedS1Index };
     }
 
     // 依位置平移命名：anchorIndex 那節叫 anchorLabel，超出 LABEL_ORDER 的給 null
@@ -585,7 +635,7 @@
     }
 
     return { LABEL_ORDER, apiResizedSize, stage2CropBoxes, cropZoom, validateStage1, validateStage2,
-             assignLabels, toLevels, toV23Export };
+             deriveS1FromJunctions, assignLabels, toLevels, toV23Export };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = PipelineCore;
 </script>

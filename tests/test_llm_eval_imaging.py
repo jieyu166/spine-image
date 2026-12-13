@@ -170,7 +170,7 @@ def test_visual_tokens():
 
 def _stage1(**over):
     bodies = [{"index": i, "bbox": [400, 100 + i * 120, 600, 200 + i * 120]} for i in range(8)]
-    s = {"bodies": bodies, "suggestedS1Index": 6, "anteriorDirection": "left"}
+    s = {"bodies": bodies, "suggestedS1Index": 5, "anteriorDirection": "left"}
     s.update(over)
     return s
 
@@ -178,9 +178,10 @@ def _stage1(**over):
 def test_validate_stage1_ok_and_errors():
     assert rts.validate_stage1(_stage1(), 1200, 1500) == {"ok": True, "errors": []}
     assert rts.validate_stage1(_stage1(suggestedS1Index=7), 1200, 1500)["ok"] is False
+    assert rts.validate_stage1(_stage1(suggestedS1Index=6), 1200, 1500)["ok"] is False  # R15: two below S1
     few = _stage1()
     few["bodies"] = few["bodies"][:6]
-    few["suggestedS1Index"] = 4
+    few["suggestedS1Index"] = 3
     assert rts.validate_stage1(few, 1200, 1500)["ok"] is False
     out = _stage1()
     out["bodies"][7]["bbox"] = [400, 940, 600, 1600]
@@ -485,7 +486,7 @@ class _FakeMessages:
 
 def _s1_payload(n=8):
     bodies = [{"index": i, "bbox": [200, 100 + i * 150, 400, 220 + i * 150]} for i in range(n)]
-    return {"bodies": bodies, "suggestedS1Index": min(6, n - 2), "numberingConfidence": "high",
+    return {"bodies": bodies, "suggestedS1Index": max(0, n - 3), "numberingConfidence": "high",
             "numberingEvidence": "e", "alternativeHypothesis": "a", "anteriorDirection": "left",
             "qualitative": {}}
 
@@ -498,7 +499,21 @@ def _s2_payload(s1):
                     "superior": {"anterior": _pt(x0 + 5, y0 + 2), "posterior": _pt(x1 - 5, y0 + 2)},
                     "inferior": {"anterior": _pt(x0 + 5, y1 - 2), "posterior": _pt(x1 - 5, y1 - 2)},
                     "uncertain": []})
-    return {"bodies": out}
+    junctions = [{"key": f"{b['index']}-{b['index'] + 1}",
+                  "junction": "fused_or_absent" if b["index"] >= s1["suggestedS1Index"] else "disc_space"}
+                 for b in s1["bodies"][:-1]]
+    return {"bodies": out, "junctions": junctions}
+
+
+def test_derive_s1_from_junctions_matches_shared_fixture():
+    with open(os.path.join(ROOT, "tests", "fixtures", "derive_s1_cases.json"), encoding="utf-8") as f:
+        fx = json.load(f)
+    assert len(fx["cases"]) >= 6
+    for c in fx["cases"]:
+        stage1 = {"bodies": fx["bodies"], "suggestedS1Index": c["stage1S1"], "anteriorDirection": "left"}
+        assert rts.derive_s1_from_junctions(c["stage2"], fx["cropBoxes"], stage1) == c["expected"], c["name"]
+    with pytest.raises(ValueError, match="stage1"):
+        rts.derive_s1_from_junctions({}, fx["cropBoxes"], None)
 
 
 def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
@@ -530,7 +545,8 @@ def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
 
     ok = json.loads((out / "case01.json").read_text(encoding="utf-8"))
     assert ok["status"] == "ok" and ok["needsManual"] == []
-    assert ok["labels"] == ["T12", "L1", "L2", "L3", "L4", "L5", "S1", "S2"]
+    assert ok["labels"] == ["L1", "L2", "L3", "L4", "L5", "S1", "S2", None]  # S1 = index 5 of 8
+    assert ok["s1"] == {"stage1": 5, "stage2": 5, "source": "stage2", "agreesWithStage1": True}
     assert ok["served_model"] == ["claude-opus-5-5"] * 2 and len(ok["usage"]) == 2
     assert ok["bodies"][0]["sup"]["a"] == _pt(205, 102)
     assert ok["bodies"][-1]["inf"] == {"a": None, "p": None}

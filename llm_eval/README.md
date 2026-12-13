@@ -46,6 +46,7 @@ python llm_eval/score_corners.py --gt-dir Images/202611 --pred-dir llm_eval/base
 | 第 1 輪（r1b） | `runs/2026-12-13_opus55_r1b` | R12 的欄位與規則；第一階段 effort 改回 high、max_tokens 32000（第二階段 16000）（R13）；第二階段 crop 的 x 外推由 20% 加大到 40%（R14） | 5/9 | 19.5 / 76.5 px | 170/216（78.7%） | 2.05 美元 | 54.0 s |
 
 第 1 輪（r1b）：11/11 成功。case05 由 −1 改正為 0；case03、07、08 仍是 −1，case10 變成 −1（v1 是 +1），case06（排除）仍是 −1。錯一節的案例都把真正的 L5/S1 椎間盤判成 fused_or_absent：模型有照規則選 S1，但對椎間盤的觀察是錯的。關卡未通過（節數、coverage）。
+| 第 2 輪（r2，最後一輪） | `runs/2026-12-13_opus55_r2` | R15：第二階段每個交界 crop 回報 `junctions[].junction`（disc_space / fused_or_absent / unclear）。S1 改由 `deriveS1FromJunctions` 決定：由上往下第一個 fused_or_absent 交界的上節；unclear 略過；有明確判讀但沒有融合交界時取最後一節；完全沒有明確判讀時沿用第一階段。與第一階段不同時以第二階段為準，頁面會標示命名低信心。第一階段須在 S1 下方至少再列兩節（validateStage1：S1 index ≤ 節數 − 3）。其餘同第 1 輪 | （待填） | | | | |
 
 r1：第一階段在 xhigh 下有 5/11（case03、05、07、10、11）用完 `max_tokens=16000`，這幾張無效，所以 r1 不能當成對 prompt 的判定，也不算一輪調整（R13）；這次嘗試花了 3.92 美元。成功的 6 張中：case08 由 shift −1 改正為 0，case06（排除）仍是 −1，case01、02、04、09 維持 0。
 

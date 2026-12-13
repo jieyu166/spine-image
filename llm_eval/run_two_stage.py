@@ -129,8 +129,8 @@ def validate_stage1(result, img_w, img_h):
             errors.append(f"第 {i + 1} 節沒有在上一節下方")
         prev_cy = cy
     s1 = result.get("suggestedS1Index")
-    if not _is_int(s1) or s1 < 0 or s1 > len(bodies) - 2:
-        errors.append(f"suggestedS1Index（{s1}）必須是 0 到 {len(bodies) - 2}，S1 下方至少還要一節")
+    if not _is_int(s1) or s1 < 0 or s1 > len(bodies) - 3:
+        errors.append(f"suggestedS1Index（{s1}）必須是 0 到 {len(bodies) - 3}，S1 下方至少還要兩節")
     if result.get("anteriorDirection") not in ("left", "right"):
         errors.append("anteriorDirection 必須是 left 或 right")
     return {"ok": not errors, "errors": errors}
@@ -207,6 +207,36 @@ def validate_stage2(result, crop_boxes, stage1):
             "uncertain": [str(u) for u in unc] if isinstance(unc, list) else [],
         })
     return {"bodies": bodies, "needsManual": needs_manual}
+
+
+def derive_s1_from_junctions(stage2_result, crop_boxes, stage1):
+    """Port of PipelineCore.deriveS1FromJunctions (R15): S1 = upper body of the first junction
+    (top to bottom) judged fused_or_absent; unclear is skipped; if some junction was judged but
+    none is fused, S1 = the last body; with no clear judgement at all, keep stage 1's S1."""
+    if not isinstance(stage1, dict) or not isinstance(stage1.get("bodies"), list):
+        raise ValueError("derive_s1_from_junctions needs stage1.bodies")
+    by_key = {}
+    js = stage2_result.get("junctions") if isinstance(stage2_result, dict) else None
+    for j in js if isinstance(js, list) else []:
+        if isinstance(j, dict) and isinstance(j.get("key"), str) and j["key"] not in by_key:
+            by_key[j["key"]] = j.get("junction")
+    saw_clear, s1 = False, None
+    for c in crop_boxes or []:
+        if c.get("upperIndex") is None:
+            continue
+        v = by_key.get(c["key"])
+        if v == "fused_or_absent":
+            s1, saw_clear = c["upperIndex"], True
+            break
+        if v == "disc_space":
+            saw_clear = True
+    source = "stage2"
+    if s1 is None:
+        if saw_clear and stage1["bodies"]:
+            s1 = stage1["bodies"][-1]["index"]
+        else:
+            s1, source = stage1.get("suggestedS1Index"), "stage1"
+    return {"s1Index": s1, "source": source, "agreesWithStage1": s1 == stage1.get("suggestedS1Index")}
 
 
 # ---------- images and requests ----------
@@ -324,11 +354,16 @@ def build_stage2_request(img, stage1, prompts, model, images=None):
 # ---------- records ----------
 
 def case_record(case_id, model, stage1, bodies, stage2, usage, served_model, latency_s,
-                needs_manual=None):
-    labels = assign_labels(len(bodies), stage1["suggestedS1Index"], "S1")
+                needs_manual=None, s1=None):
+    """s1: derive_s1_from_junctions result; labels follow it (stage 2 overrides stage 1)."""
+    s1_index = s1["s1Index"] if s1 else stage1["suggestedS1Index"]
+    labels = assign_labels(len(bodies), s1_index, "S1")
     return {
         "id": case_id, "model": model, "status": "ok",
         "labels": labels, "bodies": bodies,
+        "s1": {"stage1": stage1["suggestedS1Index"], "stage2": s1_index,
+               "source": s1["source"] if s1 else "stage1",
+               "agreesWithStage1": s1["agreesWithStage1"] if s1 else True},
         "needsManual": list(needs_manual or []),
         "stage1": stage1, "stage2": stage2,
         "usage": usage, "served_model": served_model, "latency_s": latency_s,
@@ -459,7 +494,11 @@ def run_case(client, case_id, img, prompts, model, save_dir=None):
     if stage2 is None:
         return fail("stage2 " + info["error"], stage1=stage1, stop_details=info["stop_details"])
     v2 = validate_stage2(stage2, boxes, stage1)
-    return case_record(case_id, model, stage1, v2["bodies"], stage2, usage, served, lat, v2["needsManual"])
+    s1 = derive_s1_from_junctions(stage2, boxes, stage1)
+    if not s1["agreesWithStage1"]:
+        print(f"  S1 from stage 2 = body {s1['s1Index']} (stage 1 said {stage1['suggestedS1Index']})")
+    return case_record(case_id, model, stage1, v2["bodies"], stage2, usage, served, lat,
+                       v2["needsManual"], s1)
 
 
 # ---------- dry run ----------

@@ -27,7 +27,7 @@ function stage1Fixture(overrides = {}) {
   }
   return {
     bodies,
-    suggestedS1Index: 6,
+    suggestedS1Index: 5,
     numberingConfidence: 'high',
     numberingEvidence: 'sacrum identified',
     alternativeHypothesis: 'none',
@@ -103,7 +103,9 @@ test('validateStage1：合法結果回 ok', () => {
   assert.deepEqual(r, { ok: true, errors: [] });
 });
 
-test('validateStage1：suggestedS1Index 是最後一節時回 ok:false', () => {
+test('validateStage1：S1 下方不足兩節時回 ok:false（R15）', () => {
+  assert.equal(C.validateStage1(stage1Fixture({ suggestedS1Index: 5 }), 1200, 1500).ok, true);
+  assert.equal(C.validateStage1(stage1Fixture({ suggestedS1Index: 6 }), 1200, 1500).ok, false);
   const r = C.validateStage1(stage1Fixture({ suggestedS1Index: 7 }), 1200, 1500);
   assert.equal(r.ok, false);
   assert.ok(r.errors.length >= 1);
@@ -112,7 +114,7 @@ test('validateStage1：suggestedS1Index 是最後一節時回 ok:false', () => {
 test('validateStage1：節數不足、index 不連續、bbox 出界、y 未遞增都會報錯', () => {
   const few = stage1Fixture();
   few.bodies = few.bodies.slice(0, 6);
-  few.suggestedS1Index = 4;
+  few.suggestedS1Index = 3;
   assert.equal(C.validateStage1(few, 1200, 1500).ok, false);
 
   const gap = stage1Fixture();
@@ -312,6 +314,17 @@ test('validateStage2：缺 stage1 或 stage1.bodies 時丟出明確錯誤（R5�
   assert.throws(() => C.validateStage2(stage2Fixture(), boxes, { anteriorDirection: 'left' }), /stage1\.bodies/);
 });
 
+// 與 Python（run_two_stage.derive_s1_from_junctions）共用的手寫案例
+test('deriveS1FromJunctions 與 tests/fixtures/derive_s1_cases.json 相同（R15）', () => {
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'derive_s1_cases.json'), 'utf8'));
+  assert.ok(fx.cases.length >= 6);
+  for (const c of fx.cases) {
+    const stage1 = { bodies: fx.bodies, suggestedS1Index: c.stage1S1, anteriorDirection: 'left' };
+    assert.deepEqual(plain(C.deriveS1FromJunctions(c.stage2, fx.cropBoxes, stage1)), c.expected, c.name);
+  }
+  assert.throws(() => C.deriveS1FromJunctions({}, fx.cropBoxes, null), /stage1/);
+});
+
 test('toV23Export：鍵名照 spinal-annotation-web.html buildExportData', () => {
   const bodies = bodiesForLevels(9);
   const levels = C.toLevels(bodies, C.assignLabels(9, 8, 'S1'));
@@ -416,6 +429,11 @@ test('pipeline-prompts：schema 欄位對得上介面', () => {
   assert.deepEqual(q.facetArthrosis.enum, ['none', 'lumbar', 'lowerLumbar']);
   assert.deepEqual(q.boneDensity.enum, ['normal', 'diminished', 'osteopenic', 'osteoporotic']);
 
+  const jn = p.stage2.schema.properties.junctions; // R15：每個交界 crop 的椎間盤判讀
+  assert.ok(jn && jn.type === 'array', 'stage2 has junctions array');
+  assert.deepEqual(Object.keys(jn.items.properties).sort(), ['junction', 'key']);
+  assert.deepEqual(jn.items.properties.junction.enum, ['disc_space', 'fused_or_absent', 'unclear']);
+  assert.deepEqual(Object.keys(p.stage2.schema.properties).sort(), ['bodies', 'junctions']);
   const s2body = p.stage2.schema.properties.bodies.items;
   assert.deepEqual(Object.keys(s2body.properties).sort(), ['index', 'inferior', 'superior', 'uncertain']);
   const corner = s2body.properties.superior.properties.anterior;
@@ -428,11 +446,13 @@ test('pipeline-prompts：prompt 含必要指示', () => {
   const p = readPrompts();
   const s1 = (p.stage1.system + '\n' + p.stage1.user).toLowerCase();
   for (const phrase of ['sacrum', 'no normal disc', 'l5', 'alternativehypothesis', 'gridline', 'original',
-    'index 0', 'below', 'discbelow', 'fused_or_absent', 'cannot be s1', 'ribattached', 'shapenote']) {
+    'index 0', 'below', 'discbelow', 'fused_or_absent', 'cannot be s1', 'ribattached', 'shapenote',
+    'at least two']) {
     assert.ok(s1.includes(phrase), `stage1 mentions ${phrase}`);
   }
   const s2 = (p.stage2.system + '\n' + p.stage2.user).toLowerCase();
-  for (const phrase of ['corner', 'osteophyte', 'null', 'gridline', 'original', 'anterior', 'posterior']) {
+  for (const phrase of ['corner', 'osteophyte', 'null', 'gridline', 'original', 'anterior', 'posterior',
+    'junctions', 'disc_space', 'fused_or_absent', 'lucent']) {
     assert.ok(s2.includes(phrase), `stage2 mentions ${phrase}`);
   }
   assert.ok(!/<\/script/i.test(JSON.stringify(p)));
