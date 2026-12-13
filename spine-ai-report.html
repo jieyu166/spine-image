@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>腰椎側照 AI 標註與報告</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Microsoft JhengHei', Arial, sans-serif; background: #f4f5f7; color: #222; }
+  header { background: #16213e; color: #fff; padding: 14px 20px; }
+  header h1 { margin: 0; font-size: 20px; }
+  main { padding: 16px 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>腰椎側照 AI 標註與報告</h1>
+</header>
+<main id="app">
+  <p>建置中：上傳、遮罩、API 呼叫、核對介面與報告在後續版本加入。</p>
+</main>
+
+<!-- 兩階段 prompt 與 structured output schema；Python 評估腳本（llm_eval/html_blocks.py）讀同一份 -->
+<script id="pipeline-prompts" type="application/json">
+{
+  "version": "1",
+  "stage1": {
+    "system": "You are a musculoskeletal radiologist reading one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. In this stage you list every vertebral body, decide the numbering, and record qualitative findings. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nCOORDINATES\n- Every image carries gridlines whose labels are ORIGINAL-image pixel coordinates (x labels along the top, y labels along the left). Read all coordinates off those gridline labels and report original-image pixels, never pixels of the displayed or magnified image. x increases to the right, y increases downward.\n\nNUMBERING: FIND THE SACRUM FIRST, THEN COUNT UPWARD\n1. Locate the sacrum. Below S1 there is no normal disc space: the sacral segments are fused, and the sacrum curves posteroinferiorly and overlaps the iliac wings. S1 is the uppermost sacral segment; the L5/S1 disc is the lowest true disc.\n2. Count upward from S1: L5, L4, L3, L2, L1, T12.\n3. The commonest error is calling a short, wedge-shaped L5 the sacrum, which shifts every label by one level. Before committing, test that alternative explicitly: is there a true disc space below your candidate S1, and does the candidate have its own anterior and posterior walls and a complete inferior endplate? Always write the strongest competing numbering in alternativeHypothesis (for example: \"lowest lumbar-type body may be S1, making every label one level higher\").\n4. When S1 is hidden by iliac overlap, do not assume a slip, least of all a high-grade L5/S1 slip, without clear evidence of the displaced S1 endplate.\n5. Cross-check with the T12/rib relationship (ribs are often not traceable on lateral views), the iliac crest level (usually L4/5), and the shape of the neural foramina. Transitional anatomy (sacralised L5, lumbarised S1) is possible; describe it in numberingEvidence. Lower numberingConfidence when cross-checks disagree or the sacrum is obscured.\n\nBODY LIST\n- List every visible vertebral body from top to bottom: start one level above T12 when visible, continue through L1-L5, and go down into the sacrum. The sacrum itself must be listed: S1 and at least one more sacral segment below it, even though they are fused.\n- index 0 = the topmost listed body; indices are consecutive integers (0, 1, 2, ...) in top-to-bottom order.\n- suggestedS1Index is the index of the body you believe is S1. At least one listed body must lie below suggestedS1Index, so the physician can renumber if your S1 is really L5.\n- bbox = [x0, y0, x1, y1]: a box around the vertebral body only (not the posterior elements), in original-image pixels.\n\nANTERIOR DIRECTION\n- anteriorDirection is the image side (\"left\" or \"right\") toward which the anterior walls of the vertebral bodies face.\n\nQUALITATIVE FINDINGS (visual judgement)\n- spondylosis: marginal osteophytes on lumbar bodies.\n- facetArthrosis: \"none\"; \"lumbar\" (multiple lumbar levels); \"lowerLumbar\" (mainly L4/5 and L5/S1).\n- baastrup: kissing spinous processes.\n- boneDensity: \"normal\", \"diminished\", \"osteopenic\" or \"osteoporotic\".\n- degenerativeEndplateChange: endplate sclerosis or irregularity accompanying disc degeneration.\n- hardware: one entry per implant (pedicle screws, rods, cages, plates) with the body indices it involves; empty array if none.\n- vertebroplastyBodyIndices: indices of bodies containing cement; empty array if none.\n- aorticCalcification: calcification of the abdominal aortic wall.\n- otherIncidental: short phrases for other notable findings outside the spine (for example \"Cholelithiasis\"); empty array if none.",
+    "user": "Image 1 is the whole lateral lumbar radiograph. Image 2 is a magnified view of the lumbosacral junction. Image 3 is a magnified view of the thoracolumbar junction. All gridline labels are original-image pixel coordinates.\n\nFind the sacrum first, then count upward. List every vertebral body from top to bottom (index 0 at the top), including the sacrum and at least one body below suggestedS1Index, and return the JSON object.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bodies",
+        "suggestedS1Index",
+        "numberingConfidence",
+        "numberingEvidence",
+        "alternativeHypothesis",
+        "anteriorDirection",
+        "qualitative"
+      ],
+      "properties": {
+        "bodies": {
+          "type": "array",
+          "description": "Every visible vertebral body, top to bottom, through the sacrum.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "index",
+              "bbox"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer",
+                "description": "0 = topmost listed body; consecutive."
+              },
+              "bbox": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "description": "[x0, y0, x1, y1] in original-image pixels (exactly 4 numbers)."
+              }
+            }
+          }
+        },
+        "suggestedS1Index": {
+          "type": "integer"
+        },
+        "numberingConfidence": {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "numberingEvidence": {
+          "type": "string"
+        },
+        "alternativeHypothesis": {
+          "type": "string"
+        },
+        "anteriorDirection": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right"
+          ]
+        },
+        "qualitative": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "spondylosis",
+            "facetArthrosis",
+            "baastrup",
+            "boneDensity",
+            "degenerativeEndplateChange",
+            "hardware",
+            "vertebroplastyBodyIndices",
+            "aorticCalcification",
+            "otherIncidental"
+          ],
+          "properties": {
+            "spondylosis": {
+              "type": "boolean"
+            },
+            "facetArthrosis": {
+              "type": "string",
+              "enum": [
+                "none",
+                "lumbar",
+                "lowerLumbar"
+              ]
+            },
+            "baastrup": {
+              "type": "boolean"
+            },
+            "boneDensity": {
+              "type": "string",
+              "enum": [
+                "normal",
+                "diminished",
+                "osteopenic",
+                "osteoporotic"
+              ]
+            },
+            "degenerativeEndplateChange": {
+              "type": "boolean"
+            },
+            "hardware": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "description",
+                  "bodyIndices"
+                ],
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "bodyIndices": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            },
+            "vertebroplastyBodyIndices": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "aorticCalcification": {
+              "type": "boolean"
+            },
+            "otherIncidental": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "stage2": {
+    "system": "You are a musculoskeletal radiologist marking endplate corners on one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nIMAGES AND COORDINATES\n- Each image is a magnified crop of the radiograph. Its gridline labels are ORIGINAL-image pixel coordinates. Read every coordinate off those gridline labels and return original-image pixels, never pixels of the crop. x increases to the right, y increases downward.\n- Body indices come from the previous stage: index 0 is the topmost listed body, counting downward.\n- The first crop shows the superior endplate of body 0. Every following crop is a junction: it shows the inferior endplate of the upper body and the superior endplate of the lower body. The text before each crop names its key, the body indices it covers and its original-pixel range.\n\nWHAT TO MARK: FOUR CORNERS PER BODY, NOTHING ELSE\n- superior.anterior, superior.posterior, inferior.anterior, inferior.posterior. Do not return middle points.\n- A corner is the junction of the endplate cortex with the anterior or posterior cortical wall of the vertebral body. It is not the tip of an osteophyte or a bony lip projecting beyond the wall: follow the wall back to where it meets the endplate.\n- Where an endplate shows a double contour (obliquity or tilt), use the sharper contour and say so in uncertain, for example \"body 5 superior posterior: double contour, used the sharper one\".\n- If a corner cannot be resolved (iliac or rib overlap, hardware, poor contrast, outside its crop), return null for that corner rather than guessing.\n- A corner must lie inside the crop that shows its endplate. The inferior endplate of the lowest listed body is not shown: return null for both of its inferior corners.\n\nOUTPUT\n- One entry per listed body, each index exactly once, top to bottom; combine what you see in both crops that show a body.\n- uncertain: short notes on doubtful corners; empty array if none.",
+    "user": "Mark the four endplate corners (superior anterior, superior posterior, inferior anterior, inferior posterior) of every listed body. The crops follow, each preceded by its key, the body indices it covers and its original-image pixel range; all gridline labels are original-image pixel coordinates.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bodies"
+      ],
+      "properties": {
+        "bodies": {
+          "type": "array",
+          "description": "One entry per listed body, top to bottom.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "index",
+              "superior",
+              "inferior",
+              "uncertain"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer"
+              },
+              "superior": {
+                "type": "object",
+                "description": "Superior endplate corners; null when not resolvable.",
+                "additionalProperties": false,
+                "required": [
+                  "anterior",
+                  "posterior"
+                ],
+                "properties": {
+                  "anterior": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Pt"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "posterior": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Pt"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              },
+              "inferior": {
+                "type": "object",
+                "description": "Inferior endplate corners; null when not resolvable.",
+                "additionalProperties": false,
+                "required": [
+                  "anterior",
+                  "posterior"
+                ],
+                "properties": {
+                  "anterior": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Pt"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "posterior": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Pt"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              },
+              "uncertain": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "$defs": {
+        "Pt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y"
+          ],
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    }
+  },
+  "maskDefaults": [
+    {
+      "x0": 0,
+      "y0": 0,
+      "x1": 0.3,
+      "y1": 0.06
+    },
+    {
+      "x0": 0,
+      "y0": 0.95,
+      "x1": 0.3,
+      "y1": 1
+    }
+  ],
+  "anchorCrops": {
+    "lumbosacral": {
+      "y0": 0.55,
+      "y1": 1.0
+    },
+    "thoracolumbar": {
+      "y0": 0.0,
+      "y1": 0.45
+    }
+  },
+  "effort": {
+    "stage1": "high",
+    "stage2": "high"
+  }
+}
+</script>
+
+<!-- 純函式：影像縮放、裁切範圍、回傳驗證、命名與 v2.3 匯出（node 測試：tests/spine_ai_pipeline_core.test.js） -->
+<script id="pipeline-core">
+  const PipelineCore = (() => {
+    'use strict';
+
+    const LABEL_ORDER = ['T9', 'T10', 'T11', 'T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1', 'S2'];
+    const LUMBAR = ['L1', 'L2', 'L3', 'L4', 'L5'];
+
+    // 同 Python round()：剛好 .5 時取偶數
+    function roundHalfEven(x) {
+      const f = Math.floor(x);
+      const d = x - f;
+      if (d > 0.5) return f + 1;
+      if (d < 0.5) return f;
+      return f % 2 === 0 ? f : f + 1;
+    }
+
+    // 移植 claude-api skill shared/vision-coordinates.md 的 resized_size
+    function apiResizedSize(w, h, maxEdge = 2576, maxTokens = 4784) {
+      const fits = (a, b) => Math.ceil(a / 28) * 28 <= maxEdge && Math.ceil(b / 28) * 28 <= maxEdge
+        && Math.ceil(a / 28) * Math.ceil(b / 28) <= maxTokens;
+      if (fits(w, h)) return [w, h];
+      if (h > w) {
+        const [h2, w2] = apiResizedSize(h, w, maxEdge, maxTokens);
+        return [w2, h2];
+      }
+      const aspect = w / h;
+      let lo = 1, hi = w; // lo 一定符合，hi 一定不符合
+      while (lo + 1 < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (fits(mid, Math.max(roundHalfEven(mid / aspect), 1))) lo = mid;
+        else hi = mid;
+      }
+      return [lo, Math.max(roundHalfEven(lo / aspect), 1)];
+    }
+
+    // 外框四捨五入方式：x0,y0 取 floor、x1,y1 取 ceil，再裁在影像內（Python 版照做即可逐值相同）
+    function clipBox(x0, y0, x1, y1, imgW, imgH) {
+      return [
+        Math.max(0, Math.floor(x0)),
+        Math.max(0, Math.floor(y0)),
+        Math.min(imgW, Math.ceil(x1)),
+        Math.min(imgH, Math.ceil(y1)),
+      ];
+    }
+
+    // 第一個 box：最上面那節的上終板（y = 上緣 ± 35% 椎體高）。
+    // 之後每對相鄰椎體一個：x 取兩節 bbox 聯集左右各外推 20% 寬；
+    // y 從上節下緣往上 35% 上節高，到下節上緣往下 35% 下節高。
+    function stage2CropBoxes(bodies, imgW, imgH) {
+      const out = [];
+      if (!bodies || bodies.length === 0) return out;
+      const first = bodies[0];
+      const [fx0, fy0, fx1, fy1] = first.bbox;
+      const fw = fx1 - fx0, fh = fy1 - fy0;
+      out.push({
+        key: 'top',
+        upperIndex: null,
+        lowerIndex: first.index,
+        box: clipBox(fx0 - 0.2 * fw, fy0 - 0.35 * fh, fx1 + 0.2 * fw, fy0 + 0.35 * fh, imgW, imgH),
+      });
+      for (let i = 0; i + 1 < bodies.length; i++) {
+        const u = bodies[i].bbox, l = bodies[i + 1].bbox;
+        const x0 = Math.min(u[0], l[0]), x1 = Math.max(u[2], l[2]);
+        const w = x1 - x0;
+        out.push({
+          key: `${bodies[i].index}-${bodies[i + 1].index}`,
+          upperIndex: bodies[i].index,
+          lowerIndex: bodies[i + 1].index,
+          box: clipBox(x0 - 0.2 * w, u[3] - 0.35 * (u[3] - u[1]), x1 + 0.2 * w, l[1] + 0.35 * (l[3] - l[1]), imgW, imgH),
+        });
+      }
+      return out;
+    }
+
+    function cropZoom(box, maxLongEdge = 1400) {
+      const w = box[2] - box[0], h = box[3] - box[1];
+      return Math.min(2, maxLongEdge / Math.max(w, h));
+    }
+
+    const isNum = v => typeof v === 'number' && Number.isFinite(v);
+
+    function validateStage1(result, imgW, imgH) {
+      const errors = [];
+      const bodies = result && Array.isArray(result.bodies) ? result.bodies : null;
+      if (!bodies) return { ok: false, errors: ['bodies 不是陣列'] };
+      if (bodies.length < 7) errors.push(`椎體只有 ${bodies.length} 節（至少 7 節）`);
+      let prevCy = -Infinity;
+      bodies.forEach((b, i) => {
+        if (!b || b.index !== i) errors.push(`第 ${i + 1} 節的 index 應為 ${i}`);
+        const bb = b && b.bbox;
+        if (!Array.isArray(bb) || bb.length !== 4 || !bb.every(isNum)) {
+          errors.push(`第 ${i + 1} 節的 bbox 不是 4 個數字`);
+          return;
+        }
+        const [x0, y0, x1, y1] = bb;
+        if (!(x0 >= 0 && y0 >= 0 && x1 <= imgW && y1 <= imgH && x0 < x1 && y0 < y1)) {
+          errors.push(`第 ${i + 1} 節的 bbox 超出影像或寬高不為正`);
+        }
+        // 傾斜椎體的 bbox 會互相重疊，所以只比中心 y
+        const cy = (y0 + y1) / 2;
+        if (!(cy > prevCy)) errors.push(`第 ${i + 1} 節沒有在上一節下方`);
+        prevCy = cy;
+      });
+      const s1 = result.suggestedS1Index;
+      if (!Number.isInteger(s1) || s1 < 0 || s1 > bodies.length - 2) {
+        errors.push(`suggestedS1Index（${s1}）必須是 0 到 ${bodies.length - 2}，S1 下方至少還要一節`);
+      }
+      if (result.anteriorDirection !== 'left' && result.anteriorDirection !== 'right') {
+        errors.push('anteriorDirection 必須是 left 或 right');
+      }
+      return { ok: errors.length === 0, errors };
+    }
+
+    const asPt = p => (p && isNum(p.x) && isNum(p.y) ? { x: p.x, y: p.y } : null);
+    const inBox = (p, box) => p.x >= box[0] && p.x <= box[2] && p.y >= box[1] && p.y <= box[3];
+
+    // stage1 提供每節 bbox 與 anteriorDirection（stage 2 回傳與 crop box 都沒有這兩項）
+    function validateStage2(result, cropBoxes, stage1) {
+      const s1Bodies = stage1 && Array.isArray(stage1.bodies) ? stage1.bodies : [];
+      const anteriorLeft = !stage1 || stage1.anteriorDirection !== 'right';
+      const byIndex = new Map();
+      for (const b of (result && Array.isArray(result.bodies) ? result.bodies : [])) {
+        if (b && Number.isInteger(b.index) && !byIndex.has(b.index)) byIndex.set(b.index, b);
+      }
+      const supBox = new Map(), infBox = new Map();
+      for (const c of cropBoxes || []) {
+        if (c.lowerIndex !== null && c.lowerIndex !== undefined) supBox.set(c.lowerIndex, c.box);
+        if (c.upperIndex !== null && c.upperIndex !== undefined) infBox.set(c.upperIndex, c.box);
+      }
+      const needsManual = [];
+      const bodies = s1Bodies.map(s => {
+        const idx = s.index;
+        const raw = byIndex.get(idx);
+        let bad = !raw;
+        const endplate = (side, box) => {
+          const e = raw && raw[side] ? raw[side] : {};
+          const out = { a: asPt(e.anterior), p: asPt(e.posterior) };
+          for (const k of ['a', 'p']) {
+            if (!out[k]) continue;
+            if (!box) { out[k] = null; continue; } // 沒送這張 crop（最下節的下終板），不算錯
+            if (!inBox(out[k], box)) { out[k] = null; bad = true; }
+          }
+          if (out.a && out.p && (anteriorLeft ? out.a.x >= out.p.x : out.a.x <= out.p.x)) {
+            out.a = null; out.p = null; bad = true;
+          }
+          return out;
+        };
+        const sup = endplate('superior', supBox.get(idx));
+        const inf = endplate('inferior', infBox.get(idx));
+        for (const k of ['a', 'p']) {
+          if (sup[k] && inf[k] && sup[k].y >= inf[k].y) { sup[k] = null; inf[k] = null; bad = true; }
+        }
+        if (bad) needsManual.push(idx);
+        const uncertain = raw && Array.isArray(raw.uncertain) ? raw.uncertain.map(String) : [];
+        return { index: idx, bbox: s.bbox ? [...s.bbox] : null, sup, inf, uncertain };
+      });
+      return { bodies, needsManual };
+    }
+
+    // 依位置平移命名：anchorIndex 那節叫 anchorLabel，超出 LABEL_ORDER 的給 null
+    function assignLabels(bodyCount, anchorIndex, anchorLabel) {
+      const a = LABEL_ORDER.indexOf(anchorLabel);
+      if (a < 0) throw new Error(`未知的節段名稱：${anchorLabel}`);
+      const out = [];
+      for (let i = 0; i < bodyCount; i++) {
+        const j = a + i - anchorIndex;
+        out.push(j >= 0 && j < LABEL_ORDER.length ? LABEL_ORDER[j] : null);
+      }
+      return out;
+    }
+
+    const copyEnd = e => ({ a: e && e.a ? { ...e.a } : null, p: e && e.p ? { ...e.p } : null });
+
+    // 只輸出 T12（下終板）、L1–L5（上下終板）、S1（上終板）；null 角點保留為 null
+    function toLevels(bodies, labels) {
+      const out = {};
+      bodies.forEach((b, i) => {
+        const label = labels[i];
+        if (label === 'T12') out.T12 = { inf: copyEnd(b.inf) };
+        else if (LUMBAR.includes(label)) out[label] = { sup: copyEnd(b.sup), inf: copyEnd(b.inf) };
+        else if (label === 'S1') out.S1 = { sup: copyEnd(b.sup) };
+      });
+      return out;
+    }
+
+    // 鍵名照 spinal-annotation-web.html buildExportData（v2.3），不含中點；
+    // 椎體高度、椎間盤與異常判讀由標註工具匯入後自行重算，這裡不輸出
+    function toV23Export(levels, imageInfo, review = {}) {
+      const order = ['T12', ...LUMBAR, 'S1'];
+      const vertebrae = [];
+      for (const name of order) {
+        const lv = levels[name];
+        if (!lv) continue;
+        if (name === 'T12') {
+          vertebrae.push({ name, boundaryType: 'lower', hasMiddlePoints: false,
+            points: { anteriorInferior: lv.inf.a, posteriorInferior: lv.inf.p } });
+        } else if (name === 'S1') {
+          vertebrae.push({ name, boundaryType: 'upper', hasMiddlePoints: false,
+            points: { anteriorSuperior: lv.sup.a, posteriorSuperior: lv.sup.p } });
+        } else {
+          vertebrae.push({ name, boundaryType: null, hasMiddlePoints: false,
+            points: { anteriorSuperior: lv.sup.a, posteriorSuperior: lv.sup.p,
+              posteriorInferior: lv.inf.p, anteriorInferior: lv.inf.a } });
+        }
+      }
+      return {
+        version: '2.3',
+        exportDate: review.exportDate || new Date().toISOString(),
+        spineType: 'L',
+        endplatePointMode: 2,
+        caseFlags: {
+          hasImplant: Boolean(review.hasImplant),
+          implantNote: review.hasImplant ? String(review.implantNote || '') : '',
+          annotationComplete: true,
+          truncatedReason: null,
+        },
+        annotationReview: {
+          method: 'Claude two-stage (' + review.model + ')',
+          physicianReviewed: Boolean(review.physicianReviewed),
+          reviewedAt: review.reviewedAt || null,
+          reviewedWith: 'spine-ai-report.html',
+        },
+        imageInfo: imageInfo ? { ...imageInfo } : null,
+        vertebrae,
+      };
+    }
+
+    return { LABEL_ORDER, apiResizedSize, stage2CropBoxes, cropZoom, validateStage1, validateStage2,
+             assignLabels, toLevels, toV23Export };
+  })();
+  if (typeof module !== 'undefined' && module.exports) module.exports = PipelineCore;
+</script>
+</body>
+</html>
