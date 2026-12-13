@@ -475,6 +475,39 @@
 
     const LABEL_ORDER = ['T9', 'T10', 'T11', 'T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1', 'S2'];
     const LUMBAR = ['L1', 'L2', 'L3', 'L4', 'L5'];
+    const BOTH = ['sup', 'inf'];
+
+    // 部位設定：所有函式的尾端參數 region 預設 'L'（腰椎），腰椎輸出不變
+    const REGIONS = {
+      L: {
+        spineType: 'L',
+        labelOrder: LABEL_ORDER,
+        anchorLabel: 'S1',
+        anchorField: 'suggestedS1Index',
+        corners: { T12: ['inf'], L1: BOTH, L2: BOTH, L3: BOTH, L4: BOTH, L5: BOTH, S1: ['sup'] },
+        reportLevels: ['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1'],
+        requiredLevels: ['L1', 'L2', 'L3', 'L4', 'L5', 'S1'],
+        anchorCropNames: ['lumbosacral', 'thoracolumbar'],
+        stage2Bottom: false,
+      },
+      C: {
+        spineType: 'C',
+        labelOrder: ['C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'T1', 'T2'],
+        anchorLabel: 'C2',
+        anchorField: 'suggestedC2Index',
+        corners: { C2: ['inf'], C3: BOTH, C4: BOTH, C5: BOTH, C6: BOTH, C7: BOTH, T1: ['sup'] },
+        reportLevels: ['C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'T1'],
+        requiredLevels: ['C2', 'C3', 'C4'],
+        anchorCropNames: ['craniocervical', 'cervicothoracic'],
+        stage2Bottom: true,
+      },
+    };
+    const CERVICAL_BODIES = ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'];
+
+    function regionConfig(spineType = 'L') {
+      if (!Object.prototype.hasOwnProperty.call(REGIONS, spineType)) throw new Error(`未知的部位：${spineType}`);
+      return REGIONS[spineType];
+    }
 
     // 同 Python round()：剛好 .5 時取偶數
     function roundHalfEven(x) {
@@ -520,7 +553,8 @@
     // 第一個 box：最上面那節的上終板（y = 上緣 ± 50% 椎體高）。
     // 之後每對相鄰椎體一個：x 取兩節 bbox 聯集左右各外推 50% 寬（R17，頂端 box 也是 50%）；
     // y 從 min(上節下緣, 下節上緣) 往上 50% 上節高，到 max(上節下緣, 下節上緣) 往下 50% 下節高。
-    function stage2CropBoxes(bodies, imgW, imgH) {
+    // opts.bottom === true（頸椎）時最後再加一個 box：最下面那節的下終板，與 top 對稱。
+    function stage2CropBoxes(bodies, imgW, imgH, opts = {}) {
       const out = [];
       if (!bodies || bodies.length === 0) return out;
       const first = bodies[0];
@@ -545,6 +579,17 @@
             x1 + 0.5 * w, Math.max(u[3], l[1]) + 0.5 * (l[3] - l[1]), imgW, imgH),
         });
       }
+      if (opts && opts.bottom === true) {
+        const last = bodies[bodies.length - 1];
+        const [bx0, by0, bx1, by1] = last.bbox;
+        const bw = bx1 - bx0, bh = by1 - by0;
+        out.push({
+          key: 'bottom',
+          upperIndex: last.index,
+          lowerIndex: null,
+          box: clipBox(bx0 - 0.5 * bw, by1 - 0.5 * bh, bx1 + 0.5 * bw, by1 + 0.5 * bh, imgW, imgH),
+        });
+      }
       return out;
     }
 
@@ -555,11 +600,8 @@
 
     const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
-    function validateStage1(result, imgW, imgH) {
-      const errors = [];
-      const bodies = result && Array.isArray(result.bodies) ? result.bodies : null;
-      if (!bodies) return { ok: false, errors: ['bodies 不是陣列'] };
-      if (bodies.length < 7) errors.push(`椎體只有 ${bodies.length} 節（至少 7 節）`);
+    // 腰椎與頸椎第 1 階段共用：每節 index 連續、bbox 是影像內 4 個數字、中心 y 由上往下遞增
+    function checkStage1Bodies(bodies, imgW, imgH, errors) {
       let prevCy = -Infinity;
       bodies.forEach((b, i) => {
         if (!b || b.index !== i) errors.push(`第 ${i + 1} 節的 index 應為 ${i}`);
@@ -577,12 +619,48 @@
         if (!(cy > prevCy)) errors.push(`第 ${i + 1} 節沒有在上一節下方`);
         prevCy = cy;
       });
+    }
+
+    function validateStage1(result, imgW, imgH) {
+      const errors = [];
+      const bodies = result && Array.isArray(result.bodies) ? result.bodies : null;
+      if (!bodies) return { ok: false, errors: ['bodies 不是陣列'] };
+      if (bodies.length < 7) errors.push(`椎體只有 ${bodies.length} 節（至少 7 節）`);
+      checkStage1Bodies(bodies, imgW, imgH, errors);
       const s1 = result.suggestedS1Index;
       if (!Number.isInteger(s1) || s1 < 0 || s1 > bodies.length - 3) {
         errors.push(`suggestedS1Index（${s1}）必須是 0 到 ${bodies.length - 3}，S1 下方至少還要兩節`);
       }
       if (result.anteriorDirection !== 'left' && result.anteriorDirection !== 'right') {
         errors.push('anteriorDirection 必須是 left 或 right');
+      }
+      return { ok: errors.length === 0, errors };
+    }
+
+    const REGION_CHECKS = ['cervical', 'lumbar', 'other'];
+
+    // 頸椎第 1 階段：C2 上方最多一節，C2 下方至少要有 C3、C4；lowestVisibleLevel 是椎體索引
+    function validateStage1Cervical(result, imgW, imgH) {
+      const errors = [];
+      const bodies = result && Array.isArray(result.bodies) ? result.bodies : null;
+      if (!bodies) return { ok: false, errors: ['bodies 不是陣列'] };
+      if (bodies.length < 3) errors.push(`椎體只有 ${bodies.length} 節（至少 3 節）`);
+      checkStage1Bodies(bodies, imgW, imgH, errors);
+      const c2 = result.suggestedC2Index;
+      const c2Max = Math.min(1, bodies.length - 3);
+      if (!Number.isInteger(c2) || c2 < 0 || c2 > c2Max) {
+        errors.push(`suggestedC2Index（${c2}）必須是 0 到 ${c2Max}，C2 上方最多一節、下方至少還要兩節`);
+      }
+      const v = result.lowestVisibleLevel;
+      const vMin = (Number.isInteger(c2) ? c2 : 0) + 2;
+      if (!Number.isInteger(v) || v < vMin || v > bodies.length - 1) {
+        errors.push(`lowestVisibleLevel（${v}）必須是 ${vMin} 到 ${bodies.length - 1}，至少要看得到 C4`);
+      }
+      if (result.anteriorDirection !== 'left' && result.anteriorDirection !== 'right') {
+        errors.push('anteriorDirection 必須是 left 或 right');
+      }
+      if (!REGION_CHECKS.includes(result.regionCheck)) {
+        errors.push(`regionCheck（${result.regionCheck}）必須是 cervical、lumbar 或 other`);
       }
       return { ok: errors.length === 0, errors };
     }
@@ -635,66 +713,123 @@
       return { bodies, needsManual };
     }
 
-    // 依位置平移命名：anchorIndex 那節叫 anchorLabel，超出 LABEL_ORDER 的給 null
-    function assignLabels(bodyCount, anchorIndex, anchorLabel) {
-      const a = LABEL_ORDER.indexOf(anchorLabel);
+    // 依位置平移命名：anchorIndex 那節叫 anchorLabel，超出部位 labelOrder 的給 null
+    function assignLabels(bodyCount, anchorIndex, anchorLabel, region = 'L') {
+      const order = regionConfig(region).labelOrder;
+      const a = order.indexOf(anchorLabel);
       if (a < 0) throw new Error(`未知的節段名稱：${anchorLabel}`);
       const out = [];
       for (let i = 0; i < bodyCount; i++) {
         const j = a + i - anchorIndex;
-        out.push(j >= 0 && j < LABEL_ORDER.length ? LABEL_ORDER[j] : null);
+        out.push(j >= 0 && j < order.length ? order[j] : null);
       }
       return out;
     }
 
     const copyEnd = e => ({ a: e && e.a ? { ...e.a } : null, p: e && e.p ? { ...e.p } : null });
 
-    // 只輸出 T12（下終板）、L1–L5（上下終板）、S1（上終板）；null 角點保留為 null
-    function toLevels(bodies, labels) {
+    // 依部位 corners 只輸出該節需要的終板（腰椎：T12 下、L1–L5 上下、S1 上；
+    // 頸椎：C2 下、C3–C7 上下、T1 上）；其他名稱與 null 不輸出，null 角點保留為 null
+    function toLevels(bodies, labels, region = 'L') {
+      const corners = regionConfig(region).corners;
       const out = {};
       bodies.forEach((b, i) => {
         const label = labels[i];
-        if (label === 'T12') out.T12 = { inf: copyEnd(b.inf) };
-        else if (LUMBAR.includes(label)) out[label] = { sup: copyEnd(b.sup), inf: copyEnd(b.inf) };
-        else if (label === 'S1') out.S1 = { sup: copyEnd(b.sup) };
+        if (label === null || label === undefined || !Object.prototype.hasOwnProperty.call(corners, label)) return;
+        const lv = {};
+        for (const side of corners[label]) lv[side] = copyEnd(b[side]);
+        out[label] = lv;
       });
       return out;
     }
 
+    const endComplete = e => Boolean(e && e.a && e.p);
+
+    // 頸椎：C2–C7 中 corners 要求的角點全部有值的最下面一節；都不完整回 null
+    function lowestCompleteLevel(levels) {
+      const corners = REGIONS.C.corners;
+      for (let i = CERVICAL_BODIES.length - 1; i >= 0; i--) {
+        const name = CERVICAL_BODIES[i];
+        const lv = levels && levels[name];
+        if (lv && corners[name].every(side => endComplete(lv[side]))) return name;
+      }
+      return null;
+    }
+
     // 鍵名照 spinal-annotation-web.html buildExportData（v2.3），不含中點；
     // 椎體高度、椎間盤與異常判讀由標註工具匯入後自行重算，這裡不輸出
-    function toV23Export(levels, imageInfo, review = {}) {
-      const order = ['T12', ...LUMBAR, 'S1'];
+    const hasNullPoint = v => Object.values(v.points).some(p => p === null || p === undefined);
+
+    // 頸椎：C2 只有下終板（lower）、T1 只有上終板（upper）、C3–C7 四角；
+    // 只匯出到 lowestCompleteLevel 為止的 C2–C7，T1 要上終板兩角都有才匯出
+    function cervicalV23Vertebrae(levels) {
+      const lowest = lowestCompleteLevel(levels);
+      const lowIdx = lowest ? CERVICAL_BODIES.indexOf(lowest) : -1;
       const vertebrae = [];
-      for (const name of order) {
+      CERVICAL_BODIES.forEach((name, i) => {
         const lv = levels[name];
-        if (!lv) continue;
-        if (name === 'T12') {
+        if (!lv || i > lowIdx) return;
+        if (name === 'C2') {
           vertebrae.push({ name, boundaryType: 'lower', hasMiddlePoints: false,
             points: { anteriorInferior: lv.inf.a, posteriorInferior: lv.inf.p } });
-        } else if (name === 'S1') {
-          vertebrae.push({ name, boundaryType: 'upper', hasMiddlePoints: false,
-            points: { anteriorSuperior: lv.sup.a, posteriorSuperior: lv.sup.p } });
         } else {
           vertebrae.push({ name, boundaryType: null, hasMiddlePoints: false,
             points: { anteriorSuperior: lv.sup.a, posteriorSuperior: lv.sup.p,
               posteriorInferior: lv.inf.p, anteriorInferior: lv.inf.a } });
         }
+      });
+      const t1 = levels.T1;
+      if (t1 && endComplete(t1.sup)) {
+        vertebrae.push({ name: 'T1', boundaryType: 'upper', hasMiddlePoints: false,
+          points: { anteriorSuperior: t1.sup.a, posteriorSuperior: t1.sup.p } });
       }
-      // 標註工具匯入時會跳過缺角點的椎體，所以有 null 角點就標成未完成；
-      // L1–L5 或 S1 整節不存在（不在畫面或命名範圍外）也是未完成（I4a）
-      const complete = vertebrae.every(v => Object.values(v.points).every(p => p !== null && p !== undefined))
-        && [...LUMBAR, 'S1'].every(n => vertebrae.some(v => v.name === n));
+      return vertebrae;
+    }
+
+    function toV23Export(levels, imageInfo, review = {}, region = 'L') {
+      const cfg = regionConfig(region);
+      let vertebrae, complete, truncatedReason;
+      if (cfg.spineType === 'C') {
+        vertebrae = cervicalV23Vertebrae(levels);
+        // 完整 = C2–T1 全部匯出且沒有 null 點；匯出的節有 null 點 → other；
+        // 其餘只是下段節看不到（被肩膀擋住）→ obscured，同標註工具
+        const anyNull = vertebrae.some(hasNullPoint);
+        complete = !anyNull && cfg.reportLevels.every(n => vertebrae.some(v => v.name === n));
+        truncatedReason = complete ? null : (anyNull ? 'other' : 'obscured');
+      } else {
+        const order = ['T12', ...LUMBAR, 'S1'];
+        vertebrae = [];
+        for (const name of order) {
+          const lv = levels[name];
+          if (!lv) continue;
+          if (name === 'T12') {
+            vertebrae.push({ name, boundaryType: 'lower', hasMiddlePoints: false,
+              points: { anteriorInferior: lv.inf.a, posteriorInferior: lv.inf.p } });
+          } else if (name === 'S1') {
+            vertebrae.push({ name, boundaryType: 'upper', hasMiddlePoints: false,
+              points: { anteriorSuperior: lv.sup.a, posteriorSuperior: lv.sup.p } });
+          } else {
+            vertebrae.push({ name, boundaryType: null, hasMiddlePoints: false,
+              points: { anteriorSuperior: lv.sup.a, posteriorSuperior: lv.sup.p,
+                posteriorInferior: lv.inf.p, anteriorInferior: lv.inf.a } });
+          }
+        }
+        // 標註工具匯入時會跳過缺角點的椎體，所以有 null 角點就標成未完成；
+        // L1–L5 或 S1 整節不存在（不在畫面或命名範圍外）也是未完成（I4a）
+        complete = vertebrae.every(v => Object.values(v.points).every(p => p !== null && p !== undefined))
+          && [...LUMBAR, 'S1'].every(n => vertebrae.some(v => v.name === n));
+        truncatedReason = complete ? null : 'other';
+      }
       return {
         version: '2.3',
         exportDate: review.exportDate || new Date().toISOString(),
-        spineType: 'L',
+        spineType: cfg.spineType,
         endplatePointMode: 2,
         caseFlags: {
           hasImplant: Boolean(review.hasImplant),
           implantNote: review.hasImplant ? String(review.implantNote || '') : '',
           annotationComplete: complete,
-          truncatedReason: complete ? null : 'other',
+          truncatedReason,
         },
         annotationReview: {
           method: 'Claude two-stage (' + review.model + ')',
@@ -707,8 +842,8 @@
       };
     }
 
-    return { LABEL_ORDER, apiResizedSize, stage2CropBoxes, cropZoom, validateStage1, validateStage2,
-             assignLabels, toLevels, toV23Export };
+    return { LABEL_ORDER, REGIONS, regionConfig, apiResizedSize, stage2CropBoxes, cropZoom, validateStage1,
+             validateStage1Cervical, validateStage2, assignLabels, toLevels, lowestCompleteLevel, toV23Export };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = PipelineCore;
 </script>
