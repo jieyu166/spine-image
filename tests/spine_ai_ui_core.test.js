@@ -262,7 +262,7 @@ test('mergeQualitative：布林取 OR、骨密度取較嚴重、facet 取較廣�
 
 test('composeReport（單張）：無缺點時有 No definite compression fracture；缺點時沒有且回報 needsManual', () => {
   const b = makeBodies();
-  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(b.length, 7, 'S1'), qualitative: QUAL };
+  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(b.length, 7, 'S1'), stage1: { qualitative: QUAL } };
   const r = U.composeReport({ mode: 'single', images: [img] });
   const lines = r.text.split('\n');
   assert.equal(lines[0], 'L-S Spine (Lat.):');
@@ -280,7 +280,7 @@ test('composeReport（單張）：無缺點時有 No definite compression fractu
 test('composeReport：改名只改 labels，點位不動，報告跟著換節段名', () => {
   const b = makeBodies();
   const before = JSON.stringify(b);
-  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(b.length, 6, 'S1'), qualitative: QUAL };
+  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(b.length, 6, 'S1'), stage1: { qualitative: QUAL } };
   const r = U.composeReport({ mode: 'single', images: [img] });
   assert.ok(r.text.includes('Status post L3 vertebroplasty.'));
   assert.ok(r.text.includes('Status post L5-S1 interbody cage.'));
@@ -288,8 +288,8 @@ test('composeReport：改名只改 labels，點位不動，報告跟著換節段
 });
 
 test('composeReport（兩張）：dynamic 標題、qualitative 合併', () => {
-  const f = { role: 'flexion', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), qualitative: { ...QUAL, aorticCalcification: true } };
-  const e = { role: 'extension', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), qualitative: QUAL };
+  const f = { role: 'flexion', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: { ...QUAL, aorticCalcification: true } } };
+  const e = { role: 'extension', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: QUAL } };
   const r = U.composeReport({ mode: 'dynamic', images: [f, e] });
   const lines = r.text.split('\n');
   assert.equal(lines[0], 'L-S Spine (Flex.+Ext.):');
@@ -308,7 +308,7 @@ test('allConfirmed：每張都已完成且已確認節數', () => {
 test('buildExport：v2.3 帶 imageInfo、醫師確認時間、hardware 註記，點位不含中點', () => {
   const b = makeBodies();
   const info = { filename: 'x.png', width: 1240, height: 3408, size: 1, lastModified: 2, sha256: 'a', pixelSha256: 'b', pixelHashMethod: 'r-channel-v1' };
-  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(10, 7, 'S1'), qualitative: QUAL,
+  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: QUAL },
     imageInfo: info, confirmed: true, confirmedAt: '2026-12-13T00:00:00.000Z' };
   const d = plain(U.buildExport(img, 'claude-opus-5-5', '2026-12-13T01:00:00.000Z'));
   assert.equal(d.version, '2.3');

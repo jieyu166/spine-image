@@ -126,6 +126,14 @@ test('callStage：API 錯誤原樣拋出，交給 classifyError', async () => {
   assert.equal(A.classifyError(err).kind, 'auth');
 });
 
+test('callStage：SDK 自行解析 structured output 失敗（無 status）→ invalid_json', async () => {
+  const err = await A.callStage(fakeClient(null, new Error('Failed to parse structured output: Unexpected end of JSON input')), PARAMS)
+    .then(() => null, x => x);
+  assert.equal(A.classifyError(err).kind, 'invalid_json');
+  const net = await A.callStage(fakeClient(null, new TypeError('Failed to fetch')), PARAMS).then(() => null, x => x);
+  assert.equal(A.classifyError(net).kind, 'network');
+});
+
 test('classifyError：HTTP 狀態碼', () => {
   assert.equal(A.classifyError({ status: 401 }).kind, 'auth');
   assert.equal(A.classifyError({ status: 403 }).kind, 'auth');

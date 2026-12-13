@@ -1073,7 +1073,17 @@
     async function callStage(client, params) {
       const req = buildRequest(params);
       const t0 = nowMs();
-      const msg = await client.beta.messages.stream(req).finalMessage();
+      let msg;
+      try {
+        msg = await client.beta.messages.stream(req).finalMessage();
+      } catch (e) {
+        // SDK 若自行解析 structured output 而失敗（沒有 HTTP status），視為 invalid_json；API 錯誤原樣拋出
+        if (e && !Number.isFinite(e.status) && !e.error && /pars|JSON/i.test(String(e.message || ''))
+            && !/fetch|network|connection/i.test(String(e.message || ''))) {
+          throw new StageError('invalid_json', 'sdk parse failed');
+        }
+        throw e;
+      }
       const info = {
         usage: (msg && msg.usage) || {},
         model: (msg && msg.model) || null,
@@ -1372,14 +1382,16 @@
     }
 
     // ---------- 報告與匯出 ----------
-    // images: [{ role:'neutral'|'flexion'|'extension', bodies, labels, qualitative（第一階段原始，bodyIndices 版）}]
+    // images：頁面的影像狀態 [{ role:'neutral'|'flexion'|'extension', bodies, labels, stage1 }]；
+    // qualitative 取自 stage1.qualitative（第一階段原始，bodyIndices 版）
+    const stage1Qual = im => (im && im.stage1 && im.stage1.qualitative) || null;
     function composeReport({ mode, images }) {
       const P = PipelineCore, R = ReportCore;
       const analyses = [], quals = [], needsManual = [];
       for (const im of images) {
         const levels = P.toLevels(im.bodies, im.labels);
         const manual = computeNeedsManual(levels);
-        const { qualitative, instrumentedLevels } = qualitativeToLevels(im.qualitative, im.labels);
+        const { qualitative, instrumentedLevels } = qualitativeToLevels(stage1Qual(im), im.labels);
         analyses.push(R.analyzeImage(levels, { mode: im.role, instrumentedLevels, needsManual: manual }));
         quals.push(qualitative);
         needsManual.push(manual);
@@ -1393,7 +1405,7 @@
     }
     function buildExport(im, model, exportDate) {
       const P = PipelineCore;
-      const { qualitative } = qualitativeToLevels(im.qualitative, im.labels);
+      const { qualitative } = qualitativeToLevels(stage1Qual(im), im.labels);
       const hw = qualitative.hardware || [];
       return P.toV23Export(P.toLevels(im.bodies, im.labels), im.imageInfo, {
         model, exportDate, physicianReviewed: Boolean(im.confirmed), reviewedAt: im.confirmed ? (im.confirmedAt || null) : null,
