@@ -364,13 +364,13 @@ python api_server_vertebra.py   # http://localhost:8001
 | 項目 | 規則與門檻 | 報告用語 |
 |---|---|---|
 | 滑脫（listhesis） | 上節後下角相對下節後上角，沿下節上終板方向的位移 ÷ 下節上終板寬；絕對值 > 5% 才報。前滑依 Meyerding（≤25%、≤50%、≤75%、≤100%、>100% 為 Grade 1–5），後滑 ≤25% Mild、≤50% Moderate、其餘 Severe。上下兩節都在第一階段回報的內固定範圍內的節段不報 | `Grade 1 spondylolisthesis of L4 on L5.`、`Mild retrolisthesis of L2 on L3.` |
-| 椎間盤狹窄 | 三條規則取聯集：① 終板前或後緣重疊，或小於相鄰節段平均的 0.6 倍（需至少 3 個節段）；② L1/2→L4/5 逐節比較，下方 < 上方 × 0.9（容差 10%）；③ L4/5 應該最大，小於 L1/2–L3/4 最大值 × 0.9 就算。L5/S1 不參與 ①～③ 的比較，只有終板重疊時才報 | `L4/5 disc space narrowing.`（第一階段有退化性終板變化時改成 `Degenerative disc disease with ...`） |
+| 椎間盤狹窄 | 三條規則取聯集：① 終板前或後緣重疊；或（至少 3 個節段時）小於相鄰節段平均的 0.6 倍；② L1/2→L4/5 逐節比較，下方 < 上方 × 0.9（容差 10%）；③ L4/5 應該最大，小於 L1/2–L3/4 最大值 × 0.9 就算。L5/S1 不參與 ①～③ 的比較，只有終板重疊時才報 | `L4/5 disc space narrowing.`（第一階段有退化性終板變化時改成 `Degenerative disc disease with ...`） |
 | 前楔形壓迫性骨折 | 前緣高 ÷ 後緣高（Genant）：< 0.8 為可能、< 0.75 為確定。只判 L1–L5（T12 只有下終板） | `L1 compression fracture cannot be excluded.`、`L1 compression fracture.` |
 | 楔形角（wedge angle） | 相鄰終板夾角：L1/2 > 8°、L2/3 > 14°、L3/4 > 18°，其他節段 > 20°。只在單張側照模式報 | `Increased L3/4 wedge angle, 20 degree.` |
 | 前凸角（lordosis） | T12 下終板到 L5 下終板：< 20° 為 loss、> 45° 為 hyper。只在單張側照模式報 | `Loss of lordosis.`、`Hyperlordosis.` |
 | 過度活動（hypermobility） | 同一節段 flexion 與 extension 的夾角差 > 12°，內固定節段（定義同上）不判。所有節段兩張都量得到且沒有過度活動時，才寫 `No obvious hypermobility.` | `L4/5 hypermobility, with approximately 15-degree angular change.` |
 | 動態滑脫用語 | 兩張同方向：取較大者，不加後綴；方向相反：各寫一行，分別加 `, during flexion.`／`, during extension.`；只有一張有滑脫：加該張的後綴；另一張同節段量不到：同樣加後綴，並列入未評估清單提醒醫師 | `Grade 1 spondylolisthesis of L4 on L5, during flexion.` |
-| 前後角點對調防呆 | 兩條終板軸（各自由後往前）方向相反，或夾角 > 60°（前凸角用 > 90°），就不計算該椎體／節段，列入未評估清單「前後角點方向不合理」，請醫師人工核對 | 不寫入報告 |
+| 前後角點對調防呆 | 兩條終板軸（各自由後往前）方向相反，或夾角 > 60°（前凸角用 > 90°），就不計算該椎體／節段，列入未評估清單「前後角點方向不合理」；前凸角另列「T12 與 L5 下終板方向相反，未評估前凸角」（僅單張側照模式），請醫師人工核對 | 不寫入報告 |
 | `No definite compression fracture.` | 沒有任何骨折所見、所有影像都沒有需人工標點的椎體，而且每張的 L1–L5 都完成評估，三者同時成立才寫 | — |
 
 報告第一行是 `L-S Spine (Lat.):` 或 `L-S Spine (Flex.+Ext.):`。沒有評估到的椎體與節段（缺節、需人工標點、方向不合理、只有一張量得到）由 `uncheckedLines` 列在複製鈕上方，報告本身不會寫「正常」來帶過。
