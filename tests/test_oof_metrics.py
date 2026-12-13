@@ -12,10 +12,10 @@ from train_vertebra_model_cv import DEFAULT_GROUP_REGEX
 
 def _annotations():
     return [
-        {"image_path": r"Images\202607\80145593.png"},
-        {"image_path": r"Images\202607\80145593-2.png"},
-        {"image_path": r"Images\202607\80294005.png"},
-        {"image_path": r"Images\202607\80655287.png"},
+        {"image_path": r"Images\202607\91000059.png"},
+        {"image_path": r"Images\202607\91000059-2.png"},
+        {"image_path": r"Images\202607\91000063.png"},
+        {"image_path": r"Images\202607\91000070.png"},
     ]
 
 

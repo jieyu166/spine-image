@@ -447,7 +447,7 @@ class VertebraInference:
         # ── 命名錨定：把「第 i 個解碼 slot（由上而下）」對應到解剖名稱 ──
         # 模型的 32/48 channel 是 top-down 位置 slot（slot 0 = 最頂那節）。命名若一律
         # 從 T12 起算，當影像沒有 T12（頂端被裁）但 count 數多 1 時，整條序列往下
-        # 錯位一格 → catastrophe（如 81161252、21584353，mean 700-800px）。
+        # 錯位一格 → catastrophe（如 91000077、91000025，mean 700-800px）。
         # 改成依 spine_type 從穩定端錨定（L 從 S1、C 從 C2）。
         anchor = getattr(self, 'anchor_mode', None) or ANCHOR_CONFIG.get(spine_type, 'bottom')
         slot_names = self._assign_slot_names(names, predicted_count, anchor)

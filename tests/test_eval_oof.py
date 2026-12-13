@@ -54,15 +54,15 @@ def _valid_config(tmp_path):
 
 
 def test_resolve_image_path_prefers_nested_annotation_path(tmp_path):
-    nested = tmp_path / "Images" / "202607" / "80145593.png"
-    fallback = tmp_path / "Images" / "80145593.png"
+    nested = tmp_path / "Images" / "202607" / "91000059.png"
+    fallback = tmp_path / "Images" / "91000059.png"
     nested.parent.mkdir(parents=True)
     fallback.parent.mkdir(parents=True, exist_ok=True)
     nested.write_bytes(b"nested")
     fallback.write_bytes(b"fallback")
 
     resolved = resolve_image_path(
-        {"image_path": r"Images\202607\80145593.png"},
+        {"image_path": r"Images\202607\91000059.png"},
         tmp_path,
     )
 
@@ -70,12 +70,12 @@ def test_resolve_image_path_prefers_nested_annotation_path(tmp_path):
 
 
 def test_resolve_image_path_falls_back_to_images_basename_and_extension(tmp_path):
-    fallback = tmp_path / "Images" / "80145593.jpg"
+    fallback = tmp_path / "Images" / "91000059.jpg"
     fallback.parent.mkdir(parents=True)
     fallback.write_bytes(b"fallback")
 
     resolved = resolve_image_path(
-        {"image_path": r"stale\location\80145593.dcm"},
+        {"image_path": r"stale\location\91000059.dcm"},
         tmp_path,
     )
 
@@ -141,22 +141,22 @@ def test_run_oof_predicts_each_case_once_with_held_out_fold_and_keeps_failure(
     config = replace(_valid_config(tmp_path), n_folds=3, device="cpu")
     annotations = [
         {
-            "image_path": r"Images\202607\80145593.png",
+            "image_path": r"Images\202607\91000059.png",
             "spine_type": "L",
             "vertebrae": [_vertebra()],
         },
         {
-            "image_path": r"Images\202607\80145593-2.png",
+            "image_path": r"Images\202607\91000059-2.png",
             "spine_type": "L",
             "vertebrae": [_vertebra()],
         },
         {
-            "image_path": r"Images\202607\80294005.png",
+            "image_path": r"Images\202607\91000063.png",
             "spine_type": "L",
             "vertebrae": [_vertebra()],
         },
         {
-            "image_path": r"Images\202607\80655287.png",
+            "image_path": r"Images\202607\91000070.png",
             "spine_type": "L",
             "vertebrae": [_vertebra()],
         },
@@ -190,7 +190,7 @@ def test_run_oof_predicts_each_case_once_with_held_out_fold_and_keeps_failure(
         def predict(self, image_path, spine_type, confidence_threshold):
             image_path = Path(image_path)
             prediction_calls.append(image_path.stem)
-            if image_path.stem == "80655287":
+            if image_path.stem == "91000070":
                 raise RuntimeError("synthetic inference failure")
             return {
                 "vertebrae": [_vertebra()],
@@ -244,7 +244,7 @@ def test_run_production_reference_preserves_sidecar_and_four_point_layout(
     tmp_path,
 ):
     config = replace(_valid_config(tmp_path), device="cpu")
-    image_path = config.project_root / "Images" / "80145593.png"
+    image_path = config.project_root / "Images" / "91000059.png"
     image_path.parent.mkdir(parents=True)
     image_path.write_bytes(b"image")
     oof_result = {"cases": [_successful_case(image_path)]}
@@ -279,7 +279,7 @@ def test_run_production_reference_preserves_sidecar_and_four_point_layout(
 
 def test_write_reports_creates_parseable_outputs_and_labels_reference(tmp_path):
     config = _valid_config(tmp_path)
-    image_path = config.project_root / "Images" / "80145593.png"
+    image_path = config.project_root / "Images" / "91000059.png"
     image_path.parent.mkdir(parents=True)
     image_path.write_bytes(b"image")
     oof_cases = [
@@ -320,7 +320,7 @@ def test_write_reports_creates_parseable_outputs_and_labels_reference(tmp_path):
 
 def test_comparison_table_uses_common_corners_not_new_model_all_points(tmp_path):
     config = _valid_config(tmp_path)
-    image_path = config.project_root / "Images" / "80145593.png"
+    image_path = config.project_root / "Images" / "91000059.png"
     image_path.parent.mkdir(parents=True)
     image_path.write_bytes(b"image")
     middle_bad = _vertebra()
@@ -346,8 +346,8 @@ def test_comparison_table_uses_common_corners_not_new_model_all_points(tmp_path)
 
 def test_render_worst_overlays_writes_requested_pngs_and_manifest(tmp_path):
     config = replace(_valid_config(tmp_path), worst_count=2)
-    first_image = config.project_root / "Images" / "80145593.png"
-    second_image = config.project_root / "Images" / "80294005.png"
+    first_image = config.project_root / "Images" / "91000059.png"
+    second_image = config.project_root / "Images" / "91000063.png"
     first_image.parent.mkdir(parents=True)
     for image_path in (first_image, second_image):
         ok, encoded = cv2.imencode(
