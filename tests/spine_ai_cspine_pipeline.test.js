@@ -308,3 +308,106 @@ test('toV23Export 預設仍為腰椎（spineType L、truncatedReason other）', 
   const partial = plain(C.toV23Export(levels, null, { model: 'm' }, 'L'));
   assert.equal(partial.caseFlags.truncatedReason, 'other');
 });
+
+// ---------- Task 2：頸椎提示詞與 schema（pipeline-prompts 的 cervical 鍵） ----------
+const PROMPTS = JSON.parse(extractScriptById(pagePath, 'pipeline-prompts'));
+// Global Constraints 允許的 schema 關鍵字（toStrictSchema／OpenAI strict 與 Claude 都能用）
+const ALLOWED_KEYWORDS = new Set(['type', 'properties', 'required', 'additionalProperties', 'items', 'enum',
+  'anyOf', '$ref', '$defs', 'description']);
+
+// 遞迴走 schema：properties 與 $defs 的子鍵是名稱不是關鍵字，所以只檢查各子 schema 本身
+function walkSchema(s, where, visit) {
+  assert.ok(s && typeof s === 'object' && !Array.isArray(s), `${where} 不是 schema 物件`);
+  visit(s, where);
+  for (const [name, sub] of Object.entries(s.properties || {})) walkSchema(sub, `${where}.properties.${name}`, visit);
+  if (s.items) walkSchema(s.items, `${where}.items`, visit);
+  (s.anyOf || []).forEach((sub, i) => walkSchema(sub, `${where}.anyOf[${i}]`, visit));
+  for (const [name, sub] of Object.entries(s.$defs || {})) walkSchema(sub, `${where}.$defs.${name}`, visit);
+}
+
+test('cervical schema 只用允許的關鍵字；每個 object 都封閉且 required 列出全部 properties', () => {
+  assert.ok(PROMPTS.cervical, 'PROMPTS.cervical 不存在');
+  for (const [label, schema] of [['cervical.stage1', PROMPTS.cervical.stage1.schema], ['stage2', PROMPTS.stage2.schema]]) {
+    let objects = 0;
+    walkSchema(schema, label, (s, where) => {
+      for (const k of Object.keys(s)) assert.ok(ALLOWED_KEYWORDS.has(k), `${where} 使用了不允許的關鍵字 ${k}`);
+      if (s.type === 'object' || s.properties) {
+        objects++;
+        assert.equal(s.additionalProperties, false, `${where} 缺 additionalProperties: false`);
+        assert.deepEqual([...(s.required || [])].sort(), Object.keys(s.properties || {}).sort(), `${where} 的 required 不等於 properties`);
+      }
+    });
+    assert.ok(objects > 0, `${label} 沒有任何 object`);
+  }
+});
+
+test('cervical stage1 欄位對得上介面', () => {
+  const s = PROMPTS.cervical.stage1.schema;
+  assert.equal(s.type, 'object');
+  assert.deepEqual(Object.keys(s.properties).sort(), ['alternativeHypothesis', 'anteriorDirection', 'bodies',
+    'lowestVisibleLevel', 'numberingConfidence', 'numberingEvidence', 'qualitative', 'regionCheck', 'suggestedC2Index']);
+  assert.deepEqual(s.properties.regionCheck.enum, ['cervical', 'lumbar', 'other']);
+  assert.equal(s.properties.suggestedC2Index.type, 'integer');
+  assert.equal(s.properties.lowestVisibleLevel.type, 'integer');
+  assert.deepEqual(s.properties.numberingConfidence.enum, ['high', 'medium', 'low']);
+  assert.deepEqual(s.properties.anteriorDirection.enum, ['left', 'right']);
+
+  const b = s.properties.bodies.items;
+  assert.deepEqual(Object.keys(b.properties).sort(), ['bbox', 'discBelow', 'index', 'shapeNote']);
+  assert.equal(b.properties.index.type, 'integer');
+  assert.equal(b.properties.bbox.items.type, 'number');
+  assert.deepEqual(b.properties.discBelow.enum, ['normal', 'narrow', 'fused_or_absent', 'unclear']);
+
+  const q = s.properties.qualitative.properties;
+  assert.deepEqual(Object.keys(q).sort(), ['ankylosis', 'aorticCalcification', 'atlantoaxialNormal', 'boneDensity',
+    'dish', 'facetArthrosis', 'hardware', 'opll', 'otherIncidental', 'retropharyngealWidened', 'spondylosis', 'uncovertebral']);
+  assert.deepEqual(q.boneDensity.enum, ['normal', 'diminished', 'osteoporotic']);
+  for (const k of ['spondylosis', 'uncovertebral', 'facetArthrosis', 'aorticCalcification', 'dish']) assert.equal(q[k].type, 'boolean', k);
+  for (const k of ['opll', 'ankylosis']) {
+    assert.deepEqual(Object.keys(q[k].properties).sort(), ['levels', 'present'], k);
+    assert.equal(q[k].properties.present.type, 'boolean', k);
+    assert.equal(q[k].properties.levels.items.type, 'integer', k);
+  }
+  assert.deepEqual(Object.keys(q.hardware.items.properties).sort(), ['bodyIndices', 'description']);
+  assert.equal(q.hardware.items.properties.bodyIndices.items.type, 'integer');
+  for (const k of ['atlantoaxialNormal', 'retropharyngealWidened']) {
+    assert.deepEqual(q[k].anyOf, [{ type: 'boolean' }, { type: 'string', enum: ['unclear'] }], k);
+  }
+  assert.equal(q.otherIncidental.items.type, 'string');
+});
+
+test('cervical prompt 內容', () => {
+  const s1 = PROMPTS.cervical.stage1.system, s2 = PROMPTS.cervical.stage2.system;
+  for (const re of [/C2/, /dens|odontoid/i, /regionCheck/, /lowestVisibleLevel/, /shoulder/i]) assert.match(s1, re);
+  assert.match(PROMPTS.cervical.stage1.user, /craniocervical/i);
+  assert.match(PROMPTS.cervical.stage1.user, /cervicothoracic/i);
+  assert.match(s2, /bottom/);
+  assert.match(s2, /dens|odontoid/i);
+  assert.match(s2, /shoulder/i);
+  assert.doesNotMatch(s2, /iliac|sacrum|rib/i);
+  assert.equal(typeof PROMPTS.cervical.stage2.user, 'string');
+  // stage 2 沿用腰椎的 schema（由 promptsFor 組合），cervical 不另存一份
+  assert.equal(PROMPTS.cervical.stage2.schema, undefined);
+});
+
+test('cervical anchorCrops', () => {
+  const a = PROMPTS.cervical.anchorCrops;
+  assert.deepEqual(Object.keys(a).sort(), ['cervicothoracic', 'craniocervical']);
+  for (const [name, r] of Object.entries(a)) {
+    assert.ok(r.y0 >= 0 && r.y0 < r.y1 && r.y1 <= 1, `${name}：${r.y0}–${r.y1}`);
+  }
+});
+
+test('cervical schema 可被 toStrictSchema 轉換（R4）', () => {
+  // api-client 會覆寫 module.exports：PipelineCore 已存在區域變數 C，另開一個 context 載入，不影響 C
+  const PipelineCore = C;
+  const actx = { module: { exports: {} } };
+  vm.createContext(actx);
+  vm.runInContext(extractScriptById(pagePath, 'api-client'), actx);
+  const ApiClient = actx.module.exports;
+  assert.equal(typeof ApiClient.toStrictSchema, 'function');
+  assert.doesNotThrow(() => ApiClient.toStrictSchema(PROMPTS.cervical.stage1.schema));
+  assert.doesNotThrow(() => ApiClient.toStrictSchema(PROMPTS.stage2.schema));
+  assert.equal(PipelineCore, C);
+  assert.equal(typeof C.validateStage1Cervical, 'function');
+});

@@ -461,6 +461,262 @@
       "y1": 0.45
     }
   },
+  "cervical": {
+    "stage1": {
+      "system": "You are a musculoskeletal radiologist reading one lateral cervical spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. In this stage you check the region, list every vertebral body from C2 downward, decide the numbering, and record qualitative findings. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nREGION CHECK FIRST\n- regionCheck: before anything else, decide whether the image is a lateral cervical spine radiograph (\"cervical\"), a lateral lumbar spine radiograph (\"lumbar\"), or anything else (\"other\"). Every field is still required: when regionCheck is not \"cervical\", fill the other fields with your best reading; the page stops and asks the physician to check the region selection.\n\nCOORDINATES\n- Every image carries gridlines whose labels are ORIGINAL-image pixel coordinates (x labels along the top, y labels along the left). Read all coordinates off those gridline labels and report original-image pixels, never pixels of the displayed or magnified image. x increases to the right, y increases downward.\n\nNUMBERING: FIND C2 FIRST, THEN COUNT DOWNWARD\n1. Locate C2 (the axis). C2 has the tallest vertebral body of the cervical spine, and the dens (odontoid process) projects upward from its body behind the anterior arch of C1.\n2. C1 (the atlas) has no vertebral body: do not list it. Its anterior arch is a small oval ring in front of the dens, not a vertebral body.\n3. Count downward from C2: C3, C4, C5, C6, C7, then T1 and T2 when visible.\n4. Cross-check with the large spinous process of C2 and with the long spinous process of C7 (vertebra prominens) when visible; describe the evidence in numberingEvidence. Always write the strongest competing numbering in alternativeHypothesis (for example: \"the body listed as C3 may be C4 if the C2/3 disc is fused\"). Lower numberingConfidence when the craniocervical junction is obscured, rotated or fused.\n\nBODY LIST\n- List every visible vertebral body from top to bottom: start at C2 and continue down to the lowest body you can see, including a body that is only partly visible (for example partly hidden by the shoulders).\n- index 0 = the topmost listed body; indices are consecutive integers (0, 1, 2, ...) in top-to-bottom order.\n- suggestedC2Index is the index of the body you believe is C2; normally 0. At least two listed bodies (C3 and C4) must lie below it.\n- lowestVisibleLevel is the index (a body index, not a level name) of the lowest listed body whose superior AND inferior endplates are both visible. The cervicothoracic junction is often hidden by the shoulders on a lateral view; this is expected and is not an error. Still list the partly visible bodies below lowestVisibleLevel.\n- bbox = [x0, y0, x1, y1]: a box around the vertebral body only (not the posterior elements; for C2 not the dens), in original-image pixels.\n- For every body also record:\n  - discBelow: the disc space directly below this body: \"normal\", \"narrow\", \"fused_or_absent\" (no disc space: block vertebra, ankylosis or surgical fusion), or \"unclear\" (for example hidden by the shoulders).\n  - shapeNote: a few words on its shape and position (for example \"tall body carrying the dens\", \"rectangular\", \"anterior osteophyte\", \"partly hidden by the shoulders\").\n\nANTERIOR DIRECTION\n- anteriorDirection is the image side (\"left\" or \"right\") toward which the anterior walls of the vertebral bodies face.\n\nQUALITATIVE FINDINGS (visual judgement; use only the enum and boolean values the schema allows)\n- boneDensity: \"normal\", \"diminished\" or \"osteoporotic\".\n- spondylosis: marginal osteophytes on cervical bodies.\n- uncovertebral: uncovertebral joint hypertrophy.\n- facetArthrosis: facet joint arthrosis of the cervical spine.\n- opll: ossification of the posterior longitudinal ligament, a dense band along the posterior walls of the bodies. levels = indices of the bodies it lies behind; present false and an empty array if absent.\n- ankylosis: bony fusion across a disc space without hardware (block vertebra or acquired fusion). levels = indices of every fused body (a fused pair lists both bodies); present false and an empty array if absent.\n- dish: flowing ossification along the anterior aspect of at least four contiguous bodies (diffuse idiopathic skeletal hyperostosis).\n- hardware: one entry per implant group with the body indices it involves; empty array if none. description is generic type wording only, with no levels and no brand names, for example \"anterior fixation\", \"anterior plate and interbody cage\", \"disc arthroplasty\", \"posterior fixation\".\n- atlantoaxialNormal: true when the atlantodental interval (anterior arch of C1 to the dens) looks normal, false when it looks widened, \"unclear\" when it cannot be judged.\n- retropharyngealWidened: true when the retropharyngeal or retrotracheal soft tissue looks widened, false when it looks normal, \"unclear\" when it cannot be judged.\n- aorticCalcification: calcification of the aortic arch wall, when it is in view.\n- otherIncidental: short English phrases for other notable findings outside the spine (for example \"Fibrotic change of lung apex\"); empty array if none.",
+      "user": "Image 1 is the whole lateral cervical radiograph. Image 2 is a magnified view of the craniocervical junction (dens, C2, C3). Image 3 is a magnified view of the cervicothoracic junction (C6 to T1, often hidden by the shoulders). All gridline labels are original-image pixel coordinates.\n\nDecide regionCheck first. Find C2, the tall body carrying the dens, then count downward; C1 has no vertebral body and is not listed. List every vertebral body from C2 to the lowest one you can see, including partly visible ones (index 0 at the top), record discBelow and shapeNote for each, set lowestVisibleLevel to the index of the lowest body with both endplates visible, and return the JSON object.",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "regionCheck",
+          "bodies",
+          "suggestedC2Index",
+          "lowestVisibleLevel",
+          "numberingConfidence",
+          "numberingEvidence",
+          "alternativeHypothesis",
+          "anteriorDirection",
+          "qualitative"
+        ],
+        "properties": {
+          "regionCheck": {
+            "type": "string",
+            "enum": [
+              "cervical",
+              "lumbar",
+              "other"
+            ],
+            "description": "Decide first: is this a lateral cervical spine radiograph?"
+          },
+          "bodies": {
+            "type": "array",
+            "description": "Every visible vertebral body, top to bottom, from C2 to the lowest visible body (partly visible included).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "index",
+                "bbox",
+                "discBelow",
+                "shapeNote"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "description": "0 = topmost listed body; consecutive."
+                },
+                "bbox": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "[x0, y0, x1, y1] in original-image pixels (exactly 4 numbers)."
+                },
+                "discBelow": {
+                  "type": "string",
+                  "enum": [
+                    "normal",
+                    "narrow",
+                    "fused_or_absent",
+                    "unclear"
+                  ],
+                  "description": "Disc space directly below this body."
+                },
+                "shapeNote": {
+                  "type": "string",
+                  "description": "A few words on shape and position."
+                }
+              }
+            }
+          },
+          "suggestedC2Index": {
+            "type": "integer",
+            "description": "Index of the body believed to be C2 (the body carrying the dens)."
+          },
+          "lowestVisibleLevel": {
+            "type": "integer",
+            "description": "Body index (not a level name) of the lowest body whose superior and inferior endplates are both visible."
+          },
+          "numberingConfidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "numberingEvidence": {
+            "type": "string"
+          },
+          "alternativeHypothesis": {
+            "type": "string"
+          },
+          "anteriorDirection": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ]
+          },
+          "qualitative": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "boneDensity",
+              "spondylosis",
+              "uncovertebral",
+              "facetArthrosis",
+              "opll",
+              "ankylosis",
+              "hardware",
+              "atlantoaxialNormal",
+              "retropharyngealWidened",
+              "aorticCalcification",
+              "dish",
+              "otherIncidental"
+            ],
+            "properties": {
+              "boneDensity": {
+                "type": "string",
+                "enum": [
+                  "normal",
+                  "diminished",
+                  "osteoporotic"
+                ]
+              },
+              "spondylosis": {
+                "type": "boolean"
+              },
+              "uncovertebral": {
+                "type": "boolean"
+              },
+              "facetArthrosis": {
+                "type": "boolean"
+              },
+              "opll": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "present",
+                  "levels"
+                ],
+                "properties": {
+                  "present": {
+                    "type": "boolean"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "description": "Body indices; empty if absent."
+                  }
+                }
+              },
+              "ankylosis": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "present",
+                  "levels"
+                ],
+                "properties": {
+                  "present": {
+                    "type": "boolean"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "description": "Body indices of every fused body; empty if absent."
+                  }
+                }
+              },
+              "hardware": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "bodyIndices",
+                    "description"
+                  ],
+                  "properties": {
+                    "bodyIndices": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "description": {
+                      "type": "string",
+                      "description": "Generic type wording without levels or brand names, e.g. anterior fixation; anterior plate and interbody cage."
+                    }
+                  }
+                }
+              },
+              "atlantoaxialNormal": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "unclear"
+                    ]
+                  }
+                ],
+                "description": "true normal, false widened, \"unclear\" when it cannot be judged."
+              },
+              "retropharyngealWidened": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "unclear"
+                    ]
+                  }
+                ],
+                "description": "true widened, false normal, \"unclear\" when it cannot be judged."
+              },
+              "aorticCalcification": {
+                "type": "boolean"
+              },
+              "dish": {
+                "type": "boolean"
+              },
+              "otherIncidental": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "stage2": {
+      "system": "You are a musculoskeletal radiologist marking endplate corners on one lateral cervical spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nIMAGES AND COORDINATES\n- Each image is a magnified crop of the radiograph. Its gridline labels are ORIGINAL-image pixel coordinates. Read every coordinate off those gridline labels and return original-image pixels, never pixels of the crop. x increases to the right, y increases downward.\n- Body indices come from the previous stage: index 0 is the topmost listed body, counting downward.\n- The first crop (key top) shows the top of body 0. Every following crop is a junction: it shows the inferior endplate of the upper body and the superior endplate of the lower body. The last crop (key bottom) shows the inferior endplate of the lowest listed body. The text before each crop names its key, the body indices it covers and its original-pixel range.\n\nWHAT TO MARK: FOUR CORNERS PER BODY, NOTHING ELSE\n- superior.anterior, superior.posterior, inferior.anterior, inferior.posterior. Do not return middle points.\n- A corner is the junction of the endplate cortex with the anterior or posterior cortical wall of the vertebral body. It is not the tip of an osteophyte or a bony lip projecting beyond the wall: follow the wall back to where it meets the endplate.\n- Where an endplate shows a double contour (obliquity or tilt), use the sharper contour and say so in uncertain, for example \"body 4 superior posterior: double contour, used the sharper one\".\n- C2 has no superior endplate: the dens (odontoid process) rises from the top of its body. For C2, the body carrying the dens, return null for both superior corners and mark only its inferior corners.\n- If a corner cannot be resolved (shoulder overlap, hardware, poor contrast, outside its crop), return null for that corner rather than guessing. The lower cervical bodies are often hidden by the shoulders; return null for every corner you cannot see, including those in the bottom crop.\n- A corner must lie inside the crop that shows its endplate. The inferior corners of the lowest listed body come from the bottom crop.\n\nOUTPUT\n- One entry per listed body, each index exactly once, top to bottom; combine what you see in both crops that show a body.\n- uncertain: short notes on doubtful corners; empty array if none.",
+      "user": "Mark the four endplate corners (superior anterior, superior posterior, inferior anterior, inferior posterior) of every listed body. C2 has no superior endplate (the dens): return null for its superior corners. The crop keyed bottom shows the inferior endplate of the lowest listed body. The crops follow, each preceded by its key, the body indices it covers and its original-image pixel range; all gridline labels are original-image pixel coordinates."
+    },
+    "anchorCrops": {
+      "craniocervical": {
+        "y0": 0,
+        "y1": 0.7
+      },
+      "cervicothoracic": {
+        "y0": 0.35,
+        "y1": 1
+      }
+    }
+  },
   "effort": {
     "stage1": "high",
     "stage2": "high"
