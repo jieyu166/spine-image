@@ -9,7 +9,44 @@
   body { margin: 0; font-family: 'Microsoft JhengHei', Arial, sans-serif; background: #f4f5f7; color: #222; }
   header { background: #16213e; color: #fff; padding: 14px 20px; }
   header h1 { margin: 0; font-size: 20px; }
-  main { padding: 16px 20px; }
+  main { padding: 16px 20px; display: grid; gap: 14px; }
+  .panel { background: #fff; border-radius: 8px; padding: 12px 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .panel h2 { margin: 0 0 10px; font-size: 16px; color: #16213e; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 6px 0; }
+  .lbl { min-width: 96px; font-weight: bold; }
+  .hint { color: #666; font-size: 13px; }
+  .hidden { display: none !important; }
+  button { font: inherit; padding: 5px 12px; border: 1px solid #b8bfcc; border-radius: 5px; background: #f7f8fa; cursor: pointer; }
+  button:hover:not(:disabled) { background: #e9edf5; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  button.primary:hover:not(:disabled) { background: #1a5fd0; }
+  button.active, button.tool.active { background: #16213e; color: #fff; border-color: #16213e; }
+  .error { background: #fdecea; color: #a8071a; border: 1px solid #f5c2c0; border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; }
+  .banner { border-radius: 6px; padding: 8px 12px; margin: 6px 0; background: #eef4ff; border: 1px solid #c9dafc; }
+  .banner.warn { background: #fff7e0; border-color: #f0d58c; }
+  .banner.ok { background: #e8f7ee; border-color: #a9dfbf; }
+  .banner .big { font-size: 15px; font-weight: bold; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 6px; }
+  .tabs button.active { background: #16213e; color: #fff; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+  .toolbar .sep { width: 10px; }
+  .work { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 10px; }
+  .viewer-wrap { background: #111; border-radius: 6px; overflow: hidden; height: 74vh; min-height: 420px; }
+  #viewer { width: 100%; height: 100%; display: block; touch-action: none; }
+  .side { font-size: 14px; overflow-y: auto; max-height: 74vh; }
+  .side h3 { font-size: 14px; margin: 10px 0 6px; }
+  .side table { border-collapse: collapse; width: 100%; }
+  .side td { padding: 3px 4px; border-bottom: 1px solid #eee; vertical-align: middle; }
+  .side .missing { color: #c62828; font-weight: bold; }
+  .chip { display: inline-block; margin: 2px; padding: 2px 8px; border-radius: 10px; border: 1px solid #ccc; background: #fafafa; cursor: pointer; font-size: 13px; }
+  .chip.manual { border-color: #e53935; color: #c62828; }
+  .chip.sel { background: #ffd400; }
+  .prog { padding: 6px 0; border-bottom: 1px solid #eee; }
+  .prog:last-child { border-bottom: 0; }
+  .prog .who { font-weight: bold; margin-right: 8px; }
+  #reportText { width: 100%; font-family: Consolas, 'Courier New', monospace; font-size: 14px; padding: 8px; border: 1px solid #b8bfcc; border-radius: 6px; }
+  @media (max-width: 1000px) { .work { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -17,7 +54,71 @@
   <h1>腰椎側照 AI 標註與報告</h1>
 </header>
 <main id="app">
-  <p>建置中：上傳、遮罩、API 呼叫、核對介面與報告在後續版本加入。</p>
+  <section class="panel" id="setupPanel">
+    <h2>1. 影像與設定</h2>
+    <div class="row">
+      <span class="lbl">模式</span>
+      <label><input type="radio" name="mode" id="modeSingle" value="single" checked> 單張側照（neutral）</label>
+      <label><input type="radio" name="mode" id="modeDynamic" value="dynamic"> 兩張（flexion＋extension）</label>
+    </div>
+    <div class="row" id="rowNeutral"><span class="lbl">側照影像</span><input type="file" id="fileNeutral" accept="image/png,image/jpeg"></div>
+    <div class="row hidden" id="rowFlexion"><span class="lbl">Flexion 影像</span><input type="file" id="fileFlexion" accept="image/png,image/jpeg"></div>
+    <div class="row hidden" id="rowExtension"><span class="lbl">Extension 影像</span><input type="file" id="fileExtension" accept="image/png,image/jpeg"></div>
+    <div class="row">
+      <span class="lbl">API Key</span>
+      <input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" size="34">
+      <span class="hint">只存在這個分頁的記憶體，不會儲存；關閉或重新整理分頁後需重新輸入。</span>
+    </div>
+    <div class="row">
+      <span class="lbl">模型</span>
+      <select id="modelSelect"></select>
+    </div>
+    <div class="row">
+      <button id="startBtn" class="primary">開始標註</button>
+      <span class="hint">送出前會依遮罩把影像塗黑（不裁切）。請先在下方「遮罩編輯」確認病歷號與日期都已蓋住。</span>
+    </div>
+    <div id="globalError" class="error hidden" role="alert"></div>
+  </section>
+
+  <section class="panel" id="progressPanel">
+    <h2>2. 進度</h2>
+    <div id="progressList"><p class="hint">尚未開始。</p></div>
+  </section>
+
+  <section class="panel" id="workspacePanel">
+    <h2>3. 遮罩與核對</h2>
+    <div id="imageTabs" class="tabs"></div>
+    <div id="numberingBanner" class="banner hidden"></div>
+    <div class="toolbar">
+      <button id="toolMask" class="tool">遮罩編輯</button>
+      <button id="toolReview" class="tool">點位核對</button>
+      <span class="sep"></span>
+      <button id="zoomIn" title="放大">＋</button>
+      <button id="zoomOut" title="縮小">－</button>
+      <button id="zoomFit">符合視窗</button>
+      <span class="sep"></span>
+      <button id="maskDelete">刪除選取的遮罩</button>
+      <button id="maskReset">遮罩恢復預設</button>
+      <span id="toolHint" class="hint"></span>
+    </div>
+    <div class="work">
+      <div class="viewer-wrap"><canvas id="viewer"></canvas></div>
+      <aside id="sidePanel" class="side"></aside>
+    </div>
+  </section>
+
+  <section class="panel" id="reportPanel">
+    <h2>4. 報告</h2>
+    <div id="reportGate" class="banner warn"></div>
+    <div id="reportNotice" class="banner hidden"></div>
+    <textarea id="reportText" rows="14" spellcheck="false" placeholder="所有影像都完成並按下「節數已確認」後才會產生報告。"></textarea>
+    <div class="row">
+      <button id="copyBtn" disabled>複製報告</button>
+      <button id="exportBtn" disabled>匯出 v2.3 JSON</button>
+      <button id="regenBtn" class="hidden">重新產生報告（覆蓋手動修改）</button>
+      <span id="copyStatus" class="hint"></span>
+    </div>
+  </section>
 </main>
 
 <!-- 兩階段 prompt 與 structured output schema；Python 評估腳本（llm_eval/html_blocks.py）讀同一份 -->
@@ -920,6 +1021,1391 @@
     return { analyzeImage, dynamicFindings, buildReport };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = ReportCore;
+</script>
+<!-- 瀏覽器端 Anthropic SDK 呼叫（node 測試：tests/spine_ai_api_client.test.js）。
+     API Key 只經過 createClient 交給 SDK，不寫入任何儲存、log 或錯誤訊息。 -->
+<script id="api-client">
+  const ApiClient = (() => {
+    'use strict';
+    // 與 ai-report-probe.html 相同的釘選版本（file:// 實測可載入）
+    const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.20.0/+esm';
+    const BETAS = ['server-side-fallback-2026-07-01'];
+    const KINDS = ['auth', 'rate', 'network', 'refusal', 'truncated', 'invalid_json', 'other'];
+
+    class StageError extends Error {
+      constructor(kind, message, extra) {
+        super(message);
+        this.name = 'StageError';
+        this.kind = kind;
+        if (extra) Object.assign(this, extra);
+      }
+    }
+
+    async function createClient(apiKey, importFn = (u) => import(u)) {
+      const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+      if (!key) throw new StageError('auth', 'missing api key');
+      let Anthropic;
+      try {
+        const mod = await importFn(SDK_URL);
+        Anthropic = mod && (mod.default || mod.Anthropic);
+      } catch (e) {
+        throw new StageError('sdk', 'sdk load failed');
+      }
+      if (typeof Anthropic !== 'function') throw new StageError('sdk', 'sdk has no Anthropic export');
+      return new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+    }
+
+    // 與 llm_eval/run_two_stage.py _request() 相同；不送 thinking（Opus 5.5 預設 adaptive）
+    function buildRequest({ model, effort, system, content, schema, maxTokens = 16000 }) {
+      return {
+        model,
+        max_tokens: maxTokens,
+        system,
+        messages: [{ role: 'user', content }],
+        output_config: { effort, format: { type: 'json_schema', schema } },
+        betas: BETAS.slice(),
+        fallbacks: 'default',
+      };
+    }
+
+    const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+
+    async function callStage(client, params) {
+      const req = buildRequest(params);
+      const t0 = nowMs();
+      const msg = await client.beta.messages.stream(req).finalMessage();
+      const info = {
+        usage: (msg && msg.usage) || {},
+        model: (msg && msg.model) || null,
+        stopReason: (msg && msg.stop_reason) || null,
+        latencyMs: Math.round(nowMs() - t0),
+      };
+      if (info.stopReason === 'refusal') {
+        throw new StageError('refusal', 'refusal', { ...info, stopDetails: (msg && msg.stop_details) || null });
+      }
+      if (info.stopReason === 'max_tokens') throw new StageError('truncated', 'max_tokens', info);
+      const block = (msg && Array.isArray(msg.content) ? msg.content : []).find(b => b && b.type === 'text');
+      if (!block || typeof block.text !== 'string') throw new StageError('invalid_json', 'no text block', info);
+      let json;
+      try { json = JSON.parse(block.text); } catch (e) { throw new StageError('invalid_json', 'unparseable JSON', info); }
+      return { json, ...info };
+    }
+
+    function redact(s, secrets) {
+      let out = String(s == null ? '' : s).replace(/sk-ant-[A-Za-z0-9_\-]*/g, '[已遮蔽]');
+      for (const k of secrets || []) {
+        if (typeof k === 'string' && k.length >= 4) out = out.split(k).join('[已遮蔽]');
+      }
+      return out.slice(0, 300);
+    }
+    const safeWord = (s, n = 40) => (typeof s === 'string' && /^[A-Za-z0-9_.\-]+$/.test(s) ? s.slice(0, n) : '');
+
+    // userMessage 只由固定字串與狀態碼／類別組成，不引用原始錯誤訊息；detail 為遮蔽後的 API 說明
+    function classifyError(err, secrets = []) {
+      const e = typeof err === 'string' ? { message: err } : (err && typeof err === 'object' ? err : {});
+      const message = typeof e.message === 'string' ? e.message : '';
+      const name = typeof e.name === 'string' ? e.name : '';
+      const status = Number.isFinite(e.status) ? e.status : null;
+      const inner = e.error && typeof e.error === 'object' ? e.error : null;
+      const type = safeWord(e.type) || safeWord(inner && inner.error && inner.error.type)
+        || (inner && inner.type !== 'error' ? safeWord(inner.type) : '');
+      const apiMsg = inner && inner.error && typeof inner.error.message === 'string' ? inner.error.message
+        : (inner && typeof inner.message === 'string' ? inner.message : '');
+      const out = (kind, userMessage, detail = '') => ({ kind, userMessage, detail: redact(detail, secrets) });
+
+      if (e.kind === 'sdk') {
+        return out('network', '無法載入 Anthropic SDK（需要連線到 cdn.jsdelivr.net），請確認網路後重試。');
+      }
+      if (e.kind === 'refusal') {
+        const sd = e.stopDetails || {};
+        const cat = safeWord(sd.category);
+        return out('refusal', `模型拒絕回應（類別：${cat || '未提供'}）。可改用另一個模型重試，或改為人工標註。`,
+          typeof sd.explanation === 'string' ? sd.explanation : '');
+      }
+      if (e.kind === 'truncated') return out('truncated', '回應超過 max_tokens 被截斷，請重試；若一再發生請改用另一個模型。');
+      if (e.kind === 'invalid_json') return out('invalid_json', '回應不是可解析的 JSON，請重試。');
+      if (e.kind === 'auth' && !status) return out('auth', '請先輸入 API Key。');
+
+      if (status === 401 || type === 'authentication_error') return out('auth', 'API Key 無效或已撤銷，請確認後重新輸入。');
+      if (status === 403 || type === 'permission_error') return out('auth', '這組 API Key 沒有使用所選模型的權限。');
+      if (status === 429 || type === 'rate_limit_error') return out('rate', '已達 API 速率上限，請稍候一分鐘再試。');
+      if (status === 529 || status === 503 || type === 'overloaded_error') return out('rate', 'Anthropic 服務暫時忙碌，請稍候再試。');
+      if (status === 402 || type === 'billing_error') return out('other', 'API 帳戶額度或付款有問題，請到 Console 確認。', apiMsg);
+      if (/^APIConnection(Timeout)?Error$/.test(name) || /failed to fetch|networkerror|network error|load failed|err_internet|err_network|connection error|timed out/i.test(message)) {
+        return out('network', '無法連線到 Anthropic API，請確認網路（醫院防火牆需允許 api.anthropic.com）後重試。');
+      }
+      if (status === 400 || status === 413 || type === 'invalid_request_error' || type === 'request_too_large') {
+        return out('other', `API 拒絕這次請求（HTTP ${status || '—'}${type ? '，' + type : ''}）。`, apiMsg);
+      }
+      if (status && status >= 500) return out('other', `Anthropic 伺服器錯誤（HTTP ${status}），請稍後重試。`, apiMsg);
+      if (status) return out('other', `API 回傳錯誤（HTTP ${status}${type ? '，' + type : ''}）。`, apiMsg);
+      const n = safeWord(name);
+      return out('other', `發生未預期的錯誤${n ? '（' + n + '）' : ''}，請重試。`);
+    }
+
+    return { SDK_URL, BETAS, KINDS, StageError, createClient, buildRequest, callStage, classifyError, redact };
+  })();
+  if (typeof module !== 'undefined' && module.exports) module.exports = ApiClient;
+</script>
+<!-- 頁面用純函式：遮罩、影像規劃（移植 llm_eval/imaging.py 與 run_two_stage.py 的數學）、請求內容、
+     needsManual、qualitative 換節段名、報告與匯出組裝。無 DOM（node 測試：tests/spine_ai_ui_core.test.js）。
+     依賴全域 PipelineCore、ReportCore（呼叫時才取用）。 -->
+<script id="ui-core">
+  const UiCore = (() => {
+    'use strict';
+    const EPS = 1e-9;
+    const DEFAULT_MODEL = 'claude-opus-5-5';
+    const MODELS = [
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5（預設）' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5（較快、較便宜）' },
+    ];
+    const MAX_TOKENS = { stage1: 32000, stage2: 16000 }; // R13
+    const STEPS = { panorama: 200, anchor: 100, crop: 25 };
+    const REPORT_ORDER = ['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1'];
+
+    // 同 Python round()：剛好 .5 時取偶數（numpy .round() 亦同）
+    function roundHalfEven(x) {
+      const f = Math.floor(x), d = x - f;
+      if (d > 0.5) return f + 1;
+      if (d < 0.5) return f;
+      return f % 2 === 0 ? f : f + 1;
+    }
+
+    // ---------- 遮罩（原圖整數像素，exclusive 終點）----------
+    function defaultMasksPx(maskDefaults, w, h) {
+      const out = [];
+      for (const m of maskDefaults || []) {
+        const r = {
+          x0: Math.max(0, Math.floor(m.x0 * w + EPS)), y0: Math.max(0, Math.floor(m.y0 * h + EPS)),
+          x1: Math.min(w, Math.ceil(m.x1 * w - EPS)), y1: Math.min(h, Math.ceil(m.y1 * h - EPS)),
+        };
+        if (r.x1 > r.x0 && r.y1 > r.y0) out.push(r);
+      }
+      return out;
+    }
+    function normalizeRect(ax, ay, bx, by, w, h) {
+      return {
+        x0: Math.max(0, Math.floor(Math.min(ax, bx))), y0: Math.max(0, Math.floor(Math.min(ay, by))),
+        x1: Math.min(w, Math.ceil(Math.max(ax, bx))), y1: Math.min(h, Math.ceil(Math.max(ay, by))),
+      };
+    }
+    function maskAt(masks, x, y) {
+      for (let i = (masks || []).length - 1; i >= 0; i--) {
+        const m = masks[i];
+        if (x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1) return i;
+      }
+      return -1;
+    }
+
+    // ---------- 影像規劃 ----------
+    function fitsApi(w, h, maxEdge = 2576, maxTokens = 4784) {
+      return Math.ceil(w / 28) * 28 <= maxEdge && Math.ceil(h / 28) * 28 <= maxEdge
+        && Math.ceil(w / 28) * Math.ceil(h / 28) <= maxTokens;
+    }
+    // imaging.render_grid 的輸出尺寸：floor，絕不超過要求的倍率
+    function renderSize(box, zoom) {
+      return [Math.max(1, Math.floor((box[2] - box[0]) * zoom + EPS)), Math.max(1, Math.floor((box[3] - box[1]) * zoom + EPS))];
+    }
+    function withSize(p) {
+      const [outW, outH] = renderSize(p.box, p.zoom);
+      if (!fitsApi(outW, outH)) throw new Error(`${p.name} ${outW}x${outH} 超過 API 影像上限`);
+      return { ...p, outW, outH };
+    }
+    // run_two_stage.stage1_images：全景（不拉對比）→ 腰薦錨點 → 胸腰錨點
+    function stage1Plan(w, h, anchorCrops) {
+      const P = PipelineCore;
+      const [tw, th] = P.apiResizedSize(w, h);
+      const out = [withSize({ name: 'panorama', box: [0, 0, w, h], zoom: Math.min(tw / w, th / h), step: STEPS.panorama, stretch: false })];
+      for (const name of ['lumbosacral', 'thoracolumbar']) {
+        const a = anchorCrops[name];
+        const box = [0, Math.max(0, Math.floor(a.y0 * h)), w, Math.min(h, Math.ceil(a.y1 * h))];
+        const cw = box[2] - box[0], ch = box[3] - box[1];
+        const [rw, rh] = P.apiResizedSize(cw, ch);
+        out.push(withSize({ name, box, zoom: Math.min(1, rw / cw, rh / ch), step: STEPS.anchor, stretch: true }));
+      }
+      return out;
+    }
+    // run_two_stage.stage2_images
+    function stage2Plan(cropBoxes) {
+      const P = PipelineCore;
+      return (cropBoxes || []).map(c => {
+        const box = c.box, w = box[2] - box[0], h = box[3] - box[1];
+        if (w <= 0 || h <= 0) throw new Error(`crop ${c.key} 的寬或高為 0（椎體外框重疊？）`);
+        let z = P.cropZoom(box);
+        const [rw, rh] = P.apiResizedSize(Math.max(1, Math.floor(w * z)), Math.max(1, Math.floor(h * z)));
+        z = Math.min(z, rw / w, rh / h);
+        return withSize({ name: 'crop_' + c.key, crop: c, box, zoom: z, step: STEPS.crop, stretch: true });
+      });
+    }
+    // range((lo // step + 1) * step, hi, step)
+    function gridTicks(lo, hi, step) {
+      const out = [];
+      for (let v = (Math.floor(lo / step) + 1) * step; v < hi; v += step) out.push(v);
+      return out;
+    }
+    function gridFontSize(step, sx, sy) {
+      return Math.trunc(Math.min(22, Math.max(11, roundHalfEven(step * Math.min(sx, sy) * 0.3))));
+    }
+
+    // ---------- contrast stretch（imaging.contrast_stretch）----------
+    const luma = (r, g, b) => (r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16; // PIL convert("L")
+    // numpy.percentile（linear）；只取 >= minValue 的灰階
+    function percentileFromHist(hist, minValue, q) {
+      let n = 0;
+      for (let v = minValue; v < 256; v++) n += hist[v] || 0;
+      if (n === 0) return NaN;
+      // 逐步照 numpy 的浮點運算順序（_compute_virtual_index、_lerp），避免查表在 .5 邊界差 1
+      const qq = q / 100;
+      const pos = n * qq + (1 + qq * (1 - 1 - 1)) - 1;
+      const lo = Math.min(n - 1, Math.max(0, Math.floor(pos))), t = pos - Math.floor(pos);
+      const at = k => { let c = 0; for (let v = minValue; v < 256; v++) { c += hist[v] || 0; if (c > k) return v; } return 255; };
+      const a = at(lo), b = at(Math.min(n - 1, lo + 1)), d = b - a;
+      return t >= 0.5 ? b - d * (1 - t) : a + d * t;
+    }
+    // 回傳 256 項的灰階查表；影像平坦（p_hi <= p_lo）時回 null（照原圖不動）
+    function stretchLut(hist, lo = 1, hi = 99) {
+      let total = 0;
+      for (let v = 0; v < 256; v++) total += hist[v] || 0;
+      const nz = total - (hist[0] || 0);
+      const minValue = nz >= 0.01 * total ? 1 : 0;
+      const pLo = percentileFromHist(hist, minValue, lo), pHi = percentileFromHist(hist, minValue, hi);
+      if (!(pHi > pLo)) return null;
+      const k = 255 / (pHi - pLo), lut = new Uint8Array(256);
+      for (let v = 0; v < 256; v++) lut[v] = roundHalfEven(Math.min(255, Math.max(0, (v - pLo) * k)));
+      return lut;
+    }
+
+    // ---------- 請求內容 ----------
+    function imageBlock(b64) {
+      return { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64 },
+        transformations: { oversized_image: 'error' } };
+    }
+    function stage2CropText(c, anterior) {
+      const [x0, y0, x1, y1] = c.box;
+      const what = c.upperIndex === null || c.upperIndex === undefined
+        ? `superior endplate of body ${c.lowerIndex}`
+        : `inferior endplate of body ${c.upperIndex} and superior endplate of body ${c.lowerIndex}`;
+      return `Crop ${c.key}: ${what}. Original-image pixel range x ${x0}-${x1}, y ${y0}-${y1}. `
+        + `Anterior is on the ${anterior} side of the image.`;
+    }
+    function buildStage1Content(b64s, userText) {
+      if (!Array.isArray(b64s) || b64s.length !== 3) throw new Error('第 1 階段需要 3 張影像（全景、腰薦、胸腰）');
+      return [...b64s.map(imageBlock), { type: 'text', text: userText }];
+    }
+    function buildStage2Content(userText, items, anteriorDirection) {
+      const anterior = anteriorDirection === 'right' ? 'right' : 'left';
+      const content = [{ type: 'text', text: userText }];
+      for (const it of items) {
+        content.push({ type: 'text', text: stage2CropText(it.crop, anterior) });
+        content.push(imageBlock(it.b64));
+      }
+      return content;
+    }
+    function stageParams(prompts, stage, model, content) {
+      return { model, effort: prompts.effort[stage], system: prompts[stage].system, content,
+        schema: prompts[stage].schema, maxTokens: MAX_TOKENS[stage] };
+    }
+
+    // ---------- 角點、needsManual ----------
+    function requiredCorners(name) {
+      if (name === 'T12') return [['inf', 'a'], ['inf', 'p']];
+      if (name === 'S1') return [['sup', 'a'], ['sup', 'p']];
+      if (/^L[1-5]$/.test(name)) return [['sup', 'a'], ['sup', 'p'], ['inf', 'a'], ['inf', 'p']];
+      return [];
+    }
+    const okPt = p => p && Number.isFinite(p.x) && Number.isFinite(p.y);
+    // R4：驗證器拒絕的點一律已變成 null，所以「必要角點有 null」涵蓋 null 與被拒絕兩種
+    function computeNeedsManual(levels) {
+      return REPORT_ORDER.filter(n => levels && levels[n]
+        && requiredCorners(n).some(([end, side]) => !okPt(levels[n][end] && levels[n][end][side])));
+    }
+
+    // ---------- qualitative ----------
+    function qualitativeToLevels(q, labels) {
+      const src = q || {};
+      const name = i => (Number.isInteger(i) && i >= 0 && i < labels.length && labels[i]) ? labels[i] : null;
+      const names = arr => {
+        const out = [];
+        for (const i of Array.isArray(arr) ? arr : []) { const n = name(i); if (n && !out.includes(n)) out.push(n); }
+        return out;
+      };
+      const { vertebroplastyBodyIndices, ...rest } = src;
+      const hardware = (Array.isArray(src.hardware) ? src.hardware : [])
+        .filter(h => h && typeof h.description === 'string')
+        .map(h => ({ description: h.description, levels: names(h.bodyIndices) }));
+      const instrumentedLevels = [];
+      for (const h of hardware) for (const n of h.levels) if (!instrumentedLevels.includes(n)) instrumentedLevels.push(n);
+      return {
+        qualitative: { ...rest, hardware, vertebroplastyLevels: names(vertebroplastyBodyIndices),
+          otherIncidental: Array.isArray(src.otherIncidental) ? src.otherIncidental.slice() : [] },
+        instrumentedLevels,
+      };
+    }
+    const BONE = ['normal', 'diminished', 'osteopenic', 'osteoporotic'];
+    const FACET = ['none', 'lowerLumbar', 'lumbar'];
+    const LEVEL_SORT = ['T9', 'T10', 'T11', 'T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1', 'S2'];
+    const sortLevels = a => a.slice().sort((x, y) => LEVEL_SORT.indexOf(x) - LEVEL_SORT.indexOf(y));
+    // 兩張模式（本實作的決定）：布林 OR、骨密度取較嚴重、facet 取範圍較廣、清單聯集（不分大小寫去重）
+    function mergeQualitative(list) {
+      const qs = (list || []).filter(Boolean);
+      if (qs.length <= 1) return qs[0] ? JSON.parse(JSON.stringify(qs[0])) : {};
+      const pick = (order, key) => qs.map(q => q[key]).reduce((a, b) => (order.indexOf(b) > order.indexOf(a) ? b : a));
+      const hardware = [];
+      for (const q of qs) for (const h of q.hardware || []) {
+        const k = String(h.description).trim().toLowerCase();
+        const hit = hardware.find(x => x.description.trim().toLowerCase() === k);
+        if (hit) hit.levels = sortLevels([...new Set([...hit.levels, ...(h.levels || [])])]);
+        else hardware.push({ description: h.description, levels: sortLevels([...(h.levels || [])]) });
+      }
+      const incidental = [];
+      for (const q of qs) for (const s of q.otherIncidental || []) {
+        const k = String(s).trim().replace(/[.!?]+$/, '').toLowerCase();
+        if (k && !incidental.some(x => x.trim().replace(/[.!?]+$/, '').toLowerCase() === k)) incidental.push(String(s).trim());
+      }
+      const any = key => qs.some(q => Boolean(q[key]));
+      return {
+        spondylosis: any('spondylosis'), facetArthrosis: pick(FACET, 'facetArthrosis'), baastrup: any('baastrup'),
+        boneDensity: pick(BONE, 'boneDensity'), degenerativeEndplateChange: any('degenerativeEndplateChange'),
+        hardware, vertebroplastyLevels: sortLevels([...new Set(qs.flatMap(q => q.vertebroplastyLevels || []))]),
+        aorticCalcification: any('aorticCalcification'), otherIncidental: incidental,
+      };
+    }
+
+    // ---------- 報告與匯出 ----------
+    // images: [{ role:'neutral'|'flexion'|'extension', bodies, labels, qualitative（第一階段原始，bodyIndices 版）}]
+    function composeReport({ mode, images }) {
+      const P = PipelineCore, R = ReportCore;
+      const analyses = [], quals = [], needsManual = [];
+      for (const im of images) {
+        const levels = P.toLevels(im.bodies, im.labels);
+        const manual = computeNeedsManual(levels);
+        const { qualitative, instrumentedLevels } = qualitativeToLevels(im.qualitative, im.labels);
+        analyses.push(R.analyzeImage(levels, { mode: im.role, instrumentedLevels, needsManual: manual }));
+        quals.push(qualitative);
+        needsManual.push(manual);
+      }
+      const dynamic = mode === 'dynamic';
+      const text = R.buildReport({ mode: dynamic ? 'dynamic' : 'single', analyses, qualitative: mergeQualitative(quals) });
+      return { text, analyses, needsManual };
+    }
+    function allConfirmed(images) {
+      return Array.isArray(images) && images.length > 0 && images.every(im => im && im.status === 'done' && im.confirmed);
+    }
+    function buildExport(im, model, exportDate) {
+      const P = PipelineCore;
+      const { qualitative } = qualitativeToLevels(im.qualitative, im.labels);
+      const hw = qualitative.hardware || [];
+      return P.toV23Export(P.toLevels(im.bodies, im.labels), im.imageInfo, {
+        model, exportDate, physicianReviewed: Boolean(im.confirmed), reviewedAt: im.confirmed ? (im.confirmedAt || null) : null,
+        hasImplant: hw.length > 0, implantNote: hw.map(h => h.description).join('; '),
+      });
+    }
+    function baseName(filename) {
+      const s = String(filename || '').split(/[\\/]/).pop();
+      const b = s.replace(/\.[^.]+$/, '');
+      return b || 'spine';
+    }
+
+    // ---------- 點選 ----------
+    function nearestCorner(bodies, x, y, maxDist) {
+      let best = null;
+      (bodies || []).forEach((b, pos) => {
+        for (const end of ['sup', 'inf']) for (const side of ['a', 'p']) {
+          const p = b[end] && b[end][side];
+          if (!okPt(p)) continue;
+          const d = Math.hypot(p.x - x, p.y - y);
+          if (d <= maxDist && (!best || d < best.dist)) best = { pos, end, side, dist: d };
+        }
+      });
+      return best;
+    }
+    function bodyAt(bodies, x, y) {
+      let best = -1, bestD = Infinity;
+      (bodies || []).forEach((b, pos) => {
+        const bb = b.bbox;
+        if (!Array.isArray(bb) || x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) return;
+        const d = Math.hypot(x - (bb[0] + bb[2]) / 2, y - (bb[1] + bb[3]) / 2);
+        if (d < bestD) { bestD = d; best = pos; }
+      });
+      return best;
+    }
+
+    return { EPS, DEFAULT_MODEL, MODELS, MAX_TOKENS, STEPS, roundHalfEven,
+      defaultMasksPx, normalizeRect, maskAt, fitsApi, renderSize, stage1Plan, stage2Plan, gridTicks, gridFontSize,
+      luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
+      stageParams, requiredCorners, computeNeedsManual, qualitativeToLevels, mergeQualitative, composeReport,
+      allConfirmed, buildExport, baseName, nearestCorner, bodyAt };
+  })();
+  if (typeof module !== 'undefined' && module.exports) module.exports = UiCore;
+</script>
+<!-- 主介面：DOM、Canvas 與流程控制（Task 7 以 Chrome 實跑驗證）。
+     測試掛勾：window.__SPINE_AI_MOCK__ = { respond: async (request, meta) => message }
+       request 為實際要送給 API 的完整請求物件，meta = { stage:'stage1'|'stage2', imageIndex, role }；
+       回傳仿 Anthropic Message 的物件（content、stop_reason、stop_details、usage、model），或拋出仿 SDK 的錯誤。
+       設定後不載入 SDK、不需要 API Key；每次呼叫時才讀取，所以可在頁面載入後再設定。
+     window.SpineAiApp 提供 snapshot() 與幾個操作函式，供測試檢查狀態。 -->
+<script id="app-main">
+(() => {
+  'use strict';
+  if (typeof document === 'undefined' || !document.getElementById('viewer')) return;
+
+  const PROMPTS = JSON.parse(document.getElementById('pipeline-prompts').textContent);
+  const $ = id => document.getElementById(id);
+  const ROLE_TEXT = { neutral: '側照', flexion: 'Flexion', extension: 'Extension' };
+  const CONF_TEXT = { high: '高', medium: '中', low: '低' };
+  const CORNER_TEXT = { 'sup.a': '上終板前角', 'sup.p': '上終板後角', 'inf.a': '下終板前角', 'inf.p': '下終板後角' };
+  const X_COLOR = 'rgb(255,220,0)', Y_COLOR = 'rgb(0,230,255)';
+
+  const state = {
+    mode: 'single',
+    slots: { neutral: null, flexion: null, extension: null },
+    active: 0,
+    tool: 'mask',
+    running: false,
+    runModel: UiCore.DEFAULT_MODEL,
+    reportDirty: false,
+    placing: null,
+    globalError: null,
+  };
+  // 測試可替換：(client, params) => Promise<{ json, usage, model, stopReason, latencyMs }>
+  let callStageImpl = (client, params) => ApiClient.callStage(client, params);
+
+  const rolesFor = mode => (mode === 'dynamic' ? ['flexion', 'extension'] : ['neutral']);
+  const images = () => rolesFor(state.mode).map(r => state.slots[r]).filter(Boolean);
+  const activeImage = () => images()[state.active] || null;
+
+  // ---------- 檔案雜湊（移植自 spinal-annotation-web.html，原樣）----------
+  async function calculateFileSha256(file) {
+    if (!file || typeof file.arrayBuffer !== 'function' || !crypto?.subtle) return null;
+    try {
+      const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    } catch (error) {
+      console.warn('無法計算影像 SHA-256：', error);
+      return null;
+    }
+  }
+
+  // 像素雜湊：檔案另存、貼上再存檔都會改變檔案位元組（SHA-256），但像素不變。
+  // 定義與外部測試集的像素指紋相同：sha256(`${h}x${w}:` + R 通道)，解碼時不做色彩轉換。
+  const PIXEL_HASH_METHOD = 'r-channel-v1';
+  async function calculatePixelSha256(file, img = null) {
+    if (!crypto?.subtle) return null;
+    let src = null;
+    try {
+      if (file && typeof file.arrayBuffer === 'function' && typeof createImageBitmap === 'function') {
+        try {
+          src = await createImageBitmap(file, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+        } catch (error) { src = null; }
+      }
+      const source = src || img;
+      if (!source) return null;
+      const w = source.naturalWidth || source.width, h = source.naturalHeight || source.height;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const g2 = c.getContext('2d', { willReadFrequently: true });
+      g2.drawImage(source, 0, 0);
+      const rgba = g2.getImageData(0, 0, w, h).data;
+      c.width = c.height = 0;
+      if (!rgba || rgba.length !== w * h * 4) return null;
+      const prefix = new TextEncoder().encode(`${h}x${w}:`);
+      const buf = new Uint8Array(prefix.length + w * h);
+      buf.set(prefix);
+      let lo = 255, hi = 0;
+      for (let i = 0, j = 0; i < w * h; i++, j += 4) {
+        const r = rgba[j];
+        buf[prefix.length + i] = r;
+        if (r < lo) lo = r;
+        if (r > hi) hi = r;
+      }
+      if (lo === hi) return null;   // 整張同一個值：多半是瀏覽器擋了畫布讀回，雜湊沒有辨識力
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    } catch (error) {
+      console.warn('無法計算影像像素雜湊：', error);
+      return null;
+    } finally {
+      if (src && src.close) src.close();
+    }
+  }
+
+  // ---------- 影像載入 ----------
+  function newImageState(role, file, img, sha256, pixelSha256) {
+    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    return {
+      role, img, W, H,
+      // 鍵名同 spinal-annotation-web.html commitLoadedImage／buildExportData
+      imageInfo: {
+        filename: file.name || null, width: W, height: H,
+        size: Number.isFinite(file.size) ? file.size : null,
+        lastModified: Number.isFinite(file.lastModified) ? file.lastModified : null,
+        sha256: sha256 || null, pixelSha256: pixelSha256 || null,
+        pixelHashMethod: pixelSha256 ? PIXEL_HASH_METHOD : null,
+      },
+      masks: UiCore.defaultMasksPx(PROMPTS.maskDefaults, W, H),
+      selMask: -1,
+      view: { zoom: 1, panX: 0, panY: 0, fitted: false },
+      status: 'idle', phase: '', phaseStart: 0, error: null, calls: [],
+      stage1: null, bodies: null, labels: null, rejected: [], selected: -1,
+      confirmed: false, confirmedAt: null,
+    };
+  }
+
+  async function loadFile(role, file) {
+    if (!file) return;
+    if (state.running) { setGlobalError({ userMessage: '標註進行中，請等完成後再換影像。' }); return; }
+    if (!/^image\/(png|jpeg)$/.test(file.type || '') && !/\.(png|jpe?g)$/i.test(file.name || '')) {
+      setGlobalError({ userMessage: '只支援 PNG 或 JPG 影像。' });
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      // 檔名、尺寸、雜湊一律在原圖（塗黑前）計算
+      const [sha256, pixelSha256] = await Promise.all([calculateFileSha256(file), calculatePixelSha256(file, img)]);
+      state.slots[role] = newImageState(role, file, img, sha256, pixelSha256);
+      state.active = Math.max(0, rolesFor(state.mode).indexOf(role));
+      state.tool = 'mask';
+      state.placing = null;
+      state.reportDirty = false;
+      setGlobalError(null);
+    } catch (e) {
+      setGlobalError({ userMessage: '影像無法開啟，請確認檔案是 PNG 或 JPG。' });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    renderAll();
+  }
+
+  // ---------- 送出用影像（移植 imaging.py：先塗黑整張原圖，再裁切、拉對比、縮放、畫格線）----------
+  function makeCanvas(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+  function maskedCanvas(im) {
+    const c = makeCanvas(im.W, im.H);
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(im.img, 0, 0);
+    g.fillStyle = '#000';
+    for (const m of im.masks) g.fillRect(m.x0, m.y0, m.x1 - m.x0, m.y1 - m.y0);
+    return c;
+  }
+  function stretchInPlace(g, w, h) {
+    const id = g.getImageData(0, 0, w, h), d = id.data;
+    const hist = new Array(256).fill(0);
+    for (let j = 0; j < d.length; j += 4) hist[UiCore.luma(d[j], d[j + 1], d[j + 2])]++;
+    const lut = UiCore.stretchLut(hist);
+    if (!lut) return; // 平坦影像：原樣（同 Python）
+    for (let j = 0; j < d.length; j += 4) {
+      const v = lut[UiCore.luma(d[j], d[j + 1], d[j + 2])];
+      d[j] = d[j + 1] = d[j + 2] = v;
+      d[j + 3] = 255;
+    }
+    g.putImageData(id, 0, 0);
+  }
+  function gridLabel(g, x, y, text, color, fsize) {
+    const w = g.measureText(text).width;
+    g.fillStyle = '#000';
+    g.fillRect(x - 1, y - 1, w + 2, fsize + 2);
+    g.fillStyle = color;
+    g.fillText(text, x, y);
+  }
+  function renderGrid(src, p) {
+    const [x0, y0, x1, y1] = p.box, cw = x1 - x0, ch = y1 - y0;
+    const crop = makeCanvas(cw, ch);
+    const cg = crop.getContext('2d', { willReadFrequently: true });
+    cg.drawImage(src, x0, y0, cw, ch, 0, 0, cw, ch);
+    if (p.stretch) stretchInPlace(cg, cw, ch);
+    let out = crop;
+    if (p.outW !== cw || p.outH !== ch) {
+      out = makeCanvas(p.outW, p.outH);
+      const og = out.getContext('2d');
+      og.imageSmoothingEnabled = true;
+      og.imageSmoothingQuality = 'high'; // PIL 用 LANCZOS；Canvas 無法逐值相同
+      og.drawImage(crop, 0, 0, cw, ch, 0, 0, p.outW, p.outH);
+      crop.width = crop.height = 0;
+    }
+    const g = out.getContext('2d');
+    const sx = p.outW / cw, sy = p.outH / ch;
+    const fsize = UiCore.gridFontSize(p.step, sx, sy);
+    g.font = `${fsize}px Arial, sans-serif`;
+    g.textBaseline = 'top';
+    for (const x of UiCore.gridTicks(x0, x1, p.step)) {
+      const X = (x - x0) * sx;
+      g.fillStyle = X_COLOR;
+      g.fillRect(Math.floor(X), 0, 1, p.outH);
+      gridLabel(g, X + 2, 2, String(x), X_COLOR, fsize);
+    }
+    for (const y of UiCore.gridTicks(y0, y1, p.step)) {
+      const Y = (y - y0) * sy;
+      g.fillStyle = Y_COLOR;
+      g.fillRect(0, Math.floor(Y), p.outW, 1);
+      gridLabel(g, 2, Y + 2, String(y), Y_COLOR, fsize);
+    }
+    return out;
+  }
+  function toPngB64(c) {
+    if (!UiCore.fitsApi(c.width, c.height)) throw new Error(`影像 ${c.width}x${c.height} 超過 API 上限`);
+    const url = c.toDataURL('image/png');
+    c.width = c.height = 0;
+    return url.slice(url.indexOf(',') + 1);
+  }
+
+  // ---------- API 呼叫 ----------
+  function mockHook() {
+    const m = typeof window !== 'undefined' ? window.__SPINE_AI_MOCK__ : null;
+    return m && typeof m.respond === 'function' ? m : null;
+  }
+  function clientFor(client, meta) {
+    const mock = mockHook();
+    if (!mock) return client;
+    return { beta: { messages: { stream: req => ({ finalMessage: () => mock.respond(req, meta) }) } } };
+  }
+  async function makeClient() {
+    if (mockHook()) return { client: null, secrets: [] };
+    const key = $('apiKey').value || '';
+    if (!key.trim()) throw new ApiClient.StageError('auth', 'missing api key');
+    return { client: await ApiClient.createClient(key), secrets: [key, key.trim()] };
+  }
+
+  class LocalError extends Error {
+    constructor(userMessage, detail = '') {
+      super(userMessage);
+      this.local = true;
+      this.userMessage = userMessage;
+      this.detail = detail;
+    }
+  }
+
+  async function runImage(im, idx, client, model, secrets) {
+    const meta = stage => ({ stage, imageIndex: idx, role: im.role });
+    const call = (stage, params) => callStageImpl(clientFor(client, meta(stage)), params);
+    Object.assign(im, { status: 'running', phase: 'stage1', phaseStart: Date.now(), error: null, calls: [],
+      stage1: null, bodies: null, labels: null, rejected: [], selected: -1, confirmed: false, confirmedAt: null });
+    renderAll();
+    let masked = null;
+    try {
+      let content1;
+      try {
+        masked = maskedCanvas(im);
+        const plan1 = UiCore.stage1Plan(im.W, im.H, PROMPTS.anchorCrops);
+        content1 = UiCore.buildStage1Content(plan1.map(p => toPngB64(renderGrid(masked, p))), PROMPTS.stage1.user);
+      } catch (e) { throw new LocalError('第 1 階段影像準備失敗。', e && e.message); }
+      const r1 = await call('stage1', UiCore.stageParams(PROMPTS, 'stage1', model, content1));
+      im.calls.push({ stage: 'stage1', latencyMs: r1.latencyMs, usage: r1.usage, model: r1.model });
+      const v1 = PipelineCore.validateStage1(r1.json, im.W, im.H);
+      if (!v1.ok) throw new LocalError('第 1 階段回傳的椎體清單不合格，請重試。', v1.errors.join('；'));
+      im.stage1 = r1.json;
+      im.phase = 'stage2';
+      im.phaseStart = Date.now();
+      renderProgress();
+      let boxes, content2;
+      try {
+        boxes = PipelineCore.stage2CropBoxes(im.stage1.bodies, im.W, im.H);
+        const items = UiCore.stage2Plan(boxes).map(p => ({ crop: p.crop, b64: toPngB64(renderGrid(masked, p)) }));
+        content2 = UiCore.buildStage2Content(PROMPTS.stage2.user, items, im.stage1.anteriorDirection);
+      } catch (e) { throw new LocalError('第 2 階段影像準備失敗。', e && e.message); }
+      masked.width = masked.height = 0;
+      const r2 = await call('stage2', UiCore.stageParams(PROMPTS, 'stage2', model, content2));
+      im.calls.push({ stage: 'stage2', latencyMs: r2.latencyMs, usage: r2.usage, model: r2.model });
+      const v2 = PipelineCore.validateStage2(r2.json, boxes, im.stage1);
+      im.bodies = v2.bodies;
+      im.rejected = v2.needsManual;
+      // 節數取第一階段 suggestedS1Index（R16：不以第二階段覆寫）
+      im.labels = PipelineCore.assignLabels(im.bodies.length, im.stage1.suggestedS1Index, 'S1');
+      im.status = 'done';
+      im.phase = '';
+      if (images()[state.active] === im) state.tool = 'review';
+    } catch (e) {
+      im.status = 'failed';
+      if (e && e.local) im.error = { kind: 'other', userMessage: e.userMessage, detail: ApiClient.redact(e.detail || '', secrets) };
+      else {
+        im.error = ApiClient.classifyError(e, secrets);
+        if (e && e.kind === 'refusal') im.error.stopDetails = e.stopDetails || null;
+      }
+    } finally {
+      if (masked) masked.width = masked.height = 0;
+    }
+    renderAll();
+  }
+
+  async function startRun(onlyIndex = null) {
+    if (state.running) return;
+    const list = images();
+    if (list.length !== rolesFor(state.mode).length) {
+      setGlobalError({ userMessage: state.mode === 'dynamic' ? '請先選擇 flexion 與 extension 兩張影像。' : '請先選擇影像。' });
+      return;
+    }
+    let made;
+    try { made = await makeClient(); } catch (e) {
+      setGlobalError(ApiClient.classifyError(e, [$('apiKey').value || '']));
+      return;
+    }
+    setGlobalError(null);
+    state.running = true;
+    state.runModel = $('modelSelect').value || UiCore.DEFAULT_MODEL;
+    state.reportDirty = false;
+    state.placing = null;
+    renderAll();
+    const timer = setInterval(renderProgress, 1000);
+    try {
+      const targets = onlyIndex === null ? list.map((im, i) => i) : [onlyIndex];
+      await Promise.all(targets.map(i => runImage(list[i], i, made.client, state.runModel, made.secrets)));
+    } finally {
+      clearInterval(timer);
+      state.running = false;
+      made = null;
+      renderAll();
+    }
+  }
+
+  // ---------- 進度 ----------
+  const sec = ms => `${Math.round((ms || 0) / 1000)} 秒`;
+  function progressLine(im) {
+    const div = document.createElement('div');
+    div.className = 'prog';
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = `${ROLE_TEXT[im.role]}影像`;
+    div.appendChild(who);
+    const txt = document.createElement('span');
+    const c1 = im.calls.find(c => c.stage === 'stage1'), c2 = im.calls.find(c => c.stage === 'stage2');
+    if (im.status === 'idle') txt.textContent = '已載入，尚未送出。';
+    else if (im.status === 'running') {
+      const el = Date.now() - im.phaseStart;
+      txt.textContent = im.phase === 'stage1'
+        ? `第 1 階段（節數與位置）呼叫中… ${sec(el)}`
+        : `第 1 階段完成（${sec(c1 && c1.latencyMs)}）；第 2 階段（精確角點）呼叫中… ${sec(el)}`;
+    } else if (im.status === 'done') {
+      const tin = im.calls.reduce((s, c) => s + ((c.usage && c.usage.input_tokens) || 0), 0);
+      const tout = im.calls.reduce((s, c) => s + ((c.usage && c.usage.output_tokens) || 0), 0);
+      txt.textContent = `完成：第 1 階段 ${sec(c1 && c1.latencyMs)}、第 2 階段 ${sec(c2 && c2.latencyMs)}；`
+        + `輸入 ${tin.toLocaleString()}／輸出 ${tout.toLocaleString()} tokens。`;
+      const served = [...new Set(im.calls.map(c => c.model).filter(m => m && m !== state.runModel))];
+      if (served.length) txt.textContent += `（部分由備援模型 ${served.join('、')} 回應）`;
+    } else if (im.status === 'failed') {
+      txt.className = 'error';
+      txt.style.display = 'inline-block';
+      const stage = im.phase === 'stage2' ? '第 2 階段' : '第 1 階段';
+      let t = `${stage}失敗：${im.error ? im.error.userMessage : ''}`;
+      if (im.error && im.error.detail) t += `\n說明：${im.error.detail}`;
+      if (im.error && im.error.stopDetails) {
+        const sd = im.error.stopDetails;
+        t += `\nstop_details：類別 ${sd.category || '未提供'}${sd.explanation ? '；' + ApiClient.redact(sd.explanation) : ''}`;
+      }
+      txt.textContent = t;
+    }
+    div.appendChild(txt);
+    if (im.status === 'failed') {
+      const b = document.createElement('button');
+      b.textContent = '重試這張';
+      b.disabled = state.running;
+      b.style.marginLeft = '8px';
+      b.addEventListener('click', () => startRun(images().indexOf(im)));
+      div.appendChild(b);
+    }
+    return div;
+  }
+  function renderProgress() {
+    const box = $('progressList');
+    box.textContent = '';
+    const list = images();
+    if (!list.length) {
+      const p = document.createElement('p');
+      p.className = 'hint';
+      p.textContent = '尚未載入影像。';
+      box.appendChild(p);
+      return;
+    }
+    for (const im of list) box.appendChild(progressLine(im));
+  }
+  function setGlobalError(err) {
+    state.globalError = err;
+    const el = $('globalError');
+    if (!err) { el.classList.add('hidden'); el.textContent = ''; return; }
+    el.classList.remove('hidden');
+    el.textContent = err.userMessage + (err.detail ? `\n說明：${err.detail}` : '');
+  }
+
+  // ---------- Canvas 檢視 ----------
+  const canvas = $('viewer');
+  let drag = null, spaceDown = false;
+  function sizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    return dpr;
+  }
+  function fit(im) {
+    const cw = canvas.clientWidth || 1, ch = canvas.clientHeight || 1;
+    const z = Math.min(cw / im.W, ch / im.H) * 0.98;
+    im.view = { zoom: z, panX: (cw - im.W * z) / 2, panY: (ch - im.H * z) / 2, fitted: true };
+  }
+  function zoomAt(im, factor, cx, cy) {
+    const v = im.view;
+    const nz = Math.min(20, Math.max(0.02, v.zoom * factor));
+    const ix = (cx - v.panX) / v.zoom, iy = (cy - v.panY) / v.zoom;
+    v.zoom = nz;
+    v.panX = cx - ix * nz;
+    v.panY = cy - iy * nz;
+  }
+  function toImage(e, im) {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left - im.view.panX) / im.view.zoom, y: (e.clientY - r.top - im.view.panY) / im.view.zoom };
+  }
+  const clampPt = (im, p) => ({ x: Math.min(im.W, Math.max(0, Math.round(p.x * 10) / 10)),
+    y: Math.min(im.H, Math.max(0, Math.round(p.y * 10) / 10)) });
+
+  function draw() {
+    const dpr = sizeCanvas();
+    const g = canvas.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = '#111';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    const im = activeImage();
+    if (!im) {
+      g.fillStyle = '#bbb';
+      g.font = `${16 * dpr}px 'Microsoft JhengHei', sans-serif`;
+      g.fillText('請先在上方選擇影像。', 20 * dpr, 40 * dpr);
+      return;
+    }
+    if (!im.view.fitted) fit(im);
+    const v = im.view, s = 1 / v.zoom;
+    g.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, dpr * v.panX, dpr * v.panY);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(im.img, 0, 0);
+    const review = state.tool === 'review' && im.bodies;
+    im.masks.forEach((m, i) => {
+      g.fillStyle = review ? 'rgba(0,0,0,0.55)' : '#000';
+      g.fillRect(m.x0, m.y0, m.x1 - m.x0, m.y1 - m.y0);
+      if (!review) {
+        g.lineWidth = 2 * s;
+        g.strokeStyle = i === im.selMask ? '#ffd400' : '#ff9800';
+        g.strokeRect(m.x0, m.y0, m.x1 - m.x0, m.y1 - m.y0);
+        if (i === im.selMask) { g.fillStyle = '#ffd400'; g.fillRect(m.x1 - 6 * s, m.y1 - 6 * s, 12 * s, 12 * s); }
+      }
+    });
+    if (review) drawBodies(g, im, s);
+  }
+
+  function drawBodies(g, im, s) {
+    const levels = PipelineCore.toLevels(im.bodies, im.labels);
+    const manual = new Set(UiCore.computeNeedsManual(levels));
+    const antRight = im.stage1 && im.stage1.anteriorDirection === 'right';
+    im.bodies.forEach((b, pos) => {
+      const label = im.labels[pos];
+      const req = UiCore.requiredCorners(label);
+      const isManual = Boolean(label && manual.has(label));
+      const sel = pos === im.selected;
+      const color = isManual ? '#ff3b3b' : req.length ? '#38e07b' : '#9aa0a6';
+      const bb = b.bbox;
+      if (bb) {
+        g.setLineDash(isManual || sel ? [] : [6 * s, 4 * s]);
+        g.lineWidth = (isManual ? 3 : sel ? 2 : 1) * s;
+        g.strokeStyle = sel ? '#ffd400' : color;
+        g.globalAlpha = isManual || sel ? 1 : 0.6;
+        g.strokeRect(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
+        if (isManual && sel) {
+          g.strokeStyle = '#ff3b3b';
+          g.strokeRect(bb[0] - 4 * s, bb[1] - 4 * s, bb[2] - bb[0] + 8 * s, bb[3] - bb[1] + 8 * s);
+        }
+        g.globalAlpha = 1;
+        g.setLineDash([]);
+      }
+      for (const end of ['sup', 'inf']) {
+        const e = b[end];
+        if (e && e.a && e.p) {
+          g.strokeStyle = color;
+          g.lineWidth = 2 * s;
+          g.beginPath();
+          g.moveTo(e.a.x, e.a.y);
+          g.lineTo(e.p.x, e.p.y);
+          g.stroke();
+        }
+        for (const side of ['a', 'p']) {
+          const p = e && e[side];
+          if (p) {
+            g.beginPath();
+            g.arc(p.x, p.y, (sel ? 6 : 5) * s, 0, Math.PI * 2);
+            g.fillStyle = sel ? '#ffd400' : color;
+            g.fill();
+            g.lineWidth = 1 * s;
+            g.strokeStyle = '#000';
+            g.stroke();
+          } else if (bb && req.some(([re, rs]) => re === end && rs === side)) {
+            // 缺的必要角點：在外框對應角畫紅色虛線圈提示
+            const gx = (side === 'a') === antRight ? bb[2] : bb[0], gy = end === 'sup' ? bb[1] : bb[3];
+            g.setLineDash([3 * s, 3 * s]);
+            g.strokeStyle = '#ff3b3b';
+            g.lineWidth = 2 * s;
+            g.beginPath();
+            g.arc(gx, gy, 8 * s, 0, Math.PI * 2);
+            g.stroke();
+            g.setLineDash([]);
+          }
+        }
+      }
+      if (bb) {
+        const text = label || `#${pos}`;
+        g.font = `bold ${15 * s}px Arial, sans-serif`;
+        g.textBaseline = 'middle';
+        const w = g.measureText(text).width;
+        const tx = antRight ? bb[2] + 10 * s : bb[0] - 10 * s - w, ty = (bb[1] + bb[3]) / 2;
+        g.fillStyle = 'rgba(0,0,0,0.7)';
+        g.fillRect(tx - 3 * s, ty - 10 * s, w + 6 * s, 20 * s);
+        g.fillStyle = sel ? '#ffd400' : color;
+        g.fillText(text, tx, ty);
+      }
+    });
+  }
+
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('wheel', e => {
+    const im = activeImage();
+    if (!im) return;
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    zoomAt(im, Math.pow(1.0015, -e.deltaY), e.clientX - r.left, e.clientY - r.top);
+    draw();
+  }, { passive: false });
+  canvas.addEventListener('pointerdown', e => {
+    const im = activeImage();
+    if (!im) return;
+    canvas.setPointerCapture(e.pointerId);
+    const p = toImage(e, im);
+    const v = im.view;
+    const pan = { type: 'pan', sx: e.clientX, sy: e.clientY, px: v.panX, py: v.panY, moved: false };
+    if (e.button === 1 || e.button === 2 || e.shiftKey || spaceDown) { drag = pan; return; }
+    if (e.button !== 0) return;
+    const tol = 9 / v.zoom;
+    if (state.tool === 'mask' || !im.bodies) {
+      const i = UiCore.maskAt(im.masks, p.x, p.y);
+      if (i >= 0) {
+        im.selMask = i;
+        const m = im.masks[i];
+        drag = Math.abs(p.x - m.x1) <= tol && Math.abs(p.y - m.y1) <= tol
+          ? { type: 'mask-resize', i } : { type: 'mask-move', i, ox: p.x, oy: p.y, orig: { ...m } };
+      } else {
+        im.selMask = -1;
+        drag = { type: 'mask-new', ax: p.x, ay: p.y, i: -1 };
+      }
+      renderToolbar();
+      draw();
+      return;
+    }
+    if (state.placing) {
+      const { pos, end, side } = state.placing;
+      im.bodies[pos][end][side] = clampPt(im, p);
+      state.placing = null;
+      afterEdit();
+      return;
+    }
+    const hit = UiCore.nearestCorner(im.bodies, p.x, p.y, tol);
+    if (hit) {
+      im.selected = hit.pos;
+      drag = { type: 'point', ...hit, moved: false };
+      renderSide();
+      draw();
+      return;
+    }
+    drag = { ...pan, type: 'pan-or-select', body: UiCore.bodyAt(im.bodies, p.x, p.y) };
+  });
+  canvas.addEventListener('pointermove', e => {
+    const im = activeImage();
+    if (!im || !drag) return;
+    const p = toImage(e, im);
+    if (drag.type === 'pan' || drag.type === 'pan-or-select') {
+      const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+      if (Math.hypot(dx, dy) > 4) drag.moved = true;
+      if (drag.moved) { im.view.panX = drag.px + dx; im.view.panY = drag.py + dy; draw(); }
+      return;
+    }
+    if (drag.type === 'point') {
+      im.bodies[drag.pos][drag.end][drag.side] = clampPt(im, p);
+      drag.moved = true;
+      draw();
+      return;
+    }
+    if (drag.type === 'mask-new') {
+      const r = UiCore.normalizeRect(drag.ax, drag.ay, p.x, p.y, im.W, im.H);
+      if (drag.i < 0) { im.masks.push(r); drag.i = im.masks.length - 1; im.selMask = drag.i; } else im.masks[drag.i] = r;
+    } else if (drag.type === 'mask-move') {
+      const o = drag.orig, w = o.x1 - o.x0, h = o.y1 - o.y0;
+      const nx = Math.min(im.W - w, Math.max(0, Math.round(o.x0 + p.x - drag.ox)));
+      const ny = Math.min(im.H - h, Math.max(0, Math.round(o.y0 + p.y - drag.oy)));
+      im.masks[drag.i] = { x0: nx, y0: ny, x1: nx + w, y1: ny + h };
+    } else if (drag.type === 'mask-resize') {
+      const m = im.masks[drag.i];
+      im.masks[drag.i] = UiCore.normalizeRect(m.x0, m.y0, p.x, p.y, im.W, im.H);
+    }
+    draw();
+  });
+  function endDrag() {
+    const im = activeImage();
+    const d = drag;
+    drag = null;
+    if (!im || !d) return;
+    if (d.type === 'pan-or-select' && !d.moved) { im.selected = d.body; state.placing = null; renderSide(); draw(); }
+    else if (d.type === 'point' && d.moved) afterEdit();
+    else if (d.type === 'mask-new' || d.type === 'mask-resize') {
+      const m = im.masks[d.i];
+      if (m && (m.x1 - m.x0 < 3 || m.y1 - m.y0 < 3)) { im.masks.splice(d.i, 1); im.selMask = -1; }
+      renderToolbar();
+      renderSide();
+      draw();
+    }
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  document.addEventListener('keydown', e => {
+    const typing = /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test((e.target && e.target.tagName) || '');
+    if (e.key === ' ' && !typing) { spaceDown = true; e.preventDefault(); }
+    if (typing) return;
+    const im = activeImage();
+    if (!im) return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && state.tool === 'mask' && im.selMask >= 0) {
+      im.masks.splice(im.selMask, 1);
+      im.selMask = -1;
+      renderAll();
+    }
+    if (e.key === 'Escape' && state.placing) { state.placing = null; renderSide(); }
+  });
+  document.addEventListener('keyup', e => { if (e.key === ' ') spaceDown = false; });
+  window.addEventListener('resize', () => draw());
+
+  // ---------- 核對：命名、補點、確認 ----------
+  function afterEdit() {
+    renderSide();
+    renderBanner();
+    renderTabs();
+    draw();
+    updateReport();
+  }
+  function relabel(imageIndex, pos, label) {
+    const im = images()[imageIndex];
+    if (!im || !im.bodies) return;
+    // 只改命名，所有點位留在原處；改名後必須重新確認節數
+    im.labels = PipelineCore.assignLabels(im.bodies.length, pos, label);
+    im.confirmed = false;
+    im.confirmedAt = null;
+    afterEdit();
+  }
+  function setConfirmed(imageIndex, on) {
+    const im = images()[imageIndex];
+    if (!im || im.status !== 'done') return;
+    im.confirmed = Boolean(on);
+    im.confirmedAt = on ? new Date().toISOString() : null;
+    renderTabs();
+    renderBanner();
+    updateReport();
+  }
+
+  function renderBanner() {
+    const el = $('numberingBanner');
+    const im = activeImage();
+    el.textContent = '';
+    if (!im || im.status !== 'done' || !im.stage1) { el.className = 'banner hidden'; return; }
+    el.className = 'banner ' + (im.confirmed ? 'ok' : 'warn');
+    const s1 = im.stage1;
+    const add = (parent, tag, text, cls) => {
+      const n = document.createElement(tag);
+      n.textContent = text;
+      if (cls) n.className = cls;
+      parent.appendChild(n);
+      return n;
+    };
+    add(el, 'div', `請核對節數：模型的節數信心「${CONF_TEXT[s1.numberingConfidence] || s1.numberingConfidence || '未提供'}」`, 'big');
+    add(el, 'div', '實測顯示信心高低無法分辨節數是否正確；每張都必須自行核對，最常見的錯誤是把短小的 L5 當成 S1。', 'hint');
+    add(el, 'div', `判斷依據：${s1.numberingEvidence || '（未提供）'}`);
+    add(el, 'div', `替代假設：${s1.alternativeHypothesis || '（未提供）'}`);
+    add(el, 'div', `目前命名（由上到下）：${im.labels.map((l, i) => l || `#${i}`).join(' → ')}`, 'hint');
+    const row = document.createElement('div');
+    row.className = 'row';
+    const btn = document.createElement('button');
+    btn.id = 'confirmBtn';
+    btn.className = im.confirmed ? '' : 'primary';
+    btn.textContent = im.confirmed ? '取消節數確認' : '節數已確認';
+    btn.addEventListener('click', () => setConfirmed(state.active, !im.confirmed));
+    row.appendChild(btn);
+    if (im.confirmed) add(row, 'span', '已確認。改名會自動取消確認。', 'hint');
+    el.appendChild(row);
+  }
+
+  function renderSide() {
+    const el = $('sidePanel');
+    el.textContent = '';
+    const im = activeImage();
+    const h = (tag, text, cls) => {
+      const n = document.createElement(tag);
+      if (text !== undefined) n.textContent = text;
+      if (cls) n.className = cls;
+      return n;
+    };
+    if (!im) { el.appendChild(h('p', '尚未載入影像。', 'hint')); return; }
+    if (state.tool === 'mask' || !im.bodies) {
+      el.appendChild(h('h3', '遮罩編輯'));
+      el.appendChild(h('p', '黑色區域在送出前會塗黑（不裁切）。拖曳空白處新增遮罩；拖曳遮罩可移動，拖右下角可改大小；選取後按 Delete 或「刪除選取的遮罩」移除。滾輪縮放，按住 Shift／空白鍵或右鍵拖曳可平移。', 'hint'));
+      el.appendChild(h('p', `目前 ${im.masks.length} 個遮罩。`));
+      return;
+    }
+    const levels = PipelineCore.toLevels(im.bodies, im.labels);
+    const manual = UiCore.computeNeedsManual(levels);
+    el.appendChild(h('h3', '節段'));
+    const chips = h('div');
+    im.bodies.forEach((b, pos) => {
+      const l = im.labels[pos];
+      const c = h('span', l || `#${pos}`, 'chip' + (l && manual.includes(l) ? ' manual' : '') + (pos === im.selected ? ' sel' : ''));
+      c.addEventListener('click', () => { im.selected = pos; state.placing = null; renderSide(); draw(); });
+      chips.appendChild(c);
+    });
+    el.appendChild(chips);
+    el.appendChild(h('p', manual.length
+      ? `需人工補點（紅框）：${manual.join('、')}。補齊前這些節段不判讀，報告也不會寫 No definite compression fracture。`
+      : '所有報告節段的必要角點都已齊全。', manual.length ? 'missing' : 'hint'));
+    if (im.selected < 0 || !im.bodies[im.selected]) {
+      el.appendChild(h('p', '點選影像上的椎體或上方節段以改名、補點。點位可直接拖動。', 'hint'));
+      return;
+    }
+    const pos = im.selected, b = im.bodies[pos], label = im.labels[pos];
+    el.appendChild(h('h3', `選取：由上數第 ${pos + 1} 節（${label || '超出命名範圍'}）`));
+    const row = h('div', undefined, 'row');
+    const sel = h('select');
+    sel.id = 'labelSelect';
+    for (const n of PipelineCore.LABEL_ORDER) {
+      const o = h('option', n);
+      o.value = n;
+      if (n === label) o.selected = true;
+      sel.appendChild(o);
+    }
+    const apply = h('button', '設為此名稱');
+    apply.id = 'applyLabelBtn';
+    apply.title = '其他節依位置自動重新命名，點位不動';
+    apply.addEventListener('click', () => relabel(state.active, pos, sel.value));
+    row.appendChild(sel);
+    row.appendChild(apply);
+    el.appendChild(row);
+    el.appendChild(h('p', '其他節會依位置自動重新命名，點位不動；改名後需重新按「節數已確認」。', 'hint'));
+    const req = UiCore.requiredCorners(label).map(([e, s]) => `${e}.${s}`);
+    const table = h('table');
+    for (const key of ['sup.a', 'sup.p', 'inf.a', 'inf.p']) {
+      const [end, side] = key.split('.');
+      const p = b[end][side];
+      const tr = h('tr');
+      tr.appendChild(h('td', CORNER_TEXT[key] + (req.includes(key) ? '' : '（不需要）')));
+      tr.appendChild(h('td', p ? `(${Math.round(p.x)}, ${Math.round(p.y)})` : '缺', p ? '' : (req.includes(key) ? 'missing' : 'hint')));
+      const td = h('td');
+      const placing = Boolean(state.placing && state.placing.pos === pos && state.placing.end === end && state.placing.side === side);
+      const bt = h('button', placing ? '點選影像放置…' : (p ? '重新放置' : '補點'));
+      bt.addEventListener('click', () => { state.placing = placing ? null : { pos, end, side }; renderSide(); });
+      td.appendChild(bt);
+      if (p) {
+        const del = h('button', '刪除');
+        del.addEventListener('click', () => { b[end][side] = null; afterEdit(); });
+        td.appendChild(del);
+      }
+      tr.appendChild(td);
+      table.appendChild(tr);
+    }
+    el.appendChild(table);
+    if (state.placing) el.appendChild(h('p', '在影像上點一下放置角點（Esc 取消）。', 'hint'));
+    if (b.uncertain && b.uncertain.length) {
+      el.appendChild(h('h3', '模型標註的不確定處'));
+      const ul = h('ul');
+      for (const u of b.uncertain) ul.appendChild(h('li', u));
+      el.appendChild(ul);
+    }
+  }
+
+  function renderTabs() {
+    const el = $('imageTabs');
+    el.textContent = '';
+    images().forEach((im, i) => {
+      const b = document.createElement('button');
+      const mark = im.status === 'done' ? (im.confirmed ? '（節數已確認）' : '（待核對節數）') : '';
+      b.textContent = `${ROLE_TEXT[im.role]}${mark}`;
+      b.className = i === state.active ? 'active' : '';
+      b.addEventListener('click', () => {
+        state.active = i;
+        state.placing = null;
+        state.tool = im.bodies ? 'review' : 'mask';
+        renderAll();
+      });
+      el.appendChild(b);
+    });
+  }
+  function renderToolbar() {
+    const im = activeImage();
+    const maskMode = state.tool === 'mask' || !(im && im.bodies);
+    $('toolMask').classList.toggle('active', maskMode);
+    $('toolReview').classList.toggle('active', !maskMode);
+    $('toolReview').disabled = !(im && im.bodies);
+    $('maskDelete').disabled = !(im && maskMode && im.selMask >= 0);
+    $('maskReset').disabled = !(im && maskMode);
+    $('startBtn').disabled = state.running;
+    $('startBtn').textContent = state.running ? '標註中…' : '開始標註';
+    $('toolHint').textContent = maskMode ? '' : '拖動點位；點選椎體可改名或補點。';
+  }
+
+  // ---------- 報告 ----------
+  function updateReport() {
+    const list = images();
+    const ready = UiCore.allConfirmed(list) && list.length === rolesFor(state.mode).length;
+    const gate = $('reportGate'), ta = $('reportText');
+    $('copyBtn').disabled = !ready;
+    $('exportBtn').disabled = !ready;
+    if (!ready) {
+      const pending = list.filter(im => !(im.status === 'done' && im.confirmed)).map(im => ROLE_TEXT[im.role]);
+      gate.className = 'banner warn';
+      gate.textContent = list.length === rolesFor(state.mode).length && list.every(im => im.status === 'done')
+        ? `報告尚未產生：待核對節數（${pending.join('、')}）。每張都按下「節數已確認」後才會產生報告，並開放複製與匯出。`
+        : '報告會在每張影像都完成標註並按下「節數已確認」後產生。';
+      ta.value = '';
+      ta.readOnly = true;
+      state.reportDirty = false;
+      $('regenBtn').classList.add('hidden');
+      $('reportNotice').classList.add('hidden');
+      return;
+    }
+    const r = UiCore.composeReport({ mode: state.mode, images: list });
+    gate.className = 'banner ok';
+    gate.textContent = '節數皆已確認。報告可直接修改；點位變動時會自動重算。';
+    ta.readOnly = false;
+    if (state.reportDirty && ta.value !== r.text) {
+      $('reportNotice').classList.remove('hidden');
+      $('reportNotice').textContent = '點位已變更，但報告有手動修改，未自動覆蓋。需要時按「重新產生報告」。';
+      $('regenBtn').classList.remove('hidden');
+    } else {
+      ta.value = r.text;
+      state.reportDirty = false;
+      $('reportNotice').classList.add('hidden');
+      $('regenBtn').classList.add('hidden');
+    }
+  }
+  async function copyReport() {
+    const text = $('reportText').value;
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch (e) {
+      $('reportText').select();
+      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+    }
+    $('copyStatus').textContent = ok ? '已複製。' : '無法自動複製，請手動選取後複製。';
+  }
+  function exportJson() {
+    if (!UiCore.allConfirmed(images())) return;
+    const now = new Date().toISOString();
+    for (const im of images()) {
+      const data = UiCore.buildExport(im, state.runModel, now);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${UiCore.baseName(im.imageInfo.filename)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }
+  }
+
+  function renderAll() {
+    for (const r of ['neutral', 'flexion', 'extension']) {
+      $('row' + r[0].toUpperCase() + r.slice(1)).classList.toggle('hidden', !rolesFor(state.mode).includes(r));
+    }
+    if (state.active >= images().length) state.active = 0;
+    renderProgress();
+    renderTabs();
+    renderToolbar();
+    renderBanner();
+    renderSide();
+    draw();
+    updateReport();
+  }
+
+  // ---------- 綁定 ----------
+  for (const m of UiCore.MODELS) {
+    const o = document.createElement('option');
+    o.value = m.id;
+    o.textContent = m.label;
+    $('modelSelect').appendChild(o);
+  }
+  $('modelSelect').value = UiCore.DEFAULT_MODEL;
+  for (const id of ['modeSingle', 'modeDynamic']) {
+    $(id).addEventListener('change', e => {
+      if (state.running) {
+        $(state.mode === 'dynamic' ? 'modeDynamic' : 'modeSingle').checked = true;
+        return;
+      }
+      state.mode = e.target.value === 'dynamic' ? 'dynamic' : 'single';
+      state.active = 0;
+      state.placing = null;
+      state.reportDirty = false;
+      renderAll();
+    });
+  }
+  $('fileNeutral').addEventListener('change', e => loadFile('neutral', e.target.files[0]));
+  $('fileFlexion').addEventListener('change', e => loadFile('flexion', e.target.files[0]));
+  $('fileExtension').addEventListener('change', e => loadFile('extension', e.target.files[0]));
+  $('startBtn').addEventListener('click', () => startRun());
+  $('toolMask').addEventListener('click', () => { state.tool = 'mask'; state.placing = null; renderAll(); });
+  $('toolReview').addEventListener('click', () => { state.tool = 'review'; renderAll(); });
+  const zoomCenter = f => {
+    const im = activeImage();
+    if (im) { zoomAt(im, f, canvas.clientWidth / 2, canvas.clientHeight / 2); draw(); }
+  };
+  $('zoomIn').addEventListener('click', () => zoomCenter(1.25));
+  $('zoomOut').addEventListener('click', () => zoomCenter(0.8));
+  $('zoomFit').addEventListener('click', () => { const im = activeImage(); if (im) { fit(im); draw(); } });
+  $('maskDelete').addEventListener('click', () => {
+    const im = activeImage();
+    if (im && im.selMask >= 0) { im.masks.splice(im.selMask, 1); im.selMask = -1; renderAll(); }
+  });
+  $('maskReset').addEventListener('click', () => {
+    const im = activeImage();
+    if (im) { im.masks = UiCore.defaultMasksPx(PROMPTS.maskDefaults, im.W, im.H); im.selMask = -1; renderAll(); }
+  });
+  $('reportText').addEventListener('input', () => { state.reportDirty = true; });
+  $('regenBtn').addEventListener('click', () => { state.reportDirty = false; updateReport(); });
+  $('copyBtn').addEventListener('click', copyReport);
+  $('exportBtn').addEventListener('click', exportJson);
+
+  // 測試用：狀態快照（不含影像與 API Key）與操作函式
+  window.SpineAiApp = {
+    snapshot() {
+      return JSON.parse(JSON.stringify({
+        mode: state.mode, active: state.active, tool: state.tool, running: state.running, runModel: state.runModel,
+        globalError: state.globalError, reportText: $('reportText').value,
+        copyEnabled: !$('copyBtn').disabled, exportEnabled: !$('exportBtn').disabled,
+        images: images().map(im => ({ role: im.role, W: im.W, H: im.H, imageInfo: im.imageInfo, masks: im.masks,
+          status: im.status, phase: im.phase, error: im.error, calls: im.calls, stage1: im.stage1, bodies: im.bodies,
+          labels: im.labels, rejected: im.rejected, confirmed: im.confirmed, confirmedAt: im.confirmedAt,
+          needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels)) : [] })),
+      }));
+    },
+    relabel,
+    setConfirmed,
+    select(imageIndex, pos) {
+      state.active = imageIndex;
+      state.tool = 'review';
+      images()[imageIndex].selected = pos;
+      renderAll();
+    },
+    setCorner(imageIndex, pos, end, side, pt) {
+      const im = images()[imageIndex];
+      im.bodies[pos][end][side] = pt ? clampPt(im, pt) : null;
+      afterEdit();
+    },
+    setCallStageImpl(fn) { callStageImpl = typeof fn === 'function' ? fn : (c, p) => ApiClient.callStage(c, p); },
+  };
+
+  renderAll();
+})();
 </script>
 </body>
 </html>
