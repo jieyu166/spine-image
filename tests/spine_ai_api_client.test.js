@@ -187,3 +187,322 @@ test('classifyError：userMessage 是繁體中文', () => {
     assert.match(A.classifyError(e).userMessage, /[一-鿿]/);
   }
 });
+
+// ==================== OpenAI（GPT-6.3 Astra）路徑 ====================
+const prompts = JSON.parse(extractScriptById(pagePath, 'pipeline-prompts'));
+const OPENAI_KEY = 'sk-proj-FAKEOPENAIKEYFORTESTS_0123456789abcdefXYZ';
+const GPT = 'gpt-6.3-astra';
+
+// 最小的 PNG 開頭（簽章＋IHDR 寬高），夠 pngSize 判讀
+function fakePngB64(w, h) {
+  const b = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).copy(b, 0);
+  b.writeUInt32BE(w, 16);
+  b.writeUInt32BE(h, 20);
+  return b.toString('base64');
+}
+const img = (w, h) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: fakePngB64(w, h) },
+  transformations: { oversized_image: 'error' } });
+const GPT_PARAMS = { model: GPT, effort: 'high', system: 'sys', content: [img(800, 600), { type: 'text', text: 'hi' }],
+  schema: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } }, maxTokens: 32000 };
+
+function fakeOpenAI(response, error) {
+  const calls = [];
+  return { calls, responses: { async create(req) { calls.push(req); if (error) throw error; return response; } } };
+}
+const resp = (over = {}) => ({ id: 'resp_1', status: 'completed', model: GPT,
+  output: [{ type: 'reasoning', summary: [] }, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"ok":true}' }] }],
+  usage: { input_tokens: 100, output_tokens: 50, output_tokens_details: { reasoning_tokens: 30 } }, ...over });
+
+// strict 規則檢查器：每層 object 都 additionalProperties:false、required 列出全部屬性；沒有不支援的關鍵字
+function strictViolations(s, where = '#', out = []) {
+  if (!s || typeof s !== 'object') return out;
+  for (const k of ['allOf', 'not', 'if', 'then', 'else', 'dependentRequired', 'dependentSchemas']) if (k in s) out.push(`${where} 有 ${k}`);
+  if (s.type === 'object' || s.properties) {
+    if (s.additionalProperties !== false) out.push(`${where} 缺 additionalProperties:false`);
+    const keys = Object.keys(s.properties || {});
+    const req = s.required || [];
+    if (keys.length !== req.length || keys.some(k => !req.includes(k))) out.push(`${where} required 不完整`);
+    for (const k of keys) strictViolations(s.properties[k], `${where}.${k}`, out);
+  }
+  if (s.items) strictViolations(s.items, `${where}[]`, out);
+  for (const [i, x] of (s.anyOf || []).entries()) strictViolations(x, `${where}|${i}`, out);
+  for (const [k, x] of Object.entries(s.$defs || {})) strictViolations(x, `${where}$${k}`, out);
+  return out;
+}
+
+test('providerOf：gpt-* 走 OpenAI，其餘走 Anthropic', () => {
+  assert.equal(A.providerOf('gpt-6.3-astra'), 'openai');
+  assert.equal(A.providerOf('GPT-6.3-astra'), 'openai');
+  assert.equal(A.providerOf('claude-opus-5-5'), 'anthropic');
+  assert.equal(A.providerOf('claude-sonnet-5-5'), 'anthropic');
+  assert.equal(A.providerOf(''), 'anthropic');
+  assert.equal(A.providerOf(undefined), 'anthropic');
+});
+
+test('createClient（openai）：載入釘選的 openai SDK，dangerouslyAllowBrowser、maxRetries 0、長 timeout', async () => {
+  assert.equal(A.OPENAI_SDK_URL, 'https://cdn.jsdelivr.net/npm/openai@7.74.0/+esm');
+  let seen = null, url = null;
+  class Fake { constructor(opts) { seen = opts; } }
+  const c = await A.createClient(' ' + OPENAI_KEY + ' ', async u => { url = u; return { OpenAI: Fake }; }, 'openai');
+  assert.ok(c instanceof Fake);
+  assert.equal(url, A.OPENAI_SDK_URL);
+  assert.deepEqual(plain(seen), { apiKey: OPENAI_KEY, dangerouslyAllowBrowser: true, maxRetries: 0, timeout: A.OPENAI_TIMEOUT_MS });
+  assert.ok(A.OPENAI_TIMEOUT_MS >= 10 * 60 * 1000);
+});
+
+test('createClient（openai）：空 key 提示輸入 OpenAI key；CDN 載不到 SDK 有專屬訊息', async () => {
+  class Fake {}
+  const e1 = await A.createClient('  ', async () => ({ default: Fake }), 'openai').then(() => null, e => e);
+  assert.match(A.classifyError(e1).userMessage, /OpenAI API Key/);
+  const e2 = await A.createClient(OPENAI_KEY, async () => { throw new TypeError('Failed to fetch dynamically imported module'); }, 'openai')
+    .then(() => null, e => e);
+  const c = A.classifyError(e2, [OPENAI_KEY]);
+  assert.equal(c.kind, 'network');
+  assert.match(c.userMessage, /無法載入 OpenAI SDK/);
+  assert.notEqual(c.userMessage, A.OPENAI_UNREADABLE_TEXT);
+});
+
+test('toStrictSchema：實際的 stage1／stage2 schema 轉換後符合 strict 規則，且不改動原 schema', () => {
+  for (const stage of ['stage1', 'stage2']) {
+    const orig = prompts[stage].schema;
+    const before = JSON.stringify(orig);
+    const strict = A.toStrictSchema(orig);
+    assert.deepEqual(strictViolations(strict), [], stage);
+    assert.equal(JSON.stringify(orig), before, `${stage} 原 schema 被改動`);
+    assert.notEqual(strict, orig);
+    // 兩份 schema 本來就全部 required：轉換後內容相同（stage2 的 $defs／$ref／anyOf null 保留）
+    assert.deepEqual(plain(strict), JSON.parse(before), stage);
+  }
+  const s2 = A.toStrictSchema(prompts.stage2.schema);
+  assert.deepEqual(plain(s2.properties.bodies.items.properties.superior.properties.anterior),
+    { anyOf: [{ $ref: '#/$defs/Pt' }, { type: 'null' }] });
+  assert.equal(s2.$defs.Pt.additionalProperties, false);
+});
+
+test('toStrictSchema：補齊 required、可選欄位改成可為 null、每層 object 補 additionalProperties:false', () => {
+  const schema = {
+    type: 'object',
+    required: ['a'],
+    properties: {
+      a: { type: 'string' },
+      b: { type: 'string', description: 'opt' },
+      c: { type: 'string', enum: ['x', 'y'] },
+      d: { $ref: '#/$defs/P' },
+      e: { anyOf: [{ type: 'integer' }, { type: 'string' }] },
+      f: { type: 'array', items: { type: 'object', properties: { g: { type: 'number' } } } },
+      not: { type: 'boolean' }, // 屬性名稱叫 not 不算不支援的關鍵字
+      h: { type: ['string', 'null'] },
+    },
+    $defs: { P: { type: 'object', properties: { x: { type: 'number' } }, required: ['x'] } },
+  };
+  const before = JSON.stringify(schema);
+  const s = plain(A.toStrictSchema(schema));
+  assert.equal(JSON.stringify(schema), before);
+  assert.deepEqual(strictViolations(s), []);
+  assert.deepEqual(s.required, ['a', 'b', 'c', 'd', 'e', 'f', 'not', 'h']);
+  assert.deepEqual(s.properties.a, { type: 'string' });
+  assert.deepEqual(s.properties.b, { type: ['string', 'null'], description: 'opt' });
+  assert.deepEqual(s.properties.c, { type: ['string', 'null'], enum: ['x', 'y', null] });
+  assert.deepEqual(s.properties.d, { anyOf: [{ $ref: '#/$defs/P' }, { type: 'null' }] });
+  assert.deepEqual(s.properties.e, { anyOf: [{ type: 'integer' }, { type: 'string' }, { type: 'null' }] });
+  assert.deepEqual(s.properties.f.type, ['array', 'null']);
+  assert.deepEqual(s.properties.f.items, { type: 'object', properties: { g: { type: ['number', 'null'] } }, required: ['g'], additionalProperties: false });
+  assert.deepEqual(s.properties.not, { type: ['boolean', 'null'] });
+  assert.deepEqual(s.properties.h, { type: ['string', 'null'] });
+  assert.deepEqual(s.$defs.P, { type: 'object', properties: { x: { type: 'number' } }, required: ['x'], additionalProperties: false });
+});
+
+test('toStrictSchema：不支援的關鍵字與根層非 object 時拋錯', () => {
+  const wrap = sub => ({ type: 'object', required: ['a'], properties: { a: sub } });
+  for (const bad of [{ allOf: [{ type: 'string' }] }, { type: 'string', not: { enum: ['x'] } },
+    { type: 'object', if: {}, then: {}, else: {} }, { type: 'object', dependentRequired: {} }]) {
+    assert.throws(() => A.toStrictSchema(wrap(bad)), /不支援/, JSON.stringify(bad));
+  }
+  assert.throws(() => A.toStrictSchema({ type: 'object', allOf: [] }), /不支援/);
+  assert.throws(() => A.toStrictSchema({ type: 'array', items: {} }), /根層/);
+  assert.throws(() => A.toStrictSchema(null), /根層/);
+  assert.throws(() => A.toStrictSchema(wrap({ type: 'object', additionalProperties: true })), /additionalProperties/);
+});
+
+test('denullOptional：只刪除原本可選（被改成可為 null）的欄位；原本就允許 null 的欄位保留', () => {
+  const schema = {
+    type: 'object', required: ['a', 'list', 'pt'],
+    properties: {
+      a: { type: 'string' }, opt: { type: 'string' },
+      list: { type: 'array', items: { $ref: '#/$defs/I' } },
+      pt: { anyOf: [{ $ref: '#/$defs/I' }, { type: 'null' }] },
+    },
+    $defs: { I: { type: 'object', required: ['x'], properties: { x: { anyOf: [{ type: 'number' }, { type: 'null' }] }, note: { type: 'string' } } } },
+  };
+  const got = plain(A.denullOptional({ a: 'v', opt: null, list: [{ x: null, note: null }, { x: 1, note: 'n' }], pt: null }, schema));
+  assert.deepEqual(got, { a: 'v', list: [{ x: null }, { x: 1, note: 'n' }], pt: null });
+  const got2 = plain(A.denullOptional({ a: 'v', list: [], pt: { x: 2, note: null } }, schema));
+  assert.deepEqual(got2, { a: 'v', list: [], pt: { x: 2 } });
+  // 實際 stage2：角點 null 是「無法判定」，必須保留
+  const s2json = { bodies: [{ index: 0, superior: { anterior: null, posterior: { x: 1, y: 2 } }, inferior: { anterior: null, posterior: null }, uncertain: [] }] };
+  assert.deepEqual(plain(A.denullOptional(s2json, prompts.stage2.schema)), s2json);
+});
+
+test('pngSize／openAIPatches：從 base64 PNG 讀寬高；非 PNG 回 null', () => {
+  assert.deepEqual(plain(A.pngSize(fakePngB64(2576, 1840))), { width: 2576, height: 1840 });
+  assert.equal(A.pngSize('aGVsbG8gd29ybGQgaGVsbG8gd29ybGQgaGVsbG8='), null);
+  assert.equal(A.pngSize(''), null);
+  assert.equal(A.openAIPatches(64, 33), 2 * 2);
+  // 頁面送出的影像最長邊 ≤ 2576（Claude 上限），遠低於 30000 patches
+  assert.ok(A.openAIPatches(2576, 2576) <= A.OPENAI_MAX_PATCHES);
+});
+
+test('buildOpenAIRequest：Responses API 形狀（instructions、input_image original、strict schema、high、store:false、多 50% 輸出）', () => {
+  const req = plain(A.buildOpenAIRequest(GPT_PARAMS));
+  const data = GPT_PARAMS.content[0].source.data;
+  assert.deepEqual(req, {
+    model: GPT,
+    instructions: 'sys',
+    input: [{ role: 'user', content: [
+      { type: 'input_image', image_url: 'data:image/png;base64,' + data, detail: 'original' },
+      { type: 'input_text', text: 'hi' },
+    ] }],
+    reasoning: { effort: 'high' },
+    max_output_tokens: 48000,
+    text: { format: { type: 'json_schema', name: 'spine_stage', schema: GPT_PARAMS.schema, strict: true } },
+    store: false,
+  });
+  for (const k of ['temperature', 'betas', 'fallbacks', 'output_config', 'max_tokens', 'messages', 'system']) assert.ok(!(k in req), k);
+  assert.equal(A.buildOpenAIRequest({ ...GPT_PARAMS, maxTokens: 16000 }).max_output_tokens, 24000);
+  assert.equal(A.buildOpenAIRequest({ ...GPT_PARAMS, maxTokens: 200000 }).max_output_tokens, 128000);
+});
+
+test('buildOpenAIRequest：影像超過 30000 patches（或讀不到尺寸）時報錯，不送出', async () => {
+  const big = { ...GPT_PARAMS, content: [img(6000, 6000), { type: 'text', text: 'hi' }] };
+  assert.throws(() => A.buildOpenAIRequest(big), e => e.kind === 'image_limit' && e.patches === 188 * 188);
+  const client = fakeOpenAI(resp());
+  const err = await A.callStage(client, big).then(() => null, e => e);
+  assert.equal(client.calls.length, 0);
+  const c = A.classifyError(err);
+  assert.equal(c.kind, 'other');
+  assert.match(c.userMessage, /30,000 patches/);
+  assert.match(c.userMessage, /6000x6000/);
+  const bad = { ...GPT_PARAMS, content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'bm90IGEgcG5n' } }] };
+  assert.throws(() => A.buildOpenAIRequest(bad), e => e.kind === 'image_limit');
+});
+
+test('callStage（openai）：用 responses.create，成功時回傳與 Anthropic 相同形狀', async () => {
+  const client = fakeOpenAI(resp());
+  const r = await A.callStage(client, GPT_PARAMS);
+  assert.equal(client.calls.length, 1);
+  assert.deepEqual(plain(r.json), { ok: true });
+  assert.equal(r.model, GPT);
+  assert.equal(r.stopReason, 'completed');
+  assert.equal(r.usage.input_tokens, 100);
+  assert.equal(r.usage.output_tokens, 50);
+  assert.equal(r.usage.output_tokens_details.reasoning_tokens, 30);
+  assert.equal(typeof r.latencyMs, 'number');
+  assert.deepEqual(Object.keys(r).sort(), ['json', 'latencyMs', 'model', 'stopReason', 'usage']);
+  // SDK 的 output_text 便利屬性優先；帶日期的 servedModel 原樣回傳
+  const r2 = await A.callStage(fakeOpenAI(resp({ output_text: '{"ok":false}', model: 'gpt-6.3-astra-2026-12-11' })), GPT_PARAMS);
+  assert.deepEqual(plain(r2.json), { ok: false });
+  assert.equal(r2.model, 'gpt-6.3-astra-2026-12-11');
+});
+
+test('callStage（openai）：可選欄位回傳的 null 在交給驗證前先刪除', async () => {
+  const schema = { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' }, note: { type: 'string' } } };
+  const client = fakeOpenAI(resp({ output: [{ type: 'message', content: [{ type: 'output_text', text: '{"ok":true,"note":null}' }] }] }));
+  const r = await A.callStage(client, { ...GPT_PARAMS, schema });
+  assert.deepEqual(plain(r.json), { ok: true });
+  assert.deepEqual(plain(client.calls[0].text.format.schema.properties.note), { type: ['string', 'null'] });
+});
+
+test('callStage（openai）：refusal → refusal，帶拒答文字', async () => {
+  const err = await A.callStage(fakeOpenAI(resp({ output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'I cannot help.' }] }] })), GPT_PARAMS)
+    .then(() => null, e => e);
+  const c = A.classifyError(err);
+  assert.equal(c.kind, 'refusal');
+  assert.equal(err.provider, 'openai');
+  assert.match(c.detail, /I cannot help/);
+});
+
+test('callStage（openai）：incomplete（max_output_tokens）→ truncated；content_filter → refusal', async () => {
+  const e1 = await A.callStage(fakeOpenAI(resp({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+    output: [{ type: 'message', content: [{ type: 'output_text', text: '{"ok":' }] }] })), GPT_PARAMS).then(() => null, e => e);
+  const c1 = A.classifyError(e1);
+  assert.equal(c1.kind, 'truncated');
+  assert.match(c1.userMessage, /max_output_tokens/);
+  const e2 = await A.callStage(fakeOpenAI(resp({ status: 'incomplete', incomplete_details: { reason: 'content_filter' } })), GPT_PARAMS)
+    .then(() => null, e => e);
+  const c2 = A.classifyError(e2);
+  assert.equal(c2.kind, 'refusal');
+  assert.match(c2.userMessage, /content_filter/);
+});
+
+test('callStage（openai）：沒有文字或不是 JSON → invalid_json；status failed → other', async () => {
+  for (const output of [[], [{ type: 'message', content: [{ type: 'output_text', text: 'not json' }] }]]) {
+    const err = await A.callStage(fakeOpenAI(resp({ output })), GPT_PARAMS).then(() => null, e => e);
+    assert.equal(A.classifyError(err).kind, 'invalid_json');
+  }
+  const f = await A.callStage(fakeOpenAI(resp({ status: 'failed', error: { message: `server boom ${OPENAI_KEY}` } })), GPT_PARAMS)
+    .then(() => null, e => e);
+  const c = A.classifyError(f, [OPENAI_KEY]);
+  assert.equal(c.kind, 'other');
+  assert.match(c.detail, /server boom/);
+  assert.ok(!c.detail.includes(OPENAI_KEY));
+});
+
+test('callStage（openai）：Connection error／CORS／斷網一律顯示同一句「無法讀取 OpenAI 的回應」', async () => {
+  const errors = [
+    Object.assign(new Error('Connection error.'), { name: 'APIConnectionError' }),
+    Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }),
+    new TypeError('Failed to fetch'),
+    new Error(`weird ${OPENAI_KEY}`),
+  ];
+  for (const e of errors) {
+    const err = await A.callStage(fakeOpenAI(null, e), GPT_PARAMS).then(() => null, x => x);
+    const c = A.classifyError(err, [OPENAI_KEY]);
+    assert.equal(c.kind, 'network');
+    assert.equal(c.userMessage, A.OPENAI_UNREADABLE_TEXT);
+    assert.ok(!JSON.stringify(c).includes(OPENAI_KEY));
+  }
+  assert.match(A.OPENAI_UNREADABLE_TEXT, /OpenAI 後台/);
+  // 直接分類（未經 callStage）時給 provider 也是同一句
+  assert.equal(A.classifyError({ name: 'APIConnectionError', message: 'Connection error.' }, [], 'openai').userMessage, A.OPENAI_UNREADABLE_TEXT);
+});
+
+test('callStage（openai）：讀得到 HTTP 錯誤時（將來或測試）依狀態碼分類，訊息為中文且遮蔽 key', async () => {
+  const apiErr = (status, code, type, msg) => Object.assign(new Error(`${status} ${msg}`),
+    { status, code, type, error: { message: msg, type, code, param: null }, name: 'APIError' });
+  const cases = [
+    [apiErr(401, 'invalid_api_key', 'invalid_request_error', `Incorrect API key provided: sk-proj-****abcd ${OPENAI_KEY}`), 'auth', /OpenAI API Key 無效/],
+    [apiErr(403, null, 'invalid_request_error', 'Project does not have access'), 'auth', /gpt-6\.3-astra/],
+    [apiErr(404, 'model_not_found', 'invalid_request_error', 'The model does not exist'), 'auth', /此 API key 的專案可能未啟用 gpt-6\.3-astra/],
+    [apiErr(429, 'insufficient_quota', 'insufficient_quota', 'quota'), 'rate', /額度不足/],
+    [apiErr(429, 'rate_limit_exceeded', 'requests', 'slow down'), 'rate', /速率上限/],
+    [apiErr(500, null, 'server_error', 'oops'), 'other', /OpenAI 伺服器錯誤/],
+    [apiErr(400, 'invalid_json_schema', 'invalid_request_error', `bad schema ${OPENAI_KEY}`), 'other', /OpenAI API 拒絕/],
+  ];
+  for (const [e, kind, re] of cases) {
+    const err = await A.callStage(fakeOpenAI(null, e), GPT_PARAMS).then(() => null, x => x);
+    const c = A.classifyError(err, [OPENAI_KEY]);
+    assert.equal(c.kind, kind, e.message);
+    assert.match(c.userMessage, re);
+    assert.match(c.userMessage, /[一-鿿]/);
+    for (const s of [c.userMessage, c.detail]) {
+      assert.ok(!s.includes(OPENAI_KEY), s);
+      assert.ok(!/sk-/.test(s), s);
+    }
+  }
+});
+
+test('redact：遮蔽 sk-ant-、sk-proj-、sk- 與半遮的 sk-xxxx****yyyy，不誤傷一般單字', () => {
+  const s = A.redact(`a sk-ant-api03-XYZ b sk-proj-AbC_12-x c sk-1234567890 d sk-inval****robe. e risk-free task-list`);
+  assert.ok(!/sk-/.test(s.replace(/risk-free|task-list/g, '')), s);
+  assert.match(s, /risk-free task-list/);
+  assert.match(s, /\[已遮蔽\]\. e/);
+  assert.equal(A.redact(`x ${OPENAI_KEY} y`, [OPENAI_KEY]), 'x [已遮蔽] y');
+});
+
+test('callStage：Claude 模型仍走 Anthropic 串流路徑，不呼叫 responses', async () => {
+  const client = { ...fakeClient(msg()), responses: { create() { throw new Error('不該呼叫 OpenAI'); } } };
+  const r = await A.callStage(client, PARAMS);
+  assert.deepEqual(plain(r.json), { ok: true });
+  assert.equal(client.calls.length, 1);
+});
