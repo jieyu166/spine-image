@@ -468,7 +468,7 @@
   },
   "cervical": {
     "stage1": {
-      "system": "You are a musculoskeletal radiologist reading one radiograph submitted as a lateral cervical spine view; it may be another region. Patient identifiers have been blacked out; ignore black rectangles. In this stage you check the region, list every vertebral body from C2 downward, decide the numbering, and record qualitative findings. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nREGION CHECK FIRST\n- regionCheck: before anything else, decide from the anatomy which region the image shows: \"cervical\" (dens and C2 below the skull base, small cervical bodies, mandible or skull often in view), \"lumbar\" (large rectangular bodies, no dens, sacrum or iliac wings in view), or \"other\" (anything else). Every field is still required: when regionCheck is not \"cervical\", fill the other fields with your best reading; the page stops and asks the physician to check the region selection.\n\nCOORDINATES\n- Every image carries gridlines whose labels are ORIGINAL-image pixel coordinates (x labels along the top, y labels along the left). Read all coordinates off those gridline labels and report original-image pixels, never pixels of the displayed or magnified image. x increases to the right, y increases downward.\n\nNUMBERING: FIND C2 FIRST, THEN COUNT DOWNWARD\n1. Locate C2 (the axis). C2 has the tallest vertebral body of the cervical spine, and the dens (odontoid process) projects upward from its body behind the anterior arch of C1.\n2. C1 (the atlas) has no vertebral body: do not list it. Its anterior arch is a small oval ring in front of the dens, not a vertebral body.\n3. Count downward from C2: C3, C4, C5, C6, C7, then T1 and T2 when visible.\n4. Two systematic errors shift every label below them. Test both explicitly before committing:\n   a. A congenital C2-C3 block vertebra, or an anterior cervical discectomy and fusion, read as one \"very tall C2\" or as a single body, which drops one level from every label below. Before committing, confirm the dens rises from your C2 and a C2/3 disc space (or fused waist) lies below it; a tall body with a waist or two pairs of facets is a C2-C3 block and must be listed as two bodies. The same applies to any fused segment lower down.\n   b. When the dens is obscured or cut off, taking C3 for C2. If the dens is not visible, still list from the topmost body, set numberingConfidence \"low\" and say so in numberingEvidence; do not assume the topmost body is C2. Give your best estimate of suggestedC2Index anyway.\n5. Cross-check with the large spinous process of C2. The long spinous process of C7 (vertebra prominens) is a secondary cross-check only; never let it override a dens-confirmed C2. Describe the evidence in numberingEvidence. Always write the strongest competing numbering in alternativeHypothesis (for example: \"the tall body listed as C2 may be a C2-C3 block, with every label below one level too high\"). Lower numberingConfidence when the craniocervical junction is obscured, rotated or fused.\n\nBODY LIST\n- List every visible vertebral body from top to bottom: start at C2 and continue down to the lowest body you can see, including a body that is only partly visible (for example partly hidden by the shoulders).\n- Fused vertebrae (block vertebra, ankylosis, surgical fusion) must still be listed one body at a time, even though they are fused, with discBelow \"fused_or_absent\" on each body above a fused disc.\n- index 0 = the topmost listed body; indices are consecutive integers (0, 1, 2, ...) in top-to-bottom order.\n- suggestedC2Index is the index of the body you believe is C2: 0 unless you listed a body above C2. At least two listed bodies (C3 and C4) must lie below it.\n- lowestVisibleLevel is the index (a body index, not a level name) of the lowest body visible contiguously from C2 (no hidden level in between) whose superior AND inferior endplates are both visible. The cervicothoracic junction is often hidden by the shoulders on a lateral view; this is expected and is not an error. Still list the partly visible bodies below lowestVisibleLevel.\n- bbox = [x0, y0, x1, y1]: a box around the vertebral body only (not the posterior elements; for C2 not the dens), in original-image pixels.\n- For every body also record:\n  - discBelow: the disc space directly below this body: \"normal\", \"narrow\", \"fused_or_absent\" (no disc space: block vertebra, ankylosis or surgical fusion), or \"unclear\" (for example hidden by the shoulders).\n  - shapeNote: a few words on its shape and position (for example \"tall body carrying the dens\", \"rectangular\", \"anterior osteophyte\", \"partly hidden by the shoulders\").\n\nANTERIOR DIRECTION\n- anteriorDirection is the image side (\"left\" or \"right\") toward which the anterior walls of the vertebral bodies face.\n\nQUALITATIVE FINDINGS (visual judgement; use only the enum and boolean values the schema allows)\n- Set a boolean true only when the finding is clearly visible; otherwise false. atlantoaxialNormal and retropharyngealWidened follow their own definitions below and use \"unclear\" when they cannot be judged.\n- boneDensity: \"normal\", \"diminished\" or \"osteoporotic\".\n- spondylosis: marginal osteophytes on cervical bodies.\n- uncovertebral: uncovertebral joint hypertrophy.\n- facetArthrosis: facet joint arthrosis of the cervical spine.\n- opll: ossification of the posterior longitudinal ligament, a dense band along the posterior walls of the bodies. levels = indices of the bodies it lies behind; present false and an empty array if absent.\n- ankylosis: bony fusion across a disc space without hardware (block vertebra or acquired fusion). levels = indices of every fused body (a fused pair lists both bodies); present false and an empty array if absent. ankylosis.levels must match the bodies whose discBelow is \"fused_or_absent\" where no hardware explains the fusion (each such body and the body below it).\n- dish: flowing ossification along the anterior aspect of at least four contiguous bodies (diffuse idiopathic skeletal hyperostosis).\n- hardware: one entry per implant group with the body indices it involves; empty array if none. description is generic type wording only, with no levels and no brand names, for example \"anterior fixation\", \"anterior plate and interbody cage\", \"disc arthroplasty\", \"posterior fixation\".\n- atlantoaxialNormal: true when the atlantodental interval (anterior arch of C1 to the dens) looks normal, false when it looks widened, \"unclear\" when it cannot be judged.\n- retropharyngealWidened: true when the retropharyngeal or retrotracheal soft tissue looks widened, false when it looks normal, \"unclear\" when it cannot be judged.\n- aorticCalcification: calcification of the aortic arch wall. false when the arch is not in the field. Carotid calcification is not aortic: put it in otherIncidental.\n- otherIncidental: short English phrases for other notable findings outside the spine (for example \"Fibrotic change of lung apex\", \"Carotid artery calcification\"); empty array if none.",
+      "system": "You are a musculoskeletal radiologist reading one radiograph submitted as a lateral cervical spine view; it may be another region. Patient identifiers have been blacked out; ignore black rectangles. In this stage you check the region, list every vertebral body from C2 downward, decide the numbering, and record qualitative findings. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nREGION CHECK FIRST\n- regionCheck: before anything else, decide from the anatomy which region the image shows: \"cervical\" (dens and C2 below the skull base, small cervical bodies, mandible or skull often in view), \"lumbar\" (large rectangular bodies, no dens, sacrum or iliac wings in view), or \"other\" (anything else). Every field is still required: when regionCheck is not \"cervical\", fill the other fields with your best reading; the page stops and asks the physician to check the region selection.\n\nCOORDINATES\n- Every image carries gridlines whose labels are ORIGINAL-image pixel coordinates (x labels along the top, y labels along the left). Read all coordinates off those gridline labels and report original-image pixels, never pixels of the displayed or magnified image. x increases to the right, y increases downward.\n\nNUMBERING: FIND C2 FIRST, THEN COUNT DOWNWARD\n1. Locate C2 (the axis). C2 has the tallest vertebral body of the cervical spine, and the dens (odontoid process) projects upward from its body behind the anterior arch of C1.\n2. C1 (the atlas) has no vertebral body: do not list it. Its anterior arch is a small oval ring in front of the dens, not a vertebral body.\n3. Count downward from C2: C3, C4, C5, C6, C7, then T1 and T2 when visible.\n4. Two systematic errors shift every label below them. Test both explicitly before committing:\n   a. A congenital C2-C3 block vertebra, or an anterior cervical discectomy and fusion, read as one \"very tall C2\" or as a single body, which drops one level from every label below. Before committing, confirm the dens rises from your C2 and a C2/3 disc space (or fused waist) lies below it; a tall body with a waist or two pairs of facets is a C2-C3 block and must be listed as two bodies. The same applies to any fused segment lower down.\n   b. When the dens is obscured or cut off, taking C3 for C2. If the dens is not visible, still list from the topmost body, set numberingConfidence \"low\" and say so in numberingEvidence; do not assume the topmost body is C2. Give your best estimate of suggestedC2Index anyway.\n5. Cross-check with the large spinous process of C2. The long spinous process of C7 (vertebra prominens) is a secondary cross-check only; never let it override a dens-confirmed C2. Describe the evidence in numberingEvidence. Always write the strongest competing numbering in alternativeHypothesis (for example: \"the tall body listed as C2 may be a C2-C3 block, with every label below one level too high\"). Lower numberingConfidence when the craniocervical junction is obscured, rotated or fused.\n\nBODY LIST\n- List every visible vertebral body from top to bottom: start at C2 and continue down to the lowest body you can see, including a body that is only partly visible (for example partly hidden by the shoulders).\n- Fused vertebrae (block vertebra, ankylosis, surgical fusion) must still be listed one body at a time, even though they are fused, with discBelow \"fused_or_absent\" on each body above a fused disc.\n- index 0 = the topmost listed body; indices are consecutive integers (0, 1, 2, ...) in top-to-bottom order.\n- suggestedC2Index is the index of the body you believe is C2: 0 unless you listed a body above C2. At least two listed bodies (C3 and C4) must lie below it.\n- lowestVisibleLevel is the index (a body index, not a level name) of the lowest body visible contiguously from C2 (no hidden level in between) whose superior AND inferior endplates are both visible. The cervicothoracic junction is often hidden by the shoulders on a lateral view; this is expected and is not an error. Still list the partly visible bodies below lowestVisibleLevel.\n- bbox = [x0, y0, x1, y1]: a box around the vertebral body only (not the posterior elements; for C2 not the dens), in original-image pixels.\n- For every body also record:\n  - discBelow: the disc space directly below this body: \"normal\", \"narrow\", \"fused_or_absent\" (no disc space: block vertebra, ankylosis or surgical fusion), or \"unclear\" (for example hidden by the shoulders).\n  - shapeNote: a few words on its shape and position (for example \"tall body carrying the dens\", \"rectangular\", \"anterior osteophyte\", \"partly hidden by the shoulders\").\n\nANTERIOR DIRECTION\n- anteriorDirection is the image side (\"left\" or \"right\") toward which the anterior walls of the vertebral bodies face.\n\nQUALITATIVE FINDINGS (visual judgement; use only the enum and boolean values the schema allows)\n- Set a boolean true only when the finding is clearly visible; otherwise false. atlantoaxialNormal and retropharyngealWidened follow their own definitions below and use \"unclear\" when they cannot be judged.\n- boneDensity: \"normal\", \"diminished\" or \"osteoporotic\".\n- spondylosis: marginal osteophytes on cervical bodies.\n- uncovertebral: uncovertebral joint hypertrophy.\n- facetArthrosis: facet joint arthrosis of the cervical spine.\n- opll: ossification of the posterior longitudinal ligament, a dense band along the posterior walls of the bodies. levels = indices of the bodies it lies behind; present false and an empty array if absent.\n- ankylosis: bony fusion across a disc space without hardware (block vertebra or acquired fusion). levels = indices of every fused body (a fused pair lists both bodies); present false and an empty array if absent. ankylosis.levels must match the bodies whose discBelow is \"fused_or_absent\" where no hardware explains the fusion (each such body and the body below it).\n- dish: flowing ossification along the anterior aspect of at least four contiguous bodies (diffuse idiopathic skeletal hyperostosis).\n- hardware: one entry per implant group with the body indices it involves; empty array if none. description is generic type wording only, with no levels, no numbers or measurements and no brand names, for example \"anterior fixation\", \"anterior plate and interbody cage\", \"disc arthroplasty\", \"posterior fixation\".\n- atlantoaxialNormal: true when the atlantodental interval (anterior arch of C1 to the dens) looks normal, false when it looks widened, \"unclear\" when it cannot be judged.\n- retropharyngealWidened: true when the retropharyngeal or retrotracheal soft tissue looks widened, false when it looks normal, \"unclear\" when it cannot be judged.\n- aorticCalcification: calcification of the aortic arch wall. false when the arch is not in the field. Carotid calcification is not aortic: put it in otherIncidental.\n- otherIncidental: short English phrases for other notable findings outside the spine (for example \"Fibrotic change of lung apex\", \"Carotid artery calcification\"), with no numbers or measurements; empty array if none.",
       "user": "Image 1 is the whole radiograph, submitted as a lateral cervical spine view (it may be another region). Image 2 is a magnified view of the craniocervical junction (dens, C2, C3). Image 3 is a magnified view of the cervicothoracic junction (C6 to T1, often hidden by the shoulders). All gridline labels are original-image pixel coordinates.\n\nDecide regionCheck first from the anatomy. Find C2, the tall body carrying the dens, then count downward; C1 has no vertebral body and is not listed. List every vertebral body from C2 to the lowest one you can see, including partly visible ones (index 0 at the top), record discBelow and shapeNote for each, set lowestVisibleLevel to the index of the lowest body, visible contiguously from C2, with both endplates visible, and return the JSON object.",
       "schema": {
         "type": "object",
@@ -1631,6 +1631,8 @@
     const segIdx = n => SEG_ORDER.indexOf(n);
     const sentence = s => { s = String(s).trim(); return /[.!?]$/.test(s) ? s : s + '.'; };
     const arr = x => (Array.isArray(x) ? x : []);
+    // final I3：模型自由文字含數字或量測（spec §2 反目標：不輸出 mm、% 數字）→ 不寫入報告
+    const hasNumber = s => /\d|\bmm\b|%/i.test(String(s));
 
     // ---------- 節段寫法 ----------
     // 依 C labelOrder 排序去重、分連續段：段內 C4/5/6，跨字母保留字母（C6/7/T1），段之間 ', '
@@ -1689,10 +1691,15 @@
       // R9／R12：*Below 由醫師核對後的角點推得；T1 上終板兩角都有 → 不寫（C7 為必要節，由 needsManual 處理）
       const t1Visible = exists('T1') && corners(lv.T1, ['sup']);
       const lowest = PC.lowestCompleteLevel(lv);
-      out.belowNote = t1Visible ? null : lowest;
-      // R11：lowestCompleteLevel 以下、角點全為 null 的節（只被模型列出、看不到終板）不構成節段。
+      // final I1：needsManual 裡低於 lowestCompleteLevel 的節（模型說可見、或第 2 階段被拒絕）是「待補點」不是「看不到」，
+      // *Below 與必要節段要延伸到它（lowestCompleteLevel 為 null 時維持原行為）
+      let lowIdx = lowest === null ? -1 : LEVELS.indexOf(lowest);
+      if (lowIdx >= 0) {
+        for (const n of manual) { const k = LEVELS.indexOf(n); if (k > lowIdx && k <= LEVELS.indexOf('C7')) lowIdx = k; }
+      }
+      out.belowNote = t1Visible || lowIdx < 0 ? null : LEVELS[lowIdx];
+      // R11：上述最下節以下、角點全為 null 的節（只被模型列出、看不到終板）不構成節段。
       // T1 可見時 C7 為必要節（R12），不套用。
-      const lowIdx = lowest === null ? -1 : LEVELS.indexOf(lowest);
       const invisible = n => !t1Visible && lowIdx >= 0 && LEVELS.indexOf(n) > lowIdx && noCorners(lv[n]);
 
       // 從 C2 到「T1（可見時）或 lowestCompleteLevel」的每一對相鄰節都算 existingSegments，即使中間整節缺漏
@@ -1729,7 +1736,8 @@
           const n = BODY_LEVELS[i];
           if (exists(n) && !manual.has(n) && corners(lv[n], ['inf'])) lowerLabel = n;
         }
-        if (lowerLabel) out.lordosis = CRL.cervicalLordosis(lv, lowerLabel);
+        // final I4（controller 裁定）：曲度至少要 C2–C4；最下只到 C3 時不量，lordosis 維持 null → 未涵蓋清單列出
+        if (lowerLabel && BODY_LEVELS.indexOf(lowerLabel) >= BODY_LEVELS.indexOf('C4')) out.lordosis = CRL.cervicalLordosis(lv, lowerLabel);
       }
       return out;
     }
@@ -1887,6 +1895,7 @@
       }
       for (const h of arr(q.hardware)) {
         if (!h || !h.description || !String(h.description).trim()) continue;
+        if (hasNumber(h.description)) continue; // final I3：含數字不寫入，未涵蓋清單列出
         const d = String(h.description).trim().replace(/[.!?]+$/, '');
         const where = bodyChain(h.levels);
         lines.push(where ? `Status post ${d} of ${where}.` : `Status post ${d}.`);
@@ -1928,11 +1937,11 @@
       else if (q.retropharyngealWidened === true) lines.push('Suspect widening of retropharyngeal and retrotracheal space.');
       // 11. 附帶所見（沒有空行）
       if (q.aorticCalcification === true) lines.push('Intimal calcification of aorta.');
-      for (const s of arr(q.otherIncidental)) if (s && String(s).trim()) lines.push(sentence(s));
+      for (const s of arr(q.otherIncidental)) if (s && String(s).trim() && !hasNumber(s)) lines.push(sentence(s));
       return lines.join('\n');
     }
 
-    return { bodyChain, segmentChain, analyzeCervical, cervicalDynamic, buildCervicalReport };
+    return { bodyChain, segmentChain, analyzeCervical, cervicalDynamic, buildCervicalReport, hasNumber };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = CervicalReport;
 </script>
@@ -2494,6 +2503,8 @@
       return `Crop ${c.key}: ${what}. Original-image pixel range x ${x0}-${x1}, y ${y0}-${y1}. `
         + `Anterior is on the ${anterior} side of the image.`;
     }
+    // 第 1 階段 3 張影像的中文名稱（錯誤訊息用）；頸椎不得出現腰薦／胸腰
+    const stage1ImageNames = (region = 'L') => (region === 'C' ? ['全景', '顱頸', '頸胸'] : ['全景', '腰薦', '胸腰']);
     function buildStage1Content(b64s, userText, imageNames = ['全景', '腰薦', '胸腰']) {
       if (!Array.isArray(b64s) || b64s.length !== 3) throw new Error(`第 1 階段需要 3 張影像（${imageNames.join('、')}）`);
       return [...b64s.map(imageBlock), { type: 'text', text: userText }];
@@ -2532,20 +2543,33 @@
     }
     const okPt = p => p && Number.isFinite(p.x) && Number.isFinite(p.y);
     // R4：驗證器拒絕的點一律已變成 null，所以「必要角點有 null」涵蓋 null 與被拒絕兩種
-    function computeNeedsManual(levels, region = 'L') {
+    // 頸椎 opts（可省略）：{ stage1, labels, rejected }＝該張影像的第一階段結果、目前命名、第 2 階段驗證器拒絕的椎體索引
+    function computeNeedsManual(levels, region = 'L', opts) {
       if (region === 'C') {
         const lowest = PipelineCore.lowestCompleteLevel(levels);
         const bodies = ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'];
+        const o = opts || {};
+        const labels = Array.isArray(o.labels) ? o.labels : [];
+        const bodyOf = i => (Number.isInteger(i) && i >= 0 && i < labels.length ? labels[i] : null);
         const t1 = levels && levels.T1;
-        // R12：T1 上終板兩角都有時，C7 為必要節（即使在 lowestCompleteLevel 之下）
         const t1Sup = Boolean(t1 && t1.sup && okPt(t1.sup.a) && okPt(t1.sup.p));
-        const limit = lowest ? bodies.indexOf(lowest) : bodies.length - 1;
-        return bodies.filter((n, i) => levels && levels[n] && (i <= limit || (n === 'C7' && t1Sup))
+        let limit = lowest ? bodies.indexOf(lowest) : bodies.length - 1;
+        // R12＋final I2：T1 上終板兩角都有 → 整段頸椎都在視野內，C2–C7 每節都是必要節
+        if (t1Sup) limit = bodies.length - 1;
+        // final I1：模型說完整可見的最下節（lowestVisibleLevel，T1／T2 視為 C7）以上都是必要節，不被 *Below 吸收
+        const lv = bodyOf(o.stage1 && o.stage1.lowestVisibleLevel);
+        if (lv === 'T1' || lv === 'T2') limit = bodies.length - 1;
+        else if (bodies.includes(lv)) limit = Math.max(limit, bodies.indexOf(lv));
+        // final I1：第 2 階段驗證器拒絕過的節也是必要節；仍只在必要角點缺漏時列出（醫師補齊後就不再是紅框）
+        const rejected = new Set((Array.isArray(o.rejected) ? o.rejected : []).map(bodyOf).filter(n => bodies.includes(n)));
+        return bodies.filter((n, i) => levels && levels[n] && (i <= limit || rejected.has(n))
           && requiredCorners(n, 'C').some(([end, side]) => !okPt(levels[n][end] && levels[n][end][side])));
       }
       return REPORT_ORDER.filter(n => levels && levels[n]
         && requiredCorners(n).some(([end, side]) => !okPt(levels[n][end] && levels[n][end][side])));
     }
+    // 頁面影像狀態 → computeNeedsManual 的頸椎 opts（腰椎忽略）；所有呼叫端共用，紅框、清單、報告才一致
+    const manualOpts = im => ({ stage1: im ? im.stage1 : null, labels: im ? im.labels : null, rejected: im ? im.rejected : null });
 
     // ---------- I4：未評估清單（缺節段、需人工、方向不合理、只有一張量得到）----------
     const ROLE_TEXT = { neutral: '側照', flexion: 'Flexion', extension: 'Extension' };
@@ -2669,14 +2693,34 @@
       const hardware = (Array.isArray(src.hardware) ? src.hardware : [])
         .filter(h => h && typeof h === 'object')
         .map(h => ({ description: typeof h.description === 'string' ? h.description : '', levels: sort(names(h.bodyIndices)) }));
-      const qualitative = { ...src, hardware, otherIncidental: Array.isArray(src.otherIncidental) ? src.otherIncidental.slice() : [] };
+      // final M3：hardware／otherIncidental 整欄缺漏（不是空陣列）維持 undefined，不當成「沒有」：擋 Unremarkable、列入定性欄位缺漏
+      const qualitative = { ...src, hardware: Array.isArray(src.hardware) ? hardware : undefined,
+        otherIncidental: Array.isArray(src.otherIncidental) ? src.otherIncidental.slice() : undefined };
       if ('opll' in src) qualitative.opll = withLevels(src.opll);
       if ('ankylosis' in src) qualitative.ankylosis = withLevels(src.ankylosis);
-      const fixed = new Set(hardware.flatMap(h => h.levels));
+      // final M2：每組植入物各自填滿最上到最下節之間（[C4, C6] → C4、C5、C6 都不判）；報告文字仍只寫列出的節
+      const span = ls => {
+        const idx = ls.map(n => order.indexOf(n)).filter(i => i >= 0);
+        return idx.length ? order.slice(Math.min(...idx), Math.max(...idx) + 1) : [];
+      };
+      const fixed = new Set(hardware.flatMap(h => span(h.levels)));
       if (qualitative.ankylosis && qualitative.ankylosis.present === true) for (const n of qualitative.ankylosis.levels) fixed.add(n);
       return { qualitative, fixedLevels: sort([...fixed]) };
     }
     const CBONE = ['normal', 'diminished', 'osteoporotic'];
+    // final M1：依第 1 階段 schema 檢查單張 qualitative（cervicalQualitativeToLevels 的輸出），回傳缺漏或不合法的欄位名
+    const isBool = v => v === true || v === false;
+    const triState = v => isBool(v) || v === 'unclear';
+    const presentObj = v => Boolean(v) && typeof v === 'object' && isBool(v.present);
+    const CQ_FIELDS = [
+      ['boneDensity', v => CBONE.includes(v)], ['spondylosis', isBool], ['uncovertebral', isBool], ['facetArthrosis', isBool],
+      ['opll', presentObj], ['ankylosis', presentObj], ['hardware', Array.isArray], ['atlantoaxialNormal', triState],
+      ['retropharyngealWidened', triState], ['aorticCalcification', isBool], ['dish', isBool], ['otherIncidental', Array.isArray],
+    ];
+    function cervicalQualitativeProblems(q) {
+      const src = q && typeof q === 'object' ? q : {};
+      return CQ_FIELDS.filter(([k, ok]) => !ok(src[k])).map(([k]) => k);
+    }
     // 兩張模式：布林取 OR；欄位缺漏（不是 true／false）時不得被併成「false＝正常」，維持 undefined 讓 qualitativeClean 擋下
     function mergeQualitativeCervical(list) {
       const qs = (list || []).filter(Boolean);
@@ -2696,7 +2740,10 @@
         return { present: tri(objs.map(o => (o && typeof o === 'object' ? o.present : undefined))),
           levels: sort([...new Set(objs.flatMap(o => (o && Array.isArray(o.levels) ? o.levels : [])))]) };
       };
-      const { hardware, incidental } = mergeHardwareIncidental(qs, sort);
+      const merged = mergeHardwareIncidental(qs, sort);
+      // final M3：任一張整欄缺漏且合併後為空 → 維持 undefined（不得併成「沒有」）；合併後非空本來就不會 Unremarkable
+      const keep = (key, list) => (list.length || qs.every(q => Array.isArray(q[key])) ? list : undefined);
+      const hardware = keep('hardware', merged.hardware), incidental = keep('otherIncidental', merged.incidental);
       const aa = qs.map(q => q.atlantoaxialNormal), rp = qs.map(q => q.retropharyngealWidened);
       const out = {
         boneDensity: bone, spondylosis: flag('spondylosis'), uncovertebral: flag('uncovertebral'),
@@ -2717,12 +2764,13 @@
       const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
       const dynamic = mode === 'dynamic';
       const dirText = d => (d === 'retro' ? '後' : '前');
-      for (const { role, levels, analysis, qualitative: ownQ } of per || []) {
+      for (const { role, levels, analysis, qualitative: ownQ, needsManual: givenManual } of per || []) {
         const who = ROLE_TEXT[role] || role;
         const a = analysis || {};
         const miss = missingLevels(levels, 'C');
         if (miss.length) lines.push(`${who}：缺少 ${j(miss)}（整節未標出，未評估）`);
-        const manual = computeNeedsManual(levels, 'C');
+        // composeCervical 傳入以 manualOpts 算好的清單（含模型說可見、被第 2 階段拒絕的節）；沒傳才只用角點重算
+        const manual = Array.isArray(givenManual) ? givenManual : computeNeedsManual(levels, 'C');
         if (manual.length) lines.push(`${who}：需人工補點 ${j(manual)}`);
         const swapped = [...(a.reviewLevels || []), ...(a.reviewSegments || [])];
         if (swapped.length) lines.push(`${who}：前後角點方向不合理（可能前後點對調）${j(swapped)}，未判讀`);
@@ -2739,6 +2787,9 @@
         }
         const hw = ownQ && Array.isArray(ownQ.hardware) ? ownQ.hardware : [];
         if (hw.some(h => !h || !String(h.description || '').trim())) lines.push(`${who}：植入物未提供描述，未寫入報告`);
+        // final M1／M3：該張缺漏或不合法的定性欄位（整個 qualitative 缺漏時全部列出），單張與兩張同一套
+        const bad = cervicalQualitativeProblems(ownQ);
+        if (bad.length) lines.push(`${who}：定性欄位缺漏：${bad.join('、')}`);
       }
       if (dynamic && dyn) {
         for (const f of dyn.largeSlips || []) {
@@ -2758,6 +2809,15 @@
       if (q.facetArthrosis === true && q.uncovertebral !== true) lines.push('facet joint arthrosis（無 uncovertebral 肥厚）：沒有核定句型，未寫入報告');
       if (q.opll && q.opll.present === true && !(q.opll.levels || []).length) lines.push('OPLL：模型未提供節段，未寫入報告');
       if (q.ankylosis && q.ankylosis.present === true && !(q.ankylosis.levels || []).length) lines.push('ankylosis：模型未提供節段，未寫入報告');
+      // final I3：含數字或量測的自由文字不寫入報告（spec §2 反目標），改列在這裡給醫師看
+      for (const h of Array.isArray(q.hardware) ? q.hardware : []) {
+        const d = h && typeof h.description === 'string' ? h.description.trim() : '';
+        if (d && CervicalReport.hasNumber(d)) lines.push(`植入物描述含數字，未寫入報告：${d}`);
+      }
+      for (const s of Array.isArray(q.otherIncidental) ? q.otherIncidental : []) {
+        const t = s === null || s === undefined ? '' : String(s).trim();
+        if (t && CervicalReport.hasNumber(t)) lines.push(`附帶所見含數字，未寫入報告：${t}`);
+      }
       return lines;
     }
 
@@ -2770,13 +2830,13 @@
       const analyses = [], quals = [], needsManual = [], per = [];
       for (const im of images) {
         const levels = P.toLevels(im.bodies, im.labels, 'C');
-        const manual = computeNeedsManual(levels, 'C');
+        const manual = computeNeedsManual(levels, 'C', manualOpts(im));
         const { qualitative, fixedLevels } = cervicalQualitativeToLevels(stage1Qual(im), im.labels);
         const analysis = CR.analyzeCervical(levels, { mode: im.role, fixedLevels, needsManual: manual });
         analyses.push(analysis);
         quals.push(qualitative);
         needsManual.push(manual);
-        per.push({ role: im.role, levels, analysis, qualitative });
+        per.push({ role: im.role, levels, analysis, qualitative, needsManual: manual });
       }
       const dynamic = mode === 'dynamic';
       let dyn;
@@ -3127,6 +3187,7 @@
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
       stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
       cervicalQualitativeToLevels, mergeQualitativeCervical, uncheckedLinesCervical,
+      manualOpts, stage1ImageNames, cervicalQualitativeProblems,
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
       baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
@@ -3467,7 +3528,7 @@
       try {
         masked = maskedCanvas(im);
         const plan1 = UiCore.stage1Plan(im.W, im.H, P.anchorCrops, cfg.anchorCropNames);
-        content1 = UiCore.buildStage1Content(plan1.map(p => toPngB64(renderGrid(masked, p))), P.stage1.user);
+        content1 = UiCore.buildStage1Content(plan1.map(p => toPngB64(renderGrid(masked, p))), P.stage1.user, UiCore.stage1ImageNames(region));
       } catch (e) { throw new LocalError('第 1 階段影像準備失敗。', e && e.message); }
       const r1 = await call('stage1', UiCore.stageParams(P, 'stage1', model, content1));
       im.calls.push({ stage: 'stage1', latencyMs: r1.latencyMs, usage: r1.usage, model: r1.model });
@@ -3699,7 +3760,7 @@
   function drawBodies(g, im, s) {
     const region = state.region;
     const levels = PipelineCore.toLevels(im.bodies, im.labels, region);
-    const manual = new Set(UiCore.computeNeedsManual(levels, region));
+    const manual = new Set(UiCore.computeNeedsManual(levels, region, UiCore.manualOpts(im)));
     const antRight = im.stage1 && im.stage1.anteriorDirection === 'right';
     im.bodies.forEach((b, pos) => {
       const label = im.labels[pos];
@@ -4126,7 +4187,7 @@
     }
     const region = state.region, isC = region === 'C';
     const levels = PipelineCore.toLevels(im.bodies, im.labels, region);
-    const manual = UiCore.computeNeedsManual(levels, region);
+    const manual = UiCore.computeNeedsManual(levels, region, UiCore.manualOpts(im));
     el.appendChild(h('h3', '節段'));
     const chips = h('div');
     im.bodies.forEach((b, pos) => {
@@ -4482,7 +4543,7 @@
           otherServedModels: UiCore.otherServedModels(im), stage1: im.stage1, bodies: im.bodies,
           labels: im.labels, rejected: im.rejected, confirmed: im.confirmed, confirmedAt: im.confirmedAt,
           view: im.view, selected: im.selected,
-          needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels, state.region), state.region) : [] })),
+          needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels, state.region), state.region, UiCore.manualOpts(im)) : [] })),
       }));
     },
     relabel,

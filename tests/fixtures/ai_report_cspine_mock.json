@@ -57,6 +57,31 @@
     "tiltDeg": -10,
     "note": "C5（index 3）上終板繞中點傾斜 −10°；與 flexion 合計 C4/5 角度變化 20°"
   },
+  "rejectedLow": {
+    "kind": "cervical",
+    "regionCheck": "cervical",
+    "suggestedC2Index": 0,
+    "lowestVisibleLevel": 5,
+    "tiltBody": null,
+    "infTiltBody": 0,
+    "infTiltDeg": 15,
+    "outOfCrop": [4, 5],
+    "qualitative": {
+      "boneDensity": "normal",
+      "spondylosis": false,
+      "uncovertebral": false,
+      "facetArthrosis": false,
+      "opll": { "present": false, "levels": [] },
+      "ankylosis": { "present": false, "levels": [] },
+      "hardware": [],
+      "atlantoaxialNormal": true,
+      "retropharyngealWidened": false,
+      "aorticCalcification": false,
+      "dish": false,
+      "otherIncidental": []
+    },
+    "note": "final I1：模型說 C7 完整可見（lowestVisibleLevel 5）；第 2 階段 C6、C7（index 4、5）四角都回 crop 外 → 驗證器拒絕。C2 下終板繞中點前開 15°（曲度正常），定性全正常：補齊後才會是 Unremarkable"
+  },
   "wrongRegion": {
     "kind": "cervical",
     "regionCheck": "lumbar",

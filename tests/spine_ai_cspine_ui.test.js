@@ -294,7 +294,8 @@ test('buildExport（頸椎）：C2–C6、spineType C、截斷原因', () => {
 const cLevels = () => P.toLevels(cBodies(15), LAB, 'C');
 const CR_ = vm.runInContext('CervicalReport', ctx);
 const cAnalysis = (role, over = {}) => ({ ...plain(CR_.analyzeCervical(cLevels(), { mode: role })), ...over });
-const perOf = (role, over = {}, levels = cLevels()) => ({ role, levels, analysis: cAnalysis(role, over) });
+// final M1：per 項目帶完整的單張 qualitative（composeCervical 一定會帶）；沒帶時視為整個 qualitative 缺漏
+const perOf = (role, over = {}, levels = cLevels()) => ({ role, levels, analysis: cAnalysis(role, over), qualitative: cq() });
 const cq = (over = {}) => ({ ...normalQ(), ...over });
 const has = (lines, s) => assert.ok(lines.some(l => l.includes(s)), `${s}\n---\n${lines.join('\n')}`);
 
@@ -402,4 +403,183 @@ test('uncheckedLinesCervical：動態大滑脫 suffix 為空 → Flexion／Exten
     largeSlips: [{ segName: 'C4/5', direction: 'retro', wording: null, suffix: '' }] };
   has(U.uncheckedLinesCervical({ mode: 'dynamic', per, dyn, qualitative: cq() }),
     'Flexion／Extension：C4/5 後滑脫超過 25%，沒有核定句型，未寫入報告');
+});
+
+// ---------- final review fix wave ----------
+// C2 下終板前開 15°、C3–C7 四角齊全（C2–C7 曲度 15°，正常）；qualitative 全正常 → 單張報告為 Unremarkable
+const cleanQ = (over = {}) => normalQ({ spondylosis: false, ...over });
+function cleanBodies() {
+  const bodies = [{ index: 0, bbox: [0, 0, 40, 100], sup: nul(), inf: ctilt(100, -15), uncertain: [] }];
+  let y = 100;
+  for (let i = 1; i <= 5; i++) {
+    y += 20;
+    bodies.push({ index: i, bbox: [0, y, 40, y + 100], sup: cflat(y), inf: cflat(y + 100), uncertain: [] });
+    y += 100;
+  }
+  return bodies;
+}
+const cleanIm = (role = 'neutral', q = cleanQ(), over = {}) => ({ role, bodies: cleanBodies(), labels: LAB.slice(),
+  stage1: { lowestVisibleLevel: 5, qualitative: q }, rejected: [], model: 'claude-opus-5-5', imageInfo: { width: 100, height: 200 }, ...over });
+const nullBodies = (im, idx) => { for (const i of idx) { im.bodies[i].sup = nul(); im.bodies[i].inf = nul(); } return im; };
+const UNREMARKABLE = 'Unremarkable bony structure.';
+
+test('final 前提：cleanIm 單張報告為 Unremarkable、*Below C7、未涵蓋清單為空', () => {
+  const r = U.composeReport({ mode: 'single', images: [cleanIm()], region: 'C' });
+  assert.equal(r.text, [UNREMARKABLE, "*Below C7 couldn't be evaluated at lateral view.",
+    'The atlantoaxial distance is within normal limit.', 'No widening of retropharyngeal and retrotracheal space.'].join('\n'));
+  deepEqual(r.unchecked, []);
+  deepEqual(r.needsManual, [[]]);
+});
+
+test('final I1：模型說 C7 完整可見、C6／C7 四角都被第 2 階段拒絕 → 需人工補點，不被 *Below 吸收、不寫 Unremarkable', () => {
+  const im = nullBodies(cleanIm('neutral', cleanQ(), { rejected: [4, 5] }), [4, 5]);
+  const r = U.composeReport({ mode: 'single', images: [im], region: 'C' });
+  deepEqual(r.needsManual, [['C6', 'C7']]);
+  assert.doesNotMatch(r.text, /Unremarkable/);
+  assert.doesNotMatch(r.text, /\*Below C5/);
+  assert.match(r.text, /\*Below C7 couldn't be evaluated at lateral view\./);
+  has(r.unchecked, '側照：需人工補點 C6、C7');
+  has(r.unchecked, '側照：未評估的椎間節段 C5/6、C6/7');
+  // 只靠 lowestVisibleLevel（沒有 rejected）也一樣
+  const r2 = U.composeReport({ mode: 'single', images: [nullBodies(cleanIm(), [4, 5])], region: 'C' });
+  deepEqual(r2.needsManual, [['C6', 'C7']]);
+  assert.doesNotMatch(r2.text, /Unremarkable/);
+  // 只靠 rejected（模型說最下完整可見是 C5）也一樣
+  const r3 = U.composeReport({ mode: 'single', images: [nullBodies(cleanIm('neutral', cleanQ(), { rejected: [4, 5],
+    stage1: { lowestVisibleLevel: 3, qualitative: cleanQ() } }), [4, 5])], region: 'C' });
+  deepEqual(r3.needsManual, [['C6', 'C7']]);
+  assert.doesNotMatch(r3.text, /Unremarkable/);
+  // 醫師補齊後 rejected 仍在也不再列出（紅框可以消失）
+  const fixed = U.composeReport({ mode: 'single', images: [cleanIm('neutral', cleanQ(), { rejected: [4, 5] })], region: 'C' });
+  deepEqual(fixed.needsManual, [[]]);
+  assert.match(fixed.text, /Unremarkable bony structure\./);
+});
+
+test('final I1：computeNeedsManual 的頸椎 opts（lowestVisibleLevel、rejected、T1／T2、無效值）與腰椎不受影響', () => {
+  const lv = cLvl => cLvl;
+  const levels = () => P.toLevels(nullBodies(cleanIm(), [4, 5]).bodies, LAB, 'C');
+  deepEqual(U.computeNeedsManual(levels(), 'C'), []);
+  deepEqual(U.computeNeedsManual(levels(), 'C', { stage1: { lowestVisibleLevel: 4 }, labels: LAB }), ['C6']);
+  deepEqual(U.computeNeedsManual(levels(), 'C', { stage1: { lowestVisibleLevel: 3 }, labels: LAB, rejected: [5] }), ['C7']);
+  deepEqual(U.computeNeedsManual(levels(), 'C', { stage1: { lowestVisibleLevel: 1 }, labels: ['C3', 'C4', 'C5', 'C6', 'T1', 'T2'] }), []);
+  deepEqual(U.computeNeedsManual(levels(), 'C', { stage1: { lowestVisibleLevel: 6 }, labels: [...LAB, 'T1'] }), ['C6', 'C7']);
+  deepEqual(U.computeNeedsManual(levels(), 'C', { stage1: { lowestVisibleLevel: 99 }, labels: LAB, rejected: [null, -1, 'x'] }), []);
+  deepEqual(U.computeNeedsManual(levels(), 'C', U.manualOpts(cleanIm())), ['C6', 'C7']);
+  deepEqual(U.computeNeedsManual(levels(), 'C', U.manualOpts(null)), []);
+  const lumbar = { L1: full(), L2: { sup: { a: null, p: null }, inf: full().inf } };
+  deepEqual(U.computeNeedsManual(lv(lumbar), 'L', { stage1: { lowestVisibleLevel: 0 }, labels: ['L1'], rejected: [0] }), ['L2']);
+});
+
+test('final I2：T1 上終板兩角都有 → C6、C7 缺角點都列出', () => {
+  const lv = P.toLevels(nullBodies(cleanIm(), [4, 5]).bodies, LAB, 'C');
+  lv.C7.sup = { a: pt(0, 700), p: pt(40, 700) };
+  lv.T1 = { sup: { a: pt(0, 820), p: pt(40, 820) } };
+  deepEqual(U.computeNeedsManual(lv, 'C'), ['C6', 'C7']);
+});
+
+test('final I3：含數字的附帶所見與植入物描述不寫入報告，改列未涵蓋清單', () => {
+  const q = cleanQ({ otherIncidental: ['Nodule 5 mm in lung apex', 'Fibrotic change of lung apex', 'calcification about 20%', 'MM-sized lesion'],
+    hardware: [{ description: 'C5-6 anterior fixation', bodyIndices: [3, 4] }] });
+  const r = U.composeReport({ mode: 'single', images: [cleanIm('neutral', q)], region: 'C' });
+  assert.doesNotMatch(r.text, /Nodule|20|MM-sized|Status post|\bmm\b|%/i);
+  assert.match(r.text, /Fibrotic change of lung apex\./);
+  has(r.unchecked, '附帶所見含數字，未寫入報告：Nodule 5 mm in lung apex');
+  has(r.unchecked, '附帶所見含數字，未寫入報告：calcification about 20%');
+  has(r.unchecked, '附帶所見含數字，未寫入報告：MM-sized lesion');
+  has(r.unchecked, '植入物描述含數字，未寫入報告：C5-6 anterior fixation');
+  assert.ok(!r.unchecked.some(l => l.includes('Fibrotic')), r.unchecked.join('\n'));
+  // 植入物節段仍視為固定：C5/6 不判
+  deepEqual(plain(r.analyses[0].fixedSegments), ['C5/6']);
+  // 兩張模式同樣過濾（合併後）
+  const d = U.composeReport({ mode: 'dynamic', images: [cleanIm('flexion', q), cleanIm('extension', cleanQ())], region: 'C' });
+  assert.doesNotMatch(d.text, /Nodule|Status post/);
+  has(d.unchecked, '附帶所見含數字，未寫入報告：Nodule 5 mm in lung apex');
+  has(d.unchecked, '植入物描述含數字，未寫入報告：C5-6 anterior fixation');
+});
+
+test('final I3：頸椎第 1 階段提示詞要求自由文字不含數字；腰椎提示詞不變', () => {
+  const sys = prompts.cervical.stage1.system;
+  assert.match(sys, /description is generic type wording only, with no levels, no numbers or measurements and no brand names/);
+  assert.match(sys, /otherIncidental: short English phrases[^\n]*with no numbers or measurements; empty array if none\./);
+  assert.doesNotMatch(prompts.stage1.system, /numbers or measurements/);
+});
+
+test('final I4：只有 C2–C3 完整（C4 只有上終板）→ 不量曲度、未涵蓋清單列出（單張與兩張）', () => {
+  const short = () => {
+    const im = cleanIm();
+    im.bodies[2].inf = nul();
+    im.bodies = im.bodies.slice(0, 3);
+    im.labels = LAB.slice(0, 3);
+    im.stage1 = { lowestVisibleLevel: 1, qualitative: cleanQ() };
+    return im;
+  };
+  const r = U.composeReport({ mode: 'single', images: [short()], region: 'C' });
+  assert.equal(r.analyses[0].lordosis, null);
+  assert.doesNotMatch(r.text, /lordosis|Unremarkable/);
+  has(r.unchecked, '側照：無法量測 C2 到最下可見椎體的下終板，未評估曲度');
+  const flex = short(); flex.role = 'flexion';
+  const ext = short(); ext.role = 'extension';
+  const d = U.composeReport({ mode: 'dynamic', images: [flex, ext], region: 'C' });
+  assert.equal(d.analyses[1].lordosis, null);
+  assert.doesNotMatch(d.text, /lordosis/);
+  has(d.unchecked, '曲度未評估（extension 影像的 C2 或最下可見節終板缺點）');
+  // 到 C4 下終板就量
+  const c4 = cleanIm();
+  c4.bodies = c4.bodies.slice(0, 3); c4.labels = LAB.slice(0, 3); c4.stage1 = { lowestVisibleLevel: 2, qualitative: cleanQ() };
+  assert.notEqual(U.composeReport({ mode: 'single', images: [c4], region: 'C' }).analyses[0].lordosis, null);
+});
+
+test('final M1：缺漏或不合法的定性欄位列出（單張、兩張、整個 qualitative 缺漏），並擋 Unremarkable', () => {
+  const q = cleanQ({ boneDensity: 'osteopenic' });
+  delete q.dish;
+  const r = U.composeReport({ mode: 'single', images: [cleanIm('neutral', q)], region: 'C' });
+  has(r.unchecked, '側照：定性欄位缺漏：boneDensity、dish');
+  assert.doesNotMatch(r.text, /Unremarkable/);
+  const none = U.composeReport({ mode: 'single', images: [cleanIm('neutral', null)], region: 'C' });
+  has(none.unchecked, '側照：定性欄位缺漏：boneDensity、spondylosis、uncovertebral、facetArthrosis、opll、ankylosis、hardware、'
+    + 'atlantoaxialNormal、retropharyngealWidened、aorticCalcification、dish、otherIncidental');
+  assert.doesNotMatch(none.text, /Unremarkable/);
+  const fq = cleanQ(); delete fq.spondylosis;
+  const eq = cleanQ({ opll: { present: 'maybe', levels: [] } });
+  const d = U.composeReport({ mode: 'dynamic', images: [cleanIm('flexion', fq), cleanIm('extension', eq)], region: 'C' });
+  has(d.unchecked, 'Flexion：定性欄位缺漏：spondylosis');
+  has(d.unchecked, 'Extension：定性欄位缺漏：opll');
+  assert.doesNotMatch(d.text, /Unremarkable/);
+  deepEqual(U.cervicalQualitativeProblems(cleanQ()), []);
+  deepEqual(U.cervicalQualitativeProblems(cleanQ({ atlantoaxialNormal: 'unclear', retropharyngealWidened: 'unclear' })), []);
+});
+
+test('final M3：hardware／otherIncidental 整欄缺漏不當成空陣列（單張與兩張都不寫 Unremarkable）', () => {
+  for (const key of ['hardware', 'otherIncidental']) {
+    const q = cleanQ(); delete q[key];
+    const r = U.composeReport({ mode: 'single', images: [cleanIm('neutral', q)], region: 'C' });
+    assert.doesNotMatch(r.text, /Unremarkable/, key);
+    has(r.unchecked, `側照：定性欄位缺漏：${key}`);
+    assert.equal(U.cervicalQualitativeToLevels(q, LAB).qualitative[key], undefined);
+    const merged = U.mergeQualitativeCervical([U.cervicalQualitativeToLevels(q, LAB).qualitative, U.cervicalQualitativeToLevels(cleanQ(), LAB).qualitative]);
+    assert.equal(merged[key], undefined, key);
+  }
+  // 空陣列仍是「沒有」：兩張都 [] → []
+  const both = U.mergeQualitativeCervical([cleanQ(), cleanQ()]);
+  deepEqual(both.hardware, []);
+  deepEqual(both.otherIncidental, []);
+  // 一張缺漏、另一張有內容 → 保留內容
+  const noHw = cleanQ(); delete noHw.hardware;
+  const withHw = U.cervicalQualitativeToLevels(cleanQ({ hardware: [{ description: 'anterior fixation', bodyIndices: [3, 4] }] }), LAB).qualitative;
+  deepEqual(U.mergeQualitativeCervical([U.cervicalQualitativeToLevels(noHw, LAB).qualitative, withHw]).hardware,
+    [{ description: 'anterior fixation', levels: ['C5', 'C6'] }]);
+});
+
+test('final M2：不連續的 hardware 節（C4, C6）→ fixedLevels 填滿 C4–C6，報告仍寫列出的節', () => {
+  const q = cleanQ({ hardware: [{ description: 'anterior fixation', bodyIndices: [2, 4] }, { description: 'cage', bodyIndices: [0] }] });
+  deepEqual(U.cervicalQualitativeToLevels(q, LAB).fixedLevels, ['C2', 'C4', 'C5', 'C6']);
+  const r = U.composeReport({ mode: 'single', images: [cleanIm('neutral', q)], region: 'C' });
+  assert.match(r.text, /Status post anterior fixation of C4, C6\./);
+  deepEqual(plain(r.analyses[0].fixedSegments), ['C4/5', 'C5/6']);
+});
+
+test('final M4：stage1ImageNames 依部位，頸椎錯誤訊息不出現腰薦／胸腰', () => {
+  deepEqual(U.stage1ImageNames('C'), ['全景', '顱頸', '頸胸']);
+  deepEqual(U.stage1ImageNames(), ['全景', '腰薦', '胸腰']);
+  assert.throws(() => U.buildStage1Content(['P'], 'x', U.stage1ImageNames('C')), e => /顱頸/.test(e.message) && !/腰薦|胸腰/.test(e.message));
 });

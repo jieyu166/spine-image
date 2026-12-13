@@ -712,3 +712,44 @@ test('Unremarkable：atlantoaxial／retropharyngeal／otherIncidental 缺值或�
   // 'unclear' 仍可輸出
   assert.ok(single(cleanA(), cleanQ({ atlantoaxialNormal: 'unclear', retropharyngealWidened: 'unclear' })).includes(UNREMARKABLE));
 });
+
+// ---------- final review fix wave ----------
+test('final I1：needsManual 低於 lowestCompleteLevel 的節 → *Below 延伸到它、相鄰節段列為必要但不判讀', () => {
+  const lv = stack({ names: ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'] });
+  lv.C6 = { sup: nullEnd(), inf: nullEnd() };
+  lv.C7 = { sup: nullEnd(), inf: nullEnd() };
+  const before = CR.analyzeCervical(lv, { mode: 'neutral' });
+  assert.equal(before.belowNote, 'C5');
+  assert.ok(!before.existingSegments.includes('C5/6'));
+  const a = CR.analyzeCervical(lv, { mode: 'neutral', needsManual: ['C6', 'C7'] });
+  assert.equal(a.belowNote, 'C7');
+  deepEqual(a.existingSegments, ['C2/3', 'C3/4', 'C4/5', 'C5/6', 'C6/7']);
+  assert.ok(!('C5/6' in a.segments) && !('C6/7' in a.segments));
+  // lowestCompleteLevel 為 null 時維持原行為（不寫 *Below）
+  const none = { C2: { inf: nullEnd() }, C3: { sup: nullEnd(), inf: nullEnd() }, C4: { sup: nullEnd(), inf: nullEnd() } };
+  assert.equal(CR.analyzeCervical(none, { mode: 'neutral', needsManual: ['C2', 'C3', 'C4'] }).belowNote, null);
+  // T1 可見時仍不寫
+  const t1 = stack({ names: ORDER });
+  assert.equal(CR.analyzeCervical(t1, { mode: 'neutral', needsManual: ['C7'] }).belowNote, null);
+});
+
+test('final I4：曲度至少要 C2–C4（最下只到 C3 → lordosis null）', () => {
+  const c3 = stack({ names: ['C2', 'C3', 'C4'] });
+  c3.C4.inf = nullEnd();
+  assert.equal(CR.analyzeCervical(c3, { mode: 'neutral' }).lordosis, null);
+  assert.equal(CR.analyzeCervical(c3, { mode: 'extension' }).lordosis, null);
+  const c4 = stack({ names: ['C2', 'C3', 'C4'] });
+  const l = CR.analyzeCervical(c4, { mode: 'neutral' }).lordosis;
+  assert.ok(l && l.to === 'C4', JSON.stringify(l));
+});
+
+test('final I3：hasNumber 與報告過濾（附帶所見、植入物描述）', () => {
+  for (const s of ['5 mm nodule', 'Nodule 2cm', 'about 20%', 'MM lesion', 'C5-6 fixation']) assert.equal(CR.hasNumber(s), true, s);
+  for (const s of ['Fibrotic change of lung apex', 'anterior fixation', 'Carotid artery calcification', 'commissure']) assert.equal(CR.hasNumber(s), false, s);
+  const q = cleanQ({ otherIncidental: ['Nodule 5 mm', 'Fibrotic change of lung apex'],
+    hardware: [{ description: 'two-level 2 plate', levels: ['C4', 'C5'] }, { description: 'anterior fixation', levels: ['C5', 'C6'] }] });
+  const text = single(cleanA({ fixedSegments: ['C4/5', 'C5/6'] }), q);
+  assert.doesNotMatch(text, /Nodule|plate/);
+  assert.match(text, /Status post anterior fixation of C5\/6\./);
+  assert.match(text, /Fibrotic change of lung apex\./);
+});

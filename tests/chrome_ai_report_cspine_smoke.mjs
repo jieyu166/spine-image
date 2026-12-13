@@ -10,6 +10,8 @@
 //   C8. 執行中點部位 → 部位不變。
 //   C9. GPT-6.3 Astra（mock OpenAI）＋頸椎：strict schema 帶 suggestedC2Index、命名 C2..C7、報告同 C2。
 //   C10. 補一節 T1（側欄按鈕＋真實滑鼠點兩下）：R12 使 C7 成為必要節 → needsManual [C7]；補齊 C7 下終板後報告沒有 *Below。
+//   C11. final I1：模型說 C7 完整可見、第 2 階段 C6／C7 的點都在 crop 外被拒絕 → 紅框與 needsManual [C6, C7]、
+//        報告沒有 Unremarkable 也沒有 *Below C5；醫師補齊後才是 Unremarkable、*Below C7。
 //
 // R6：CDP 啟動、evaluate、poll、匯出攔截、對話框自動接受的樣板刻意從 tests/chrome_ai_report_smoke.mjs 複製
 // （該檔凍結不改）；mock 為頸椎自寫。
@@ -50,6 +52,10 @@ function pageHelpers(S) {
     if (v.tiltBody === i) {
       const dy = ((B.xPosterior - B.xAnterior) / 2) * Math.tan(v.tiltDeg * Math.PI / 180);
       c.AS.y = t + dy; c.PS.y = t - dy;
+    }
+    if (v.infTiltBody === i) {   // 下終板繞中點傾斜：前角往上 dy（前開為正）
+      const dy = ((B.xPosterior - B.xAnterior) / 2) * Math.tan(v.infTiltDeg * Math.PI / 180);
+      c.AI.y = t + h - dy; c.PI.y = t + h + dy;
     }
     return c;
   }
@@ -139,11 +145,16 @@ function installMock(S, variantsKey, delayMs) {
           bodies: bodies.map(b => ({ index: b.i, bbox: H.bbox(b.c), discBelow: 'normal', shapeNote: 'mock' })),
           suggestedC2Index: v.suggestedC2Index, lowestVisibleLevel: v.lowestVisibleLevel,
           numberingConfidence: 'high', numberingEvidence: 'mock evidence', alternativeHypothesis: 'mock alt',
-          anteriorDirection: 'left', qualitative: JSON.parse(JSON.stringify(S.cervicalQualitative)),
+          anteriorDirection: 'left', qualitative: JSON.parse(JSON.stringify(v.qualitative || S.cervicalQualitative)),
         }, meta);
       }
-      // 第 2 階段：依幾何回傳；最下一節（C7）的 inferior 兩角回 null（被肩膀擋住）
+      // 第 2 階段：依幾何回傳；最下一節（C7）的 inferior 兩角回 null（被肩膀擋住）；outOfCrop 的節四角都回 crop 外的點
       const last = n - 1;
+      const far = { x: 5, y: 5 };
+      const out = new Set(v.outOfCrop || []);
+      if (out.size) return msg(req, { bodies: bodies.map(b => (out.has(b.i)
+        ? { index: b.i, superior: { anterior: { ...far }, posterior: { ...far } }, inferior: { anterior: { ...far }, posterior: { ...far } }, uncertain: [] }
+        : { index: b.i, superior: { anterior: { ...b.c.AS }, posterior: { ...b.c.PS } }, inferior: { anterior: { ...b.c.AI }, posterior: { ...b.c.PI } }, uncertain: [] })) }, meta);
       return msg(req, { bodies: bodies.map(b => ({ index: b.i,
         superior: { anterior: { ...b.c.AS }, posterior: { ...b.c.PS } },
         inferior: b.i === last ? { anterior: null, posterior: null } : { anterior: { ...b.c.AI }, posterior: { ...b.c.PI } },
@@ -359,6 +370,39 @@ try {
   check('C10d 補齊 C7 下終板：needsManual 為 []、未評估清單為空、報告同 C2 但沒有 *Below 行',
     JSON.stringify(sC7.images[0].needsManual) === '[]' && sC7.unchecked.length === 0 && sC7.reportText === noBelow,
     { nm: sC7.images[0].needsManual, unchecked: sC7.unchecked, r: sC7.reportText });
+
+  // ================= C11. final I1：第 2 階段拒絕的下段節 =================
+  await open('');
+  await inject(['rejectedLow']);
+  await click('regionCervical');
+  await setFile('fileNeutral', 0, 'cspine_rejected.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'image loaded');
+  await click('startBtn');
+  await waitDone(1);
+  await click('confirmBtn');
+  const sRej = await snap();
+  const redChips = await evaluate(`Array.from(document.querySelectorAll('#sidePanel .chip.manual')).map(e => e.textContent)`);
+  check('C11a C6／C7 被拒絕：rejected [4,5]、needsManual 與紅框 [C6,C7]、清單有需人工補點、報告沒有 Unremarkable 與 *Below C5',
+    JSON.stringify(sRej.images[0].rejected) === '[4,5]' && JSON.stringify(sRej.images[0].needsManual) === '["C6","C7"]'
+    && JSON.stringify(redChips) === '["C6","C7"]' && sRej.unchecked.includes('側照：需人工補點 C6、C7')
+    && sRej.reportText !== '' && !sRej.reportText.includes('Unremarkable bony structure.') && !sRej.reportText.includes('*Below C5'),
+    { rejected: sRej.images[0].rejected, nm: sRej.images[0].needsManual, redChips, unchecked: sRej.unchecked, r: sRej.reportText });
+  {
+    const rv = spec.rejectedLow;
+    const geo = await evaluate(`[4, 5].map(i => window.__H.corners(window.__variants[0], i))`);
+    for (const [k, i] of [[0, 4], [1, 5]]) {
+      const c = geo[k];
+      await evaluate(`(() => { const A = window.SpineAiApp;
+        A.setCorner(0, ${i}, 'sup', 'a', ${JSON.stringify(c.AS)}); A.setCorner(0, ${i}, 'sup', 'p', ${JSON.stringify(c.PS)});
+        A.setCorner(0, ${i}, 'inf', 'a', ${JSON.stringify(c.AI)}); A.setCorner(0, ${i}, 'inf', 'p', ${JSON.stringify(c.PI)}); return true; })()`);
+    }
+    const sFix = await snap();
+    const fixedReport = ['Unremarkable bony structure.', "*Below C7 couldn't be evaluated at lateral view.",
+      'The atlantoaxial distance is within normal limit.', 'No widening of retropharyngeal and retrotracheal space.'].join('\n');
+    check('C11b 醫師補齊 C6／C7 四角（rejected 仍在）：needsManual []、清單為空、報告為 Unremarkable＋*Below C7',
+      rv.lowestVisibleLevel === 5 && JSON.stringify(sFix.images[0].needsManual) === '[]' && sFix.unchecked.length === 0 && sFix.reportText === fixedReport,
+      { nm: sFix.images[0].needsManual, unchecked: sFix.unchecked, r: sFix.reportText });
+  }
 
   // ================= C4–C5. 兩張頸椎 =================
   await open('');
