@@ -348,10 +348,10 @@ function file(path, size = 100, lastModified = 1) {
 test('scanner preserves formal suffixes and excludes only review artifacts', () => {
   const app = loadHtmlScript('annotation-viewer.html');
   const result = app.run(`PairScanner.scan(${JSON.stringify([
-    file('Images/202607/81312903-2.png'),
-    file('Images/202607/81312903-2.json'),
-    file('Images/202607/81312903_2.png'),
-    file('Images/202607/81312903_2.json'),
+    file('Images/202607/91000082-2.png'),
+    file('Images/202607/91000082-2.json'),
+    file('Images/202607/91000082_2.png'),
+    file('Images/202607/91000082_2.json'),
     file('Images/202607/123C0.png'),
     file('Images/202607/123C0.json'),
     file('Images/202607/123L0.png'),
@@ -362,7 +362,7 @@ test('scanner preserves formal suffixes and excludes only review artifacts', () 
   ])})`);
   assert.deepEqual(result.exactPairs.map(p => p.imagePath), [
     '202607/123C0.png', '202607/123L0.png',
-    '202607/81312903-2.png', '202607/81312903_2.png',
+    '202607/91000082-2.png', '202607/91000082_2.png',
   ]);
   assert.equal(result.excluded.length, 3);
 });
@@ -620,7 +620,7 @@ In Chrome, select the current `Images` folder and verify:
 1. `samp`, `ai`, and `model` appear only under excluded files.
 2. `-2`, `_2`, `C0`, and `L0` exact pairs remain distinct.
 3. unmatched primary files appear under pending/errors.
-4. `80145593.json` can be manually paired to `8014559.png` without reusing the image.
+4. `91000059.json` can be manually paired to `9100005.png` without reusing the image.
 
 - [ ] **Step 4: Verify different-size annotation workflow**
 

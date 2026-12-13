@@ -95,9 +95,9 @@ median（中位數）更明顯：79 px → **41.9 px**，掉了 47%。
 
 怎麼辦呢？換個地方下錨。**腰椎片裡，最穩定的解剖標誌是哪個？是 S1，薦椎。** 它是底部那塊大大的三角骨，幾乎每張片子都拍得到。反而是頂端常常被裁掉。所以我們改成「**從 S1 往上數**」—— 最底下那節一定是 S1，往上 L5、L4……數幾節算幾節。頸椎則相反，從最明顯的 C2 往下數（因為 T1 常被肩膀擋住）。
 
-這個改完，18971571 那批從 306 px 掉到 87 px，零回歸。它其實就是「換一頭開始數名字」而已，一行邏輯，但效果立竿見影。
+這個改完，91000016 那批從 306 px 掉到 87 px，零回歸。它其實就是「換一頭開始數名字」而已，一行邏輯，但效果立竿見影。
 
-> 老實說一句：81161252、21584353 這兩張，名字修對了，誤差還是 700+。為什麼？因為它們是**模型真的看錯了**，heatmap 的亮點整片飄掉，不是命名問題。這種就不是後處理能救的，得靠更多資料。我們後面用一個「可信度旗標」把它們標記出來提醒醫師複查 —— 誠實面對救不了的東西，也是一種負責任。
+> 老實說一句：91000077、91000025 這兩張，名字修對了，誤差還是 700+。為什麼？因為它們是**模型真的看錯了**，heatmap 的亮點整片飄掉，不是命名問題。這種就不是後處理能救的，得靠更多資料。我們後面用一個「可信度旗標」把它們標記出來提醒醫師複查 —— 誠實面對救不了的東西，也是一種負責任。
 
 ---
 
@@ -111,7 +111,7 @@ median（中位數）更明顯：79 px → **41.9 px**，掉了 47%。
 
 第一，**heatmap 要在「機率空間」平均**。旋轉過的那次，輸出的 heatmap 也是斜的，要先把它轉正回來，才能跟其他次對齊相加。
 
-第二，這個坑很經典 —— **count（椎體數量）不能跟著平均。** 我們一開始把 count 也平均了，結果旋轉的版本讓 count 翻了一格，連帶觸發剛剛講的「命名錯位」，18971571-1 從 87 暴衝到 291。後來改成「**count 只認沒動過的原圖那一次**」，才解決。
+第二，這個坑很經典 —— **count（椎體數量）不能跟著平均。** 我們一開始把 count 也平均了，結果旋轉的版本讓 count 翻了一格，連帶觸發剛剛講的「命名錯位」，91000016-1 從 87 暴衝到 291。後來改成「**count 只認沒動過的原圖那一次**」，才解決。
 
 所以記住：TTA 是好東西，但它會搖動 count，而 count 一動，名字就亂。把這兩件事拆開，就沒事了。
 
@@ -270,7 +270,7 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 python regenerate_splits.py --group-regex '(?:^|/)(\d{8}|[CL]\d{5})[^/]*$'
 
 # 只用醫師審閱過的資料：依審閱結果建立以 SHA-256 鎖定的訓練 allowlist。
-python build_training_allowlist.py --review-manifest Images/20260802pair_review.json --output endplate_training_data/manifests/training_allowlist_20260802.json --approve-stem 20285873L1 --approve-stem 81340744 --approve-stem 52780208 --approve-stem 80324056
+python build_training_allowlist.py --review-manifest Images/20260802pair_review.json --output endplate_training_data/manifests/training_allowlist_20260802.json --approve-stem 91000020L1 --approve-stem 91000084 --approve-stem 91000052 --approve-stem 91000064
 
 # 預覽依病人分組的切分結果，不改動 train/val JSON。
 python regenerate_splits.py --allowlist endplate_training_data/manifests/training_allowlist_20260802.json --group-regex '(?:^|/)(\d{8}|[CL]\d{5})[^/]*$' --dry-run

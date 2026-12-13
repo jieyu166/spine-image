@@ -8,24 +8,24 @@ from train_vertebra_model_cv import extract_group_id, manual_group_kfold
 
 
 def test_default_group_id_comes_from_filename_not_date_directory():
-    first_view = {"image_path": r"Images\20260101\80145593.png"}
-    second_view = {"image_path": r"Images\20260202\80145593-2.png"}
+    first_view = {"image_path": r"Images\20260101\91000059.png"}
+    second_view = {"image_path": r"Images\20260202\91000059-2.png"}
     nhanes = {
         "image_path": r"Images\20260218NHANES\C00172_cervical_masks.png"
     }
 
-    assert extract_group_id(first_view) == "80145593"
-    assert extract_group_id(second_view) == "80145593"
+    assert extract_group_id(first_view) == "91000059"
+    assert extract_group_id(second_view) == "91000059"
     assert extract_group_id(nhanes) == "C00172"
 
 
 def test_group_kfold_never_splits_patient_views_across_train_and_val():
     annotations = [
-        {"image_path": r"Images\202607\80145593.png"},
-        {"image_path": r"Images\202607\80294005a.png"},
-        {"image_path": r"Images\202607\80294005b.png"},
-        {"image_path": r"Images\202607\80655287.png"},
-        {"image_path": r"Images\202607\80655287-2.png"},
+        {"image_path": r"Images\202607\91000059.png"},
+        {"image_path": r"Images\202607\91000063a.png"},
+        {"image_path": r"Images\202607\91000063b.png"},
+        {"image_path": r"Images\202607\91000070.png"},
+        {"image_path": r"Images\202607\91000070-2.png"},
         {"image_path": r"Images\20260218NHANES\C00172_cervical_masks.png"},
         {"image_path": r"Images\20260218NHANES\L12289_lumbar_masks_4.png"},
     ]
