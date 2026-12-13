@@ -294,6 +294,8 @@ test('I3：S1 上終板前後對調（case10 型）→ 不報 Grade 5／163 度�
   assert.deepEqual(plain(a.reviewSegments), ['L5/S1']);
   const r = single(a, Q);
   assert.ok(!/Grade 5|Grade 4|wedge angle|degree/.test(r), r);
+  // R19 照原裁定：L1–L5 椎體高度都量得到，所以 No definite 仍會印（L5/S1 另列在未評估清單）
+  assert.ok(r.includes('No definite compression fracture.'), r);
 });
 
 test('I3：椎體上下終板軸向相反 → 不判骨折、不算已評估、列入 reviewLevels，也不印 No definite', () => {

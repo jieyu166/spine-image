@@ -434,8 +434,14 @@ test('reportView：carried（上一份檢查的手動報告）→ 不論是否�
   const regen = plain(U.reportView({ ready: true, dirty: false, carried: false, currentText: 'edited A', generatedText: 'R(B)' }));
   assert.equal(regen.text, 'R(B)');
   assert.equal(regen.copyEnabled, true);
-  // 文字清空 → carried 解除
-  assert.equal(U.reportView({ ready: false, dirty: true, carried: true, currentText: '', generatedText: null }).carried, false);
+  // 文字清空不解除 carried；再復原（Ctrl+Z）回上一份文字仍不可複製
+  const emptied = plain(U.reportView({ ready: true, dirty: true, carried: true, currentText: '', generatedText: 'R(B)' }));
+  assert.equal(emptied.carried, true);
+  assert.equal(emptied.copyEnabled, false);
+  const undone = plain(U.reportView({ ready: true, dirty: emptied.dirty, carried: emptied.carried, currentText: 'edited A', generatedText: 'R(B)' }));
+  assert.equal(undone.carried, true);
+  assert.equal(undone.copyEnabled, false);
+  assert.equal(U.reportView({ ready: false, dirty: true, carried: true, currentText: '', generatedText: null }).carried, true);
   // 文字剛好等於本次產生的報告 → 不再算 carried
   assert.equal(U.reportView({ ready: true, dirty: true, carried: true, currentText: 'R(B)', generatedText: 'R(B)' }).copyEnabled, true);
 });

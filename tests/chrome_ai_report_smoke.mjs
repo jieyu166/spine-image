@@ -478,6 +478,28 @@ try {
   const sRegen = await snap();
   check('C1g 按「重新產生報告」後為本次結果', firstLine(sRegen.reportText) === 'L-S Spine (Lat.):' && !sRegen.reportDirty && sRegen.copyEnabled, sRegen.reportText);
 
+  // ---------- I3：S1（mock 標在 index 6）上終板前後對調 → 不成為所見，列入清單與側欄 ----------
+  const sidePanelText = () => evaluate(`document.getElementById('sidePanel').textContent`);
+  await evaluate(`window.SpineAiApp.setCorner(0, 6, 'sup', 'a', ${JSON.stringify(pt(6, 'SP'))});
+    window.SpineAiApp.setCorner(0, 6, 'sup', 'p', ${JSON.stringify(pt(6, 'SA'))}); true`);
+  const sSwap = await snap();
+  check('I3a S1 前後角點對調：報告沒有 L5 on S1 與 L5/S1 wedge，清單與側欄列出 L5/S1，閘門不是綠色',
+    !/L5 on S1|L5\/S1 wedge/.test(sSwap.reportText) && /前後角點方向不合理.*L5\/S1/.test(sSwap.uncheckedText)
+    && /前後角點方向不合理.*L5\/S1/.test(await sidePanelText()) && !/\bok\b/.test(sSwap.reportGateClass),
+    { r: sSwap.reportText, u: sSwap.uncheckedText, gate: sSwap.reportGateClass });
+  await evaluate(`window.SpineAiApp.setCorner(0, 6, 'sup', 'a', ${JSON.stringify(pt(6, 'SA'))});
+    window.SpineAiApp.setCorner(0, 6, 'sup', 'p', ${JSON.stringify(pt(6, 'SP'))}); true`);
+
+  // ---------- I4a：最下面一節改叫 L5 → 沒有 S1：清單、側欄、匯出都要反映 ----------
+  await evaluate(`window.SpineAiApp.relabel(0, 8, 'L5'); window.SpineAiApp.setConfirmed(0, true); true`);
+  const sNoS1 = await snap();
+  check('I4a 缺 S1：複製鈕旁清單與側欄都列出缺少 S1，閘門不是綠色',
+    /缺少 S1/.test(sNoS1.uncheckedText) && /缺少節段（整節未標出）：S1/.test(await sidePanelText()) && !/\bok\b/.test(sNoS1.reportGateClass),
+    { u: sNoS1.uncheckedText, gate: sNoS1.reportGateClass });
+  await click('exportBtn');
+  const expNoS1 = await lastExport();
+  check('I4b 缺 S1 時匯出 annotationComplete === false', expNoS1.caseFlags.annotationComplete === false && !expNoS1.vertebrae.some(v => v.name === 'S1'), expNoS1.caseFlags);
+
   // ================= B. 兩張 =================
   await open('?dynamic');
   await inject(['flexion', 'extension'].concat([]), '-20260101');

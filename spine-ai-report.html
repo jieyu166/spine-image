@@ -1552,7 +1552,8 @@
     function reportView({ ready, dirty, carried, currentText, generatedText }) {
       const cur = typeof currentText === 'string' ? currentText : '';
       const base = { readOnly: false, carried: false, showKeep: false };
-      if (dirty && carried && cur.trim() && !(ready && cur === generatedText)) {
+      // 清空文字也不解除（否則刪除後 Ctrl+Z 就能把上一份的文字以可複製狀態救回來）
+      if (dirty && carried && !(ready && cur === generatedText)) {
         return { ...base, text: cur, dirty: true, carried: true, notice: 'carried', showRegen: Boolean(ready), showKeep: Boolean(ready),
           copyEnabled: false, exportEnabled: false };
       }
