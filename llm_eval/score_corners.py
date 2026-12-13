@@ -119,8 +119,11 @@ def _median(xs):
 
 
 def _best(candidates):
-    """candidates: {shift: errors}; min median, ties prefer smaller |shift|."""
-    return min(SHIFTS, key=lambda d: _median(candidates[d]))
+    """candidates: {shift: errors}; only shifts matching >= 75% of the max matched
+    count compete; lowest median wins, ties keep SHIFTS order (0 first)."""
+    mx = max(len(candidates[d]) for d in SHIFTS)
+    ok = [d for d in SHIFTS if len(candidates[d]) >= 0.75 * mx]
+    return min(ok, key=lambda d: _median(candidates[d]))
 
 
 def score_image(gt, pred):
@@ -174,9 +177,16 @@ def main(argv=None):
     print(f"{'case':8}{'shift':>6}{'med':>8}{'P90':>8} | {'@best med':>10}{'P90':>8}")
     for pf in sorted(glob.glob(os.path.join(a.pred_dir, '*.json'))):
         cid = os.path.basename(pf)[:-5]
-        if cid in excl or cid not in aliases:
+        if cid in excl:
             continue
-        gt = load_gt_corners(os.path.join(a.gt_dir, aliases[cid] + '.json'))
+        if cid not in aliases:
+            print(f"{cid}: not in alias table, skipped")
+            continue
+        gt_path = os.path.join(a.gt_dir, aliases[cid] + '.json')
+        if not os.path.isfile(gt_path):
+            print(f"{cid}: GT not found")
+            continue
+        gt = load_gt_corners(gt_path)
         r = _score_file(gt, pf)
         c0 += r['corner_errors']
         cb += r['corner_errors_at_best']

@@ -118,3 +118,40 @@ def test_score_relabel_recovers_truncated_bottom():
     assert r["coverage"] == (24, 24)
     assert all(e == 0 for e in r["corner_errors_at_best"])
     assert any(e > 0 for e in r["corner_errors"]) or len(r["corner_errors"]) < 24
+
+
+def test_score_image_prefers_shift_with_more_matched_corners():
+    gt = _gt()
+    # true shift 0: L1..L5 + T12 matched with small error (20 corners kept)
+    pred = {n: {k: (x + 3.0, y) for k, (x, y) in gt[n].items()}
+            for n in ["L1", "L2", "L3", "L4", "L5"]}
+    # tiny pred level T12 with 2 corners that exactly equal GT L1 AS/PS... under shift +1
+    pred["T12"] = {"AS": gt["L1"]["AS"], "PS": gt["L1"]["PS"]}
+    r = score_image(gt, pred)
+    assert r["shift"] == 0
+    assert len(r["corner_errors_at_best"]) == 20
+
+
+def test_main_missing_gt_prints_case_id_only(tmp_path, capsys):
+    from score_corners import main
+    chart = "98765432"
+    (tmp_path / "case01.json").write_text(json.dumps({"levels": {}}), encoding="utf-8")
+    (tmp_path / "case99.json").write_text(json.dumps({"levels": {}}), encoding="utf-8")
+    al = tmp_path / "al.json"
+    al.write_text(json.dumps({"aliases": {"case01": chart}}), encoding="utf-8")
+    gt_dir = tmp_path / "gt"
+    gt_dir.mkdir()
+    main(["--gt-dir", str(gt_dir), "--pred-dir", str(tmp_path), "--aliases", str(al)])
+    out = capsys.readouterr().out
+    assert "case01: GT not found" in out
+    assert "case99" in out
+    assert chart not in out
+
+
+def test_best_shift_ignores_shift_with_few_matches():
+    from score_corners import _best
+    cands = {0: [4.0] * 20, -1: [0.0, 0.0], 1: [], -2: [], 2: []}
+    assert _best(cands) == 0
+    # sanity: a shift with comparable coverage and lower median still wins
+    cands[1] = [1.0] * 18
+    assert _best(cands) == 1
