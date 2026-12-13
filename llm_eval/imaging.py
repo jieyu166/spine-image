@@ -57,8 +57,8 @@ def _clip_box(ax, ay, bx, by, img_w, img_h):
 
 def stage2_crop_boxes(bodies, img_w, img_h):
     """Same as PipelineCore.stage2CropBoxes: a 'top' box on body 0's superior endplate,
-    then one junction box per adjacent pair; x is padded by 40% of the (union) width on each
-    side (R14). Arithmetic mirrors the JS expression by expression."""
+    then one junction box per adjacent pair; x is padded by 50% of the (union) width on each
+    side and y by 50% of the body heights (R17). Arithmetic mirrors the JS expression by expression."""
     out = []
     if not bodies:
         return out
@@ -69,7 +69,7 @@ def stage2_crop_boxes(bodies, img_w, img_h):
         "key": "top",
         "upperIndex": None,
         "lowerIndex": first["index"],
-        "box": _clip_box(fx0 - 0.4 * fw, fy0 - 0.35 * fh, fx1 + 0.4 * fw, fy0 + 0.35 * fh, img_w, img_h),
+        "box": _clip_box(fx0 - 0.5 * fw, fy0 - 0.5 * fh, fx1 + 0.5 * fw, fy0 + 0.5 * fh, img_w, img_h),
     })
     for i in range(len(bodies) - 1):
         u, l = bodies[i]["bbox"], bodies[i + 1]["bbox"]
@@ -81,8 +81,8 @@ def stage2_crop_boxes(bodies, img_w, img_h):
             "lowerIndex": bodies[i + 1]["index"],
             # overlapping tilted bodies: the upper bottom can lie below the lower top, so
             # span min..max of the two edges before extending (R7) -> both endplates covered
-            "box": _clip_box(x0 - 0.4 * w, min(u[3], l[1]) - 0.35 * (u[3] - u[1]),
-                             x1 + 0.4 * w, max(u[3], l[1]) + 0.35 * (l[3] - l[1]), img_w, img_h),
+            "box": _clip_box(x0 - 0.5 * w, min(u[3], l[1]) - 0.5 * (u[3] - u[1]),
+                             x1 + 0.5 * w, max(u[3], l[1]) + 0.5 * (l[3] - l[1]), img_w, img_h),
         })
     return out
 

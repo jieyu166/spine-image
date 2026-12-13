@@ -48,8 +48,8 @@ def test_stage2_crop_boxes_hand_values():
         {"index": 2, "bbox": [360, 360, 640, 480]},
     ]
     boxes = imaging.stage2_crop_boxes(three, 1000, 1000)
-    assert boxes[0] == {"key": "top", "upperIndex": None, "lowerIndex": 0, "box": [320, 65, 680, 135]}
-    assert boxes[1] == {"key": "0-1", "upperIndex": 0, "lowerIndex": 1, "box": [284, 165, 716, 265]}
+    assert boxes[0] == {"key": "top", "upperIndex": None, "lowerIndex": 0, "box": [300, 50, 700, 150]}
+    assert boxes[1] == {"key": "0-1", "upperIndex": 0, "lowerIndex": 1, "box": [260, 150, 740, 280]}
     assert [b["key"] for b in boxes] == ["top", "0-1", "1-2"]
 
 
@@ -59,12 +59,12 @@ def test_stage2_crop_boxes_overlapping_pair_covers_both_endplates():
         {"index": 1, "bbox": [420, 140, 620, 340]},
     ]
     boxes = imaging.stage2_crop_boxes(tilted, 1000, 1000)
-    assert boxes[1]["box"] == [312, 70, 708, 370]
+    assert boxes[1]["box"] == [290, 40, 730, 400]
     zero = imaging.stage2_crop_boxes([
         {"index": 0, "bbox": [200, 100, 400, 300]},
         {"index": 1, "bbox": [200, 160, 400, 360]},
     ], 1000, 1000)
-    assert zero[1]["box"] == [120, 90, 480, 370]
+    assert zero[1]["box"] == [100, 60, 500, 400]
 
 
 def test_contrast_stretch_maps_percentiles_to_full_range():
@@ -499,21 +499,7 @@ def _s2_payload(s1):
                     "superior": {"anterior": _pt(x0 + 5, y0 + 2), "posterior": _pt(x1 - 5, y0 + 2)},
                     "inferior": {"anterior": _pt(x0 + 5, y1 - 2), "posterior": _pt(x1 - 5, y1 - 2)},
                     "uncertain": []})
-    junctions = [{"key": f"{b['index']}-{b['index'] + 1}",
-                  "junction": "fused_or_absent" if b["index"] >= s1["suggestedS1Index"] else "disc_space"}
-                 for b in s1["bodies"][:-1]]
-    return {"bodies": out, "junctions": junctions}
-
-
-def test_derive_s1_from_junctions_matches_shared_fixture():
-    with open(os.path.join(ROOT, "tests", "fixtures", "derive_s1_cases.json"), encoding="utf-8") as f:
-        fx = json.load(f)
-    assert len(fx["cases"]) >= 6
-    for c in fx["cases"]:
-        stage1 = {"bodies": fx["bodies"], "suggestedS1Index": c["stage1S1"], "anteriorDirection": "left"}
-        assert rts.derive_s1_from_junctions(c["stage2"], fx["cropBoxes"], stage1) == c["expected"], c["name"]
-    with pytest.raises(ValueError, match="stage1"):
-        rts.derive_s1_from_junctions({}, fx["cropBoxes"], None)
+    return {"bodies": out}
 
 
 def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
@@ -546,7 +532,6 @@ def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
     ok = json.loads((out / "case01.json").read_text(encoding="utf-8"))
     assert ok["status"] == "ok" and ok["needsManual"] == []
     assert ok["labels"] == ["L1", "L2", "L3", "L4", "L5", "S1", "S2", None]  # S1 = index 5 of 8
-    assert ok["s1"] == {"stage1": 5, "stage2": 5, "source": "stage2", "agreesWithStage1": True}
     assert ok["served_model"] == ["claude-opus-5-5"] * 2 and len(ok["usage"]) == 2
     assert ok["bodies"][0]["sup"]["a"] == _pt(205, 102)
     assert ok["bodies"][-1]["inf"] == {"a": None, "p": None}

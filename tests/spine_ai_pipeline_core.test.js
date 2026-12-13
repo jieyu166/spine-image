@@ -169,12 +169,12 @@ test('stage2CropBoxes：3 節回傳頂端一個加 2 個交界', () => {
   assert.ok(boxes[0].box[1] < 100 && boxes[0].box[3] > 100);
 });
 
-test('stage2CropBoxes：數值符合 40% 外推（R14）與 35% 高度，並 floor/ceil 成整數', () => {
+test('stage2CropBoxes：數值符合 50% 外推（R17）與 50% 高度，並 floor/ceil 成整數', () => {
   const boxes = plain(C.stage2CropBoxes(threeBodies, 1000, 1000));
-  // 交界 0-1：x 聯集 380..620（寬 240）外推 96；y 200-35=165 到 230+35=265
-  assert.deepEqual(boxes[1].box, [284, 165, 716, 265]);
-  // 頂端：x 400..600 外推 80；y 100±35
-  assert.deepEqual(boxes[0].box, [320, 65, 680, 135]);
+  // 交界 0-1：x 聯集 380..620（寬 240）外推 120；y 200-50=150 到 230+50=280
+  assert.deepEqual(boxes[1].box, [260, 150, 740, 280]);
+  // 頂端：x 400..600 外推 100；y 100±50
+  assert.deepEqual(boxes[0].box, [300, 50, 700, 150]);
 });
 
 test('stage2CropBoxes：超出影像的範圍會被裁掉', () => {
@@ -188,20 +188,20 @@ test('stage2CropBoxes：超出影像的範圍會被裁掉', () => {
 });
 
 test('stage2CropBoxes：傾斜重疊時交界 box 仍涵蓋兩個終板（R7）', () => {
-  // 上節下緣 300 在下節上緣 140 之下：y 從 min(300,140) − 0.35×200 = 70 到 max(300,140) + 0.35×200 = 370
+  // 上節下緣 300 在下節上緣 140 之下：y 從 min(300,140) − 0.5×200 = 40 到 max(300,140) + 0.5×200 = 400
   const tilted = [
     { index: 0, bbox: [400, 100, 600, 300] },
     { index: 1, bbox: [420, 140, 620, 340] },
   ];
   const boxes = plain(C.stage2CropBoxes(tilted, 1000, 1000));
-  assert.deepEqual(boxes[1].box, [312, 70, 708, 370]);
+  assert.deepEqual(boxes[1].box, [290, 40, 730, 400]);
   assert.ok(boxes[1].box[1] < 140 && boxes[1].box[3] > 300, '涵蓋下節上緣與上節下緣');
   // 原本會變成零高度的一對（上節下緣 300、下節上緣 160）
   const zero = plain(C.stage2CropBoxes([
     { index: 0, bbox: [200, 100, 400, 300] },
     { index: 1, bbox: [200, 160, 400, 360] },
   ], 1000, 1000));
-  assert.deepEqual(zero[1].box, [120, 90, 480, 370]);
+  assert.deepEqual(zero[1].box, [100, 60, 500, 400]);
   for (const b of boxes.concat(zero)) assert.ok(b.box[0] < b.box[2] && b.box[1] < b.box[3], JSON.stringify(b));
 });
 
@@ -314,17 +314,6 @@ test('validateStage2：缺 stage1 或 stage1.bodies 時丟出明確錯誤（R5�
   assert.throws(() => C.validateStage2(stage2Fixture(), boxes, { anteriorDirection: 'left' }), /stage1\.bodies/);
 });
 
-// 與 Python（run_two_stage.derive_s1_from_junctions）共用的手寫案例
-test('deriveS1FromJunctions 與 tests/fixtures/derive_s1_cases.json 相同（R15）', () => {
-  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'derive_s1_cases.json'), 'utf8'));
-  assert.ok(fx.cases.length >= 6);
-  for (const c of fx.cases) {
-    const stage1 = { bodies: fx.bodies, suggestedS1Index: c.stage1S1, anteriorDirection: 'left' };
-    assert.deepEqual(plain(C.deriveS1FromJunctions(c.stage2, fx.cropBoxes, stage1)), c.expected, c.name);
-  }
-  assert.throws(() => C.deriveS1FromJunctions({}, fx.cropBoxes, null), /stage1/);
-});
-
 test('toV23Export：鍵名照 spinal-annotation-web.html buildExportData', () => {
   const bodies = bodiesForLevels(9);
   const levels = C.toLevels(bodies, C.assignLabels(9, 8, 'S1'));
@@ -429,11 +418,7 @@ test('pipeline-prompts：schema 欄位對得上介面', () => {
   assert.deepEqual(q.facetArthrosis.enum, ['none', 'lumbar', 'lowerLumbar']);
   assert.deepEqual(q.boneDensity.enum, ['normal', 'diminished', 'osteopenic', 'osteoporotic']);
 
-  const jn = p.stage2.schema.properties.junctions; // R15：每個交界 crop 的椎間盤判讀
-  assert.ok(jn && jn.type === 'array', 'stage2 has junctions array');
-  assert.deepEqual(Object.keys(jn.items.properties).sort(), ['junction', 'key']);
-  assert.deepEqual(jn.items.properties.junction.enum, ['disc_space', 'fused_or_absent', 'unclear']);
-  assert.deepEqual(Object.keys(p.stage2.schema.properties).sort(), ['bodies', 'junctions']);
+  assert.deepEqual(Object.keys(p.stage2.schema.properties).sort(), ['bodies']);
   const s2body = p.stage2.schema.properties.bodies.items;
   assert.deepEqual(Object.keys(s2body.properties).sort(), ['index', 'inferior', 'superior', 'uncertain']);
   const corner = s2body.properties.superior.properties.anterior;
@@ -451,8 +436,7 @@ test('pipeline-prompts：prompt 含必要指示', () => {
     assert.ok(s1.includes(phrase), `stage1 mentions ${phrase}`);
   }
   const s2 = (p.stage2.system + '\n' + p.stage2.user).toLowerCase();
-  for (const phrase of ['corner', 'osteophyte', 'null', 'gridline', 'original', 'anterior', 'posterior',
-    'junctions', 'disc_space', 'fused_or_absent', 'lucent']) {
+  for (const phrase of ['corner', 'osteophyte', 'null', 'gridline', 'original', 'anterior', 'posterior']) {
     assert.ok(s2.includes(phrase), `stage2 mentions ${phrase}`);
   }
   assert.ok(!/<\/script/i.test(JSON.stringify(p)));

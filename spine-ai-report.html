@@ -199,14 +199,13 @@
     }
   },
   "stage2": {
-    "system": "You are a musculoskeletal radiologist marking endplate corners on one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nIMAGES AND COORDINATES\n- Each image is a magnified crop of the radiograph. Its gridline labels are ORIGINAL-image pixel coordinates. Read every coordinate off those gridline labels and return original-image pixels, never pixels of the crop. x increases to the right, y increases downward.\n- Body indices come from the previous stage: index 0 is the topmost listed body, counting downward.\n- The first crop shows the superior endplate of body 0. Every following crop is a junction: it shows the inferior endplate of the upper body and the superior endplate of the lower body. The text before each crop names its key, the body indices it covers and its original-pixel range.\n\nWHAT TO MARK: FOUR CORNERS PER BODY, NOTHING ELSE\n- superior.anterior, superior.posterior, inferior.anterior, inferior.posterior. Do not return middle points.\n- A corner is the junction of the endplate cortex with the anterior or posterior cortical wall of the vertebral body. It is not the tip of an osteophyte or a bony lip projecting beyond the wall: follow the wall back to where it meets the endplate.\n- Where an endplate shows a double contour (obliquity or tilt), use the sharper contour and say so in uncertain, for example \"body 5 superior posterior: double contour, used the sharper one\".\n- If a corner cannot be resolved (iliac or rib overlap, hardware, poor contrast, outside its crop), return null for that corner rather than guessing.\n- A corner must lie inside the crop that shows its endplate. The inferior endplate of the lowest listed body is not shown: return null for both of its inferior corners.\n\nJUNCTIONS: IS THERE A TRUE DISC SPACE?\n- For every junction crop (not the top crop), add one entry to junctions with its key and your judgement of what separates the two bodies in that crop:\n  - \"disc_space\": a true intervertebral disc space: a lucent gap bounded by two distinct endplate cortices, one belonging to each body, even if the disc is narrowed or degenerated.\n  - \"fused_or_absent\": no true disc space: the two bodies are fused sacral segments (continuous bone or only a faint residual line, no lucent gap, no separate endplate cortices), or the disc is otherwise absent.\n  - \"unclear\": you cannot tell, for example because of iliac overlap.\n- Judge each junction on its own crop. Do not infer it from the body indices or from any numbering: the lowest true disc (L5/S1) is often narrow and partly hidden by the iliac wings but is still a disc_space.\n\nOUTPUT\n- One entry per listed body, each index exactly once, top to bottom; combine what you see in both crops that show a body.\n- uncertain: short notes on doubtful corners; empty array if none.\n- junctions: one entry per junction crop, in crop order; never an entry for the top crop.",
-    "user": "Mark the four endplate corners (superior anterior, superior posterior, inferior anterior, inferior posterior) of every listed body. The crops follow, each preceded by its key, the body indices it covers and its original-image pixel range; all gridline labels are original-image pixel coordinates. For every junction crop also report in junctions whether a true disc space (disc_space) or fused sacral segments (fused_or_absent) separate its two bodies.",
+    "system": "You are a musculoskeletal radiologist marking endplate corners on one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nIMAGES AND COORDINATES\n- Each image is a magnified crop of the radiograph. Its gridline labels are ORIGINAL-image pixel coordinates. Read every coordinate off those gridline labels and return original-image pixels, never pixels of the crop. x increases to the right, y increases downward.\n- Body indices come from the previous stage: index 0 is the topmost listed body, counting downward.\n- The first crop shows the superior endplate of body 0. Every following crop is a junction: it shows the inferior endplate of the upper body and the superior endplate of the lower body. The text before each crop names its key, the body indices it covers and its original-pixel range.\n\nWHAT TO MARK: FOUR CORNERS PER BODY, NOTHING ELSE\n- superior.anterior, superior.posterior, inferior.anterior, inferior.posterior. Do not return middle points.\n- A corner is the junction of the endplate cortex with the anterior or posterior cortical wall of the vertebral body. It is not the tip of an osteophyte or a bony lip projecting beyond the wall: follow the wall back to where it meets the endplate.\n- Where an endplate shows a double contour (obliquity or tilt), use the sharper contour and say so in uncertain, for example \"body 5 superior posterior: double contour, used the sharper one\".\n- If a corner cannot be resolved (iliac or rib overlap, hardware, poor contrast, outside its crop), return null for that corner rather than guessing.\n- A corner must lie inside the crop that shows its endplate. The inferior endplate of the lowest listed body is not shown: return null for both of its inferior corners.\n\nOUTPUT\n- One entry per listed body, each index exactly once, top to bottom; combine what you see in both crops that show a body.\n- uncertain: short notes on doubtful corners; empty array if none.",
+    "user": "Mark the four endplate corners (superior anterior, superior posterior, inferior anterior, inferior posterior) of every listed body. The crops follow, each preceded by its key, the body indices it covers and its original-image pixel range; all gridline labels are original-image pixel coordinates.",
     "schema": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "bodies",
-        "junctions"
+        "bodies"
       ],
       "properties": {
         "bodies": {
@@ -292,32 +291,6 @@
                 "items": {
                   "type": "string"
                 }
-              }
-            }
-          }
-        },
-        "junctions": {
-          "type": "array",
-          "description": "One entry per junction crop (not the top crop), in crop order.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "key",
-              "junction"
-            ],
-            "properties": {
-              "key": {
-                "type": "string",
-                "description": "The crop key, for example \"6-7\"."
-              },
-              "junction": {
-                "type": "string",
-                "enum": [
-                  "disc_space",
-                  "fused_or_absent",
-                  "unclear"
-                ]
               }
             }
           }
@@ -423,9 +396,9 @@
       ];
     }
 
-    // 第一個 box：最上面那節的上終板（y = 上緣 ± 35% 椎體高）。
-    // 之後每對相鄰椎體一個：x 取兩節 bbox 聯集左右各外推 40% 寬（R14，頂端 box 也是 40%）；
-    // y 從 min(上節下緣, 下節上緣) 往上 35% 上節高，到 max(上節下緣, 下節上緣) 往下 35% 下節高。
+    // 第一個 box：最上面那節的上終板（y = 上緣 ± 50% 椎體高）。
+    // 之後每對相鄰椎體一個：x 取兩節 bbox 聯集左右各外推 50% 寬（R17，頂端 box 也是 50%）；
+    // y 從 min(上節下緣, 下節上緣) 往上 50% 上節高，到 max(上節下緣, 下節上緣) 往下 50% 下節高。
     function stage2CropBoxes(bodies, imgW, imgH) {
       const out = [];
       if (!bodies || bodies.length === 0) return out;
@@ -436,7 +409,7 @@
         key: 'top',
         upperIndex: null,
         lowerIndex: first.index,
-        box: clipBox(fx0 - 0.4 * fw, fy0 - 0.35 * fh, fx1 + 0.4 * fw, fy0 + 0.35 * fh, imgW, imgH),
+        box: clipBox(fx0 - 0.5 * fw, fy0 - 0.5 * fh, fx1 + 0.5 * fw, fy0 + 0.5 * fh, imgW, imgH),
       });
       for (let i = 0; i + 1 < bodies.length; i++) {
         const u = bodies[i].bbox, l = bodies[i + 1].bbox;
@@ -447,8 +420,8 @@
           upperIndex: bodies[i].index,
           lowerIndex: bodies[i + 1].index,
           // 傾斜椎體重疊時上節下緣可能低於下節上緣：取兩者 min/max 再外推，box 一定涵蓋兩個終板（R7）
-          box: clipBox(x0 - 0.4 * w, Math.min(u[3], l[1]) - 0.35 * (u[3] - u[1]),
-            x1 + 0.4 * w, Math.max(u[3], l[1]) + 0.35 * (l[3] - l[1]), imgW, imgH),
+          box: clipBox(x0 - 0.5 * w, Math.min(u[3], l[1]) - 0.5 * (u[3] - u[1]),
+            x1 + 0.5 * w, Math.max(u[3], l[1]) + 0.5 * (l[3] - l[1]), imgW, imgH),
         });
       }
       return out;
@@ -541,29 +514,6 @@
       return { bodies, needsManual };
     }
 
-    // 由第二階段的交界判讀決定 S1（R15）：由上往下第一個 fused_or_absent 交界的上節就是 S1；
-    // unclear 略過；有明確判讀但沒有融合交界時取最後一節；完全沒有明確判讀時沿用第一階段。
-    function deriveS1FromJunctions(stage2Result, cropBoxes, stage1) {
-      if (!stage1 || !Array.isArray(stage1.bodies)) throw new Error('deriveS1FromJunctions 需要 stage1.bodies');
-      const byKey = new Map();
-      const js = stage2Result && Array.isArray(stage2Result.junctions) ? stage2Result.junctions : [];
-      for (const j of js) if (j && typeof j.key === 'string' && !byKey.has(j.key)) byKey.set(j.key, j.junction);
-      let sawClear = false;
-      let s1Index = null;
-      for (const c of cropBoxes || []) {
-        if (c.upperIndex === null || c.upperIndex === undefined) continue;
-        const v = byKey.get(c.key);
-        if (v === 'fused_or_absent') { s1Index = c.upperIndex; sawClear = true; break; }
-        if (v === 'disc_space') sawClear = true;
-      }
-      let source = 'stage2';
-      if (s1Index === null) {
-        if (sawClear && stage1.bodies.length) s1Index = stage1.bodies[stage1.bodies.length - 1].index;
-        else { s1Index = stage1.suggestedS1Index; source = 'stage1'; }
-      }
-      return { s1Index, source, agreesWithStage1: s1Index === stage1.suggestedS1Index };
-    }
-
     // 依位置平移命名：anchorIndex 那節叫 anchorLabel，超出 LABEL_ORDER 的給 null
     function assignLabels(bodyCount, anchorIndex, anchorLabel) {
       const a = LABEL_ORDER.indexOf(anchorLabel);
@@ -635,7 +585,7 @@
     }
 
     return { LABEL_ORDER, apiResizedSize, stage2CropBoxes, cropZoom, validateStage1, validateStage2,
-             deriveS1FromJunctions, assignLabels, toLevels, toV23Export };
+             assignLabels, toLevels, toV23Export };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = PipelineCore;
 </script>
