@@ -699,6 +699,118 @@ try {
   const p7 = await imgInfo();
   check('P7 連按兩次貼上：只載入一張（flexion），第二次被忽略', p7.length === 1 && p7[0].role === 'flexion', p7);
 
+  // ================= R. 右鍵補點選單、遮罩顯示、新增整節 =================
+  const rmouse = (type, x, y) => send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'right', buttons: type === 'mousePressed' ? 2 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
+  const rightClickImg = async pt => {
+    const { pts } = await toScreen([pt]);
+    await rmouse('mouseMoved', pts[0].x, pts[0].y);
+    await rmouse('mousePressed', pts[0].x, pts[0].y);
+    await rmouse('mouseReleased', pts[0].x, pts[0].y);
+    return pts[0];
+  };
+  const pressEsc = async () => {
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  };
+  const menuState = () => evaluate(`(() => { const m = document.getElementById('ctxMenu');
+    if (!m || m.classList.contains('hidden')) return null;
+    return { title: m.querySelector('.ctx-title').textContent, items: [...m.querySelectorAll('button')].map(b => b.textContent),
+      addItems: [...m.querySelectorAll('button[data-add-level]')].map(b => b.dataset.addLevel) }; })()`);
+  const clickMenu = text => evaluate(`(() => { const b = [...document.querySelectorAll('#ctxMenu button')].find(x => x.textContent === ${JSON.stringify(text)});
+    if (!b) throw new Error('menu item missing: ${text}'); b.click(); return true; })()`);
+  await open('');
+  await inject(['single']);
+  await setFile('fileNeutral', 0, 'case_rc.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'image loaded');
+  await click('startBtn');
+  await waitDone(1);
+
+  // R4：點位核對時遮罩只剩淡外框（不擋影像）；送出的影像仍塗黑
+  const tb = spec.textBlocks[0];
+  const rcPx = await evaluate(`(() => { const c = document.getElementById('viewer'), S = window.SpineAiApp.snapshot(), v = S.images[0].view;
+    const r = c.getBoundingClientRect(), dpr = c.width / r.width;
+    const x = Math.round((v.panX + (${tb.x + tb.w / 2}) * v.zoom) * dpr), y = Math.round((v.panY + (${tb.y + tb.h / 2}) * v.zoom) * dpr);
+    const d = c.getContext('2d').getImageData(x, y, 1, 1).data; return { tool: S.tool, rgb: [d[0], d[1], d[2]] }; })()`);
+  const sentPx = (await evaluate('window.__pixel'))[0];
+  check('R4 點位核對視圖：遮罩區的燒入文字仍看得見（畫面像素 > 200，不被灰底遮住）',
+    rcPx.tool === 'review' && rcPx.rgb.every(v => v > 200), rcPx);
+  check('R4b 送出的影像在遮罩區仍為黑色（全景左上、左下無灰階像素）',
+    sentPx.panoramaTop.gray === 0 && sentPx.panoramaTop.total > 100 && sentPx.panoramaBottom.gray === 0, sentPx);
+
+  // R1：L3（index 3）缺下終板前角 → 框內右鍵，選單標題 L3，缺角排前
+  const mid3 = { x: (B.xAnterior + B.xPosterior) / 2, y: B.top0 + B.pitch * 3 + B.height / 2 };
+  await evaluate(`window.SpineAiApp.setCorner(0, 3, 'inf', 'a', null); true`);
+  const rcBefore = await snap();
+  check('R0 L3 缺角後在需人工清單', rcBefore.images[0].needsManual.includes('L3'), rcBefore.images[0].needsManual);
+  await rightClickImg(mid3);
+  const rcM1 = await menuState();
+  check('R1 框內右鍵出現選單：標題 L3、缺角排前、最後是取消、沒有「新增」項',
+    rcM1 && rcM1.title === 'L3' && rcM1.items[0] === '補：下終板前角' && rcM1.items.slice(1, 4).every(t => t.startsWith('移到這裡：')) && rcM1.items.at(-1) === '取消' && rcM1.addItems.length === 0, rcM1);
+
+  // R3：Esc 關閉選單、點位不變
+  await pressEsc();
+  const afterEsc = await snap();
+  check('R3 Esc 關閉選單、角點不變', (await menuState()) === null && JSON.stringify(afterEsc.images[0].bodies[3]) === JSON.stringify(rcBefore.images[0].bodies[3]), await menuState());
+
+  // R2：再右鍵、選「補：下終板前角」→ 角點在右鍵位置，L3 從需人工清單消失
+  const rcTarget = { x: B.xAnterior + 6, y: B.top0 + B.pitch * 3 + B.height - 5 };
+  await rightClickImg(rcTarget);
+  await clickMenu('補：下終板前角');
+  const sR2 = await snap();
+  const rcPlaced = sR2.images[0].bodies[3].inf.a;
+  check('R2 補點落在右鍵位置（容差 4 影像像素）', rcPlaced && Math.abs(rcPlaced.x - rcTarget.x) <= 4 && Math.abs(rcPlaced.y - rcTarget.y) <= 4, { rcPlaced, rcTarget });
+  check('R2b L3 從需人工清單消失、選單已關閉', !sR2.images[0].needsManual.includes('L3') && (await menuState()) === null, sR2.images[0].needsManual);
+  // 已有角點：選「移到這裡」
+  const rcTarget2 = { x: B.xPosterior - 8, y: B.top0 + B.pitch * 3 + 8 };
+  await rightClickImg(rcTarget2);
+  const rcM2 = await menuState();
+  await clickMenu('移到這裡：上終板後角');
+  const moved2 = (await snap()).images[0].bodies[3].sup.p;
+  check('R2c 「移到這裡」把已有角點移到右鍵位置', rcM2.items.every(t => t.startsWith('移到這裡：') || t === '取消') && Math.abs(moved2.x - rcTarget2.x) <= 4 && Math.abs(moved2.y - rcTarget2.y) <= 4, { rcM2, moved2 });
+
+  // R5：模型少列 L1、醫師改名後 L1 缺少 → 右鍵新增整節
+  await evaluate(`window.SpineAiApp.relabel(0, 0, 'L2'); true`);
+  const sR5a = await snap();
+  const nBodies = sR5a.images[0].bodies.length;
+  check('R5a 改名後最上面是 L2、報告缺少 L1（側欄有「補這一節」按鈕）',
+    sR5a.images[0].labels[0] === 'L2' && (await evaluate(`!!document.querySelector('#sidePanel button[data-add-level="L1"]')`)), sR5a.images[0].labels);
+  const outside = { x: 250, y: 40 };   // 影像左上方空白處，不在任何椎體框內
+  await rightClickImg(outside);
+  const m5 = await menuState();
+  check('R5b 框外右鍵：選單列出「新增 L1」', m5 && m5.addItems.join() === 'L1' && m5.items.includes('新增 L1'), m5);
+  await clickMenu('新增 L1');
+  const hint1 = await evaluate(`document.getElementById('toolHint').textContent`);
+  const sMid = await snap();
+  check('R5c 右鍵位置成為上終板前角；提示「新增 L1：請點上終板後角（2/4）」；L1 插在 L2 上方',
+    sMid.images[0].bodies.length === nBodies + 1 && sMid.images[0].labels[0] === 'L1' && sMid.images[0].labels[1] === 'L2'
+    && Math.abs(sMid.images[0].bodies[0].sup.a.x - outside.x) <= 4 && /新增 L1：請點上終板後角（2\/4）/.test(hint1), { hint1, labels: sMid.images[0].labels });
+  // Esc 取消：移除未完成的 L1，回到原狀
+  await pressEsc();
+  const sCancel = await snap();
+  check('R5d Esc 取消新增：L1 被移除、命名與節數回到原狀', sCancel.images[0].bodies.length === nBodies && JSON.stringify(sCancel.images[0].labels) === JSON.stringify(sR5a.images[0].labels), sCancel.images[0].labels);
+  // 完整新增：右鍵＋左鍵點 3 下
+  await rightClickImg(outside);
+  await clickMenu('新增 L1');
+  for (const p of [{ x: 390, y: 40 }, { x: 250, y: 100 }, { x: 390, y: 100 }]) await mouseClickImg(p);
+  const sAdd = await snap();
+  const l1 = sAdd.images[0].bodies[0];
+  check('R5e 4 個角點依序放好，L1 不在需人工清單，缺少 L1 的提示消失',
+    sAdd.images[0].labels[0] === 'L1' && l1.sup.a && l1.sup.p && l1.inf.a && l1.inf.p && !sAdd.images[0].needsManual.includes('L1')
+    && !(await evaluate(`!!document.querySelector('#sidePanel button[data-add-level]')`)), { l1, nm: sAdd.images[0].needsManual });
+  check('R5f 新增節段後節數確認被清除（必須重新確認）', sAdd.images[0].confirmed === false && sAdd.reportText === '', sAdd.images[0].confirmed);
+  await click('confirmBtn');
+  const sRep = await snap();
+  check('R5g 重新確認後報告可產生、第一行 L-S Spine (Lat.):、匯出含 L1', firstLine(sRep.reportText) === 'L-S Spine (Lat.):' && sRep.exportEnabled, sRep.reportText);
+  await click('exportBtn');
+  const expR = await lastExport();
+  check('R5h 匯出 v2.3 含 L1（四角點）', expR.vertebrae.some(v => v.name === 'L1' && v.points.anteriorSuperior && v.points.posteriorInferior), expR.vertebrae.map(v => v.name));
+  // 新節段的角點可用右鍵移動（外框已依角點重算）
+  const l1mid = { x: 320, y: 70 };
+  await rightClickImg(l1mid);
+  const m5b = await menuState();
+  check('R5i 在新節段框內右鍵：標題 L1', m5b && m5b.title === 'L1', m5b);
+  await pressEsc();
+
   check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
 
