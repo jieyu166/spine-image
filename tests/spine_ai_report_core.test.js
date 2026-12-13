@@ -1,0 +1,210 @@
+'use strict';
+
+// spine-ai-report.html 的 report-core（電報式報告產生）測試。
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const { extractScriptById } = require('./html_script_harness');
+
+const pagePath = path.join(__dirname, '..', 'spine-ai-report.html');
+const ctx = { module: { exports: {} } };
+vm.createContext(ctx);
+vm.runInContext(extractScriptById(pagePath, 'rules-core'), ctx); // 定義全域 RulesCore
+vm.runInContext(extractScriptById(pagePath, 'report-core'), ctx);
+const C = ctx.module.exports;
+
+const pt = (x, y) => ({ x, y });
+const W = 40, H = 30;
+const NAMES = ['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1'];
+
+// 垂直堆疊的矩形椎體（前方朝左）。opts：
+//   disc[i]：第 i 節與下一節的間距；shift[name]：該節（含以上）往前滑的像素；
+//   ha[name]：該節前緣高度（上下各縮一半，使鄰近椎間盤不失衡）；
+//   rotate[name]：以上終板後緣為軸剛體旋轉的角度（前下為正），該節與其下所有節一起轉。
+function makeLevels(o = {}) {
+  const disc = o.disc || [20, 20, 20, 20, 20, 20];
+  const levels = {};
+  let y = 100;
+  NAMES.forEach((n, i) => {
+    const ha = (o.ha && o.ha[n]) || H;
+    const cut = (H - ha) / 2;
+    levels[n] = {
+      sup: { a: pt(0, y + cut), p: pt(W, y) },
+      inf: { a: pt(0, y + H - cut), p: pt(W, y + H) },
+    };
+    y += H + (disc[i] || 20);
+  });
+  NAMES.forEach((n, i) => {
+    let dx = 0;
+    for (const [k, s] of Object.entries(o.shift || {})) if (NAMES.indexOf(k) >= i) dx -= s;
+    if (dx) for (const e of ['sup', 'inf']) for (const k of ['a', 'p']) levels[n][e][k].x += dx;
+  });
+  for (const [k, deg] of Object.entries(o.rotate || {})) {
+    const i0 = NAMES.indexOf(k);
+    const piv = { ...levels[k].sup.p };
+    const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+    for (let i = i0; i < NAMES.length; i++) for (const e of ['sup', 'inf']) for (const kk of ['a', 'p']) {
+      const q = levels[NAMES[i]][e][kk];
+      const dx = q.x - piv.x, dy = q.y - piv.y;
+      // 前方在左：前緣往下 = 逆時針於螢幕座標（x 向右、y 向下）
+      levels[NAMES[i]][e][kk] = pt(piv.x + dx * c + dy * s, piv.y - dx * s + dy * c);
+    }
+  }
+  return levels;
+}
+
+const plain = v => JSON.parse(JSON.stringify(v));
+const analyze = (lv, o = {}) => C.analyzeImage(lv, { mode: 'neutral', instrumentedLevels: [], needsManual: [], ...o });
+const single = (a, q) => C.buildReport({ mode: 'single', analyses: [a], qualitative: q });
+const Q = { spondylosis: true, facetArthrosis: 'none', baastrup: false, boneDensity: 'normal',
+  degenerativeEndplateChange: false, hardware: [], vertebroplastyLevels: [], aorticCalcification: true, otherIncidental: [] };
+
+// 主案例：L2 ratio 0.78、L3 on L4 前滑 10%、L4/5 narrowing、L4/5 wedge 23°
+function mainCase() {
+  return makeLevels({ ha: { L2: 23.4 }, shift: { L3: 4, L4: 3.1 }, disc: [20, 20, 20, 20, 8, 20], rotate: { L5: 23 } });
+}
+
+test('單張主案例逐字比對', () => {
+  const a = analyze(mainCase());
+  assert.equal(single(a, Q), [
+    'L-S Spine (Lat.):',
+    'L2 compression fracture cannot be excluded.',
+    'Grade 1 spondylolisthesis of L3 on L4.',
+    'L4/5 disc space narrowing.',
+    'Increased L4/5 wedge angle, 23 degree.',
+    'Spondylosis of spine.',
+    '',
+    'Intimal calcification of aorta.',
+  ].join('\n'));
+});
+
+test('degenerativeEndplateChange：一節與兩節的 narrowing 句', () => {
+  const a = analyze(mainCase());
+  const r = single(a, { ...Q, degenerativeEndplateChange: true });
+  assert.ok(r.includes('\nDegenerative disc disease with L4/5 disc space narrowing.\n'));
+  const two = { ...a, narrowing: ['L3/4', 'L4/5'] };
+  assert.ok(single(two, { ...Q, degenerativeEndplateChange: true }).includes('Degenerative disc disease with L3/4 and L4/5 disc space narrowing.'));
+  assert.ok(single(two, Q).includes('\nL3/4 and L4/5 disc space narrowing.\n'));
+});
+
+test('No definite compression fracture：無骨折且無 needsManual 才輸出', () => {
+  const lv = makeLevels();
+  const r = single(analyze(lv), Q).split('\n');
+  assert.equal(r[1], 'No definite compression fracture.');
+  const lv2 = makeLevels(); lv2.L3.sup.a = null;
+  const a2 = analyze(lv2, { needsManual: ['L3'] });
+  assert.ok(!single(a2, Q).includes('No definite compression fracture.'));
+});
+
+test('needsManual 的椎體與節段不判讀', () => {
+  const lv = makeLevels({ ha: { L2: 23.4 } });
+  const a = analyze(lv, { needsManual: ['L2'] });
+  assert.deepEqual(plain(a.fractures), []);
+  assert.ok(!('L1/2' in a.segments) && !('L2/3' in a.segments));
+  assert.ok('L3/4' in a.segments);
+  assert.deepEqual(plain(a.needsManual), ['L2']);
+  // 缺角點但未列入 needsManual：仍不丟例外、不判
+  const lv2 = makeLevels(); lv2.L4.inf.p = null;
+  const b = analyze(lv2);
+  assert.ok(!('L4/5' in b.segments) && ('L3/4' in b.segments));
+});
+
+test('固定節段不列 listhesis', () => {
+  const lv = makeLevels({ shift: { L3: 4 } });
+  assert.equal(analyze(lv).listheses.length, 1);
+  assert.equal(analyze(lv, { instrumentedLevels: ['L3', 'L4'] }).listheses.length, 0);
+  assert.equal(analyze(lv, { instrumentedLevels: ['L3'] }).listheses.length, 1);
+});
+
+test('後滑 30% → Moderate retrolisthesis', () => {
+  const lv = makeLevels({ shift: { L2: -12 } });
+  const r = single(analyze(lv), Q);
+  assert.ok(r.includes('Moderate retrolisthesis of L2 on L3.'), r);
+});
+
+test('qualitative 措辭', () => {
+  const a = { ...analyze(makeLevels()), lordosis: null };
+  const r = single(a, { ...Q, spondylosis: false, facetArthrosis: 'lowerLumbar', baastrup: true, boneDensity: 'osteopenic',
+    hardware: [{ description: 'Pedicle screws and rods', levels: ['L4', 'L5'] }], vertebroplastyLevels: ['L3'],
+    aorticCalcification: false, otherIncidental: ['Cholelithiasis'] });
+  assert.equal(r, [
+    'L-S Spine (Lat.):', 'No definite compression fracture.',
+    'Facet joint arthrosis of lower lumbar spine.',
+    'Baastrup disease/kissing spinous processes of lower lumbar spine.',
+    'Osteopenic change of visible bony structures.',
+    'Pedicle screws and rods at L4 and L5.',
+    'Status post L3 vertebroplasty.', '', 'Cholelithiasis.',
+  ].join('\n'));
+  const r2 = single(a, { ...Q, facetArthrosis: 'lumbar', boneDensity: 'diminished' });
+  assert.ok(r2.includes('Facet joint arthrosis of lumbar spine.') && r2.includes('Generalized diminished bone density.'));
+  assert.ok(single(a, { ...Q, boneDensity: 'osteoporotic' }).includes('Osteoporotic change of visible bony structures.'));
+});
+
+test('lordosis 位置：Baastrup 之後、bone density 之前', () => {
+  const a = { ...analyze(makeLevels()), lordosis: 'loss' };
+  const r = single(a, { ...Q, baastrup: true, boneDensity: 'diminished' }).split('\n');
+  const i = r.indexOf('Loss of lumbar lordosis.');
+  assert.ok(r[i - 1].startsWith('Baastrup') && r[i + 1].startsWith('Generalized'));
+});
+
+// 動態：以 rotate 製造角度差（前下旋轉讓 L4/5 的 angle 變動）
+const dynA = (lv, mode, o = {}) => analyze(lv, { mode, ...o });
+
+test('動態：listhesis 後綴與兩張皆有', () => {
+  const flex = dynA(makeLevels({ shift: { L3: 4 } }), 'flexion');
+  const ext = dynA(makeLevels(), 'extension');
+  const d = C.dynamicFindings(flex, ext);
+  assert.equal(d.listheses[0].text, 'Grade 1 spondylolisthesis of L3 on L4, during flexion.');
+  const d2 = C.dynamicFindings(ext, flex);
+  assert.equal(d2.listheses[0].text, 'Grade 1 spondylolisthesis of L3 on L4, during extension.');
+  const both = C.dynamicFindings(flex, dynA(makeLevels({ shift: { L3: 4 } }), 'extension'));
+  assert.equal(both.listheses[0].text, 'Grade 1 spondylolisthesis of L3 on L4.');
+  const r = C.buildReport({ mode: 'dynamic', analyses: [flex, ext], qualitative: Q });
+  assert.ok(r.startsWith('L-S Spine (Flex.+Ext.):\nNo definite compression fracture.\nGrade 1 spondylolisthesis of L3 on L4, during flexion.'));
+});
+
+test('動態：hypermobility 差 14 度；差 12 度不算（嚴格大於）；no obvious', () => {
+  const a = dynA(makeLevels({ rotate: { L5: -2 } }), 'flexion');
+  const b = dynA(makeLevels({ rotate: { L5: 12 } }), 'extension');
+  const d = C.dynamicFindings(a, b);
+  assert.deepEqual(plain(d.hypermobility), [{ segName: 'L4/5', deg: 14 }]);
+  assert.ok(d.allMeasurable);
+  const r = C.buildReport({ mode: 'dynamic', analyses: [a, b], qualitative: Q });
+  assert.ok(r.includes('L4/5 hypermobility, with approximately 14-degree angular change.'));
+  assert.ok(!r.includes('No obvious hypermobility.'));
+  const c = dynA(makeLevels({ rotate: { L5: 0 } }), 'flexion');
+  const e = dynA(makeLevels({ rotate: { L5: 11.5 } }), 'extension');
+  const d3 = C.dynamicFindings(c, e);
+  assert.deepEqual(plain(d3.hypermobility), []);
+  const r3 = C.buildReport({ mode: 'dynamic', analyses: [c, e], qualitative: Q });
+  assert.ok(r3.includes('No obvious hypermobility.'));
+});
+
+test('動態：有節段缺 geometry 時不輸出 No obvious hypermobility', () => {
+  const lv = makeLevels(); lv.L2.inf.a = null;
+  const a = dynA(lv, 'flexion', { needsManual: ['L2'] });
+  const b = dynA(makeLevels(), 'extension');
+  const d = C.dynamicFindings(a, b);
+  assert.equal(d.allMeasurable, false);
+  const r = C.buildReport({ mode: 'dynamic', analyses: [a, b], qualitative: Q });
+  assert.ok(!r.includes('No obvious hypermobility.'));
+  assert.ok(!r.includes('No definite compression fracture.'));
+});
+
+test('動態：只比較兩張都有 geometry 的節段', () => {
+  const lv = makeLevels({ rotate: { L5: 30 } }); lv.L3.sup.a = null; // L3/4 與 L2/3 在 flexion 缺
+  const a = dynA(lv, 'flexion', { needsManual: ['L3'] });
+  const b = dynA(makeLevels({ rotate: { L5: 0 } }), 'extension');
+  const d = C.dynamicFindings(a, b);
+  assert.ok(!d.hypermobility.some(h => h.segName === 'L2/3' || h.segName === 'L3/4'));
+  assert.ok(d.hypermobility.some(h => h.segName === 'L4/5'));
+});
+
+test('動態模式不輸出 wedge angle 與 lordosis', () => {
+  const a = { ...dynA(mainCase(), 'flexion'), lordosis: 'loss' };
+  const b = { ...dynA(mainCase(), 'extension'), lordosis: 'loss' };
+  assert.ok(a.wedgeAngles.length > 0);
+  const r = C.buildReport({ mode: 'dynamic', analyses: [a, b], qualitative: Q });
+  assert.ok(!/wedge angle/.test(r) && !/lordosis/.test(r));
+});

@@ -745,5 +745,168 @@
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = RulesCore;
 </script>
+<script id="report-core">
+  // 電報式報告產生：純函式，無 DOM。依賴 rules-core 的全域 RulesCore。
+  //
+  // levels：{ T12:{sup:{a,p},inf:{a,p}}, L1:..., ..., S1:... }（已 relabel/toLevels；鍵存在即該節存在）。
+  // qualitative（第一階段 schema 的「已換成節段名」版本，由呼叫端 Task 6 轉換）：
+  //   { spondylosis:bool, facetArthrosis:'none'|'lumbar'|'lowerLumbar', baastrup:bool,
+  //     boneDensity:'normal'|'diminished'|'osteopenic'|'osteoporotic', degenerativeEndplateChange:bool,
+  //     hardware:[{description:string, levels:string[]}],   // 原 bodyIndices → 節段名
+  //     vertebroplastyLevels:string[],                      // 原 vertebroplastyBodyIndices → 節段名
+  //     aorticCalcification:bool, otherIncidental:string[] }
+  // needsManual：必要角點含 null 或被驗證器拒絕的「節段名」清單；這些椎體／節段不判讀。
+  const ReportCore = (function () {
+    'use strict';
+    const R = RulesCore;
+    const VERTS = ['T12', 'L1', 'L2', 'L3', 'L4', 'L5'];
+    const ALL = VERTS.concat(['S1']);
+    const SEG_ORDER = ['T12/L1', 'L1/2', 'L2/3', 'L3/4', 'L4/5', 'L5/S1'];
+
+    function joinNames(a) {
+      if (a.length <= 1) return a.join('');
+      return a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+    }
+    const sentence = s => { s = String(s).trim(); return /[.!?]$/.test(s) ? s : s + '.'; };
+
+    function analyzeImage(levels, opts) {
+      const o = opts || {};
+      const lv = levels || {};
+      const fixed = new Set(o.instrumentedLevels || []);
+      const manual = new Set(o.needsManual || []);
+      const exists = n => Object.prototype.hasOwnProperty.call(lv, n);
+      const out = { mode: o.mode || 'neutral', fractures: [], listheses: [], narrowing: [], wedgeAngles: [],
+        lordosis: null, segments: {}, existingSegments: [], fixedSegments: [], needsManual: Array.from(manual) };
+      for (const n of VERTS) {
+        if (!exists(n) || manual.has(n)) continue;
+        const f = R.fractureFinding(n, lv[n]);
+        if (f) out.fractures.push(f);
+      }
+      for (let i = 0; i < ALL.length - 1; i++) {
+        const up = ALL[i], lo = ALL[i + 1];
+        if (!exists(up) || !exists(lo)) continue;
+        const name = R.segmentName(up, lo);
+        out.existingSegments.push(name);
+        const isFixed = fixed.has(up) && fixed.has(lo);
+        if (isFixed) out.fixedSegments.push(name);
+        if (manual.has(up) || manual.has(lo)) continue;
+        const g = R.segmentGeometry(lv[up], lv[lo]);
+        if (!g) continue;
+        out.segments[name] = g;
+        if (!isFixed) {
+          const f = R.listhesisFinding(name, g);
+          if (f) out.listheses.push(Object.assign({}, f, { upper: up, lower: lo }));
+        }
+        const w = R.wedgeAngleFinding(name, g);
+        if (w) out.wedgeAngles.push(w);
+      }
+      out.narrowing = R.narrowingFindings(out.segments);
+      if (exists('T12') && exists('L5') && !manual.has('T12') && !manual.has('L5')) out.lordosis = R.lordosisFinding(lv);
+      return out;
+    }
+
+    const listhesisText = f => f.direction === 'antero'
+      ? `Grade ${f.grade} spondylolisthesis of ${f.upper} on ${f.lower}`
+      : `${f.grade} retrolisthesis of ${f.upper} on ${f.lower}`;
+
+    function dynamicFindings(flexA, extA) {
+      const fx = flexA || {}, ex = extA || {};
+      const fs = fx.segments || {}, es = ex.segments || {};
+      const fixed = new Set([].concat(fx.fixedSegments || [], ex.fixedSegments || []));
+      const both = n => fs[n] && es[n];
+      const find = (a, n) => (a.listheses || []).find(f => f.segName === n);
+      const listheses = [], hypermobility = [];
+      for (const n of SEG_ORDER) {
+        if (!both(n)) continue;
+        const a = find(fx, n), b = find(ex, n);
+        if (a && b) {
+          const f = Math.abs(a.percent) >= Math.abs(b.percent) ? a : b;
+          listheses.push({ segName: n, text: listhesisText(f) + '.' });
+        } else if (a || b) {
+          listheses.push({ segName: n, text: listhesisText(a || b) + `, during ${a ? 'flexion' : 'extension'}.` });
+        }
+        if (!fixed.has(n)) {
+          const diff = Math.abs(fs[n].angleDeg - es[n].angleDeg);
+          if (diff > R.RULES.hypermobilityDeg) hypermobility.push({ segName: n, deg: Math.round(diff) });
+        }
+      }
+      const existing = SEG_ORDER.filter(n => (fx.existingSegments || []).includes(n) || (ex.existingSegments || []).includes(n));
+      const allMeasurable = existing.length > 0 && existing.every(both);
+      return { listheses, hypermobility, allMeasurable };
+    }
+
+    function qualitativeLines(q, opts) {
+      const lines = [];
+      if (q.spondylosis) lines.push('Spondylosis of spine.');
+      if (q.facetArthrosis === 'lumbar') lines.push('Facet joint arthrosis of lumbar spine.');
+      else if (q.facetArthrosis === 'lowerLumbar') lines.push('Facet joint arthrosis of lower lumbar spine.');
+      if (q.baastrup) lines.push('Baastrup disease/kissing spinous processes of lower lumbar spine.');
+      if (opts.lordosis === 'loss') lines.push('Loss of lumbar lordosis.');
+      else if (opts.lordosis === 'hyper') lines.push('Increased lumbar lordosis.');
+      if (q.boneDensity === 'diminished') lines.push('Generalized diminished bone density.');
+      else if (q.boneDensity === 'osteopenic') lines.push('Osteopenic change of visible bony structures.');
+      else if (q.boneDensity === 'osteoporotic') lines.push('Osteoporotic change of visible bony structures.');
+      for (const h of q.hardware || []) {
+        if (!h || !h.description) continue;
+        const lvls = (h.levels || []).length ? ' at ' + joinNames(h.levels) : '';
+        lines.push(sentence(String(h.description).trim().replace(/[.!?]$/, '') + lvls));
+      }
+      if ((q.vertebroplastyLevels || []).length) lines.push(`Status post ${joinNames(q.vertebroplastyLevels)} vertebroplasty.`);
+      return lines;
+    }
+
+    function buildReport(input) {
+      const inp = input || {};
+      const dynamic = inp.mode === 'dynamic';
+      const analyses = inp.analyses || [];
+      const q = inp.qualitative || {};
+      const lines = [dynamic ? 'L-S Spine (Flex.+Ext.):' : 'L-S Spine (Lat.):'];
+      const manual = analyses.some(a => (a.needsManual || []).length > 0);
+
+      // 骨折：兩張取同一節段較嚴重者
+      const fr = {};
+      for (const a of analyses) for (const f of a.fractures || []) {
+        if (!fr[f.level] || (f.kind === 'definite' && fr[f.level].kind !== 'definite')) fr[f.level] = f;
+      }
+      const frs = VERTS.filter(n => fr[n]).map(n => fr[n]);
+      for (const f of frs) lines.push(f.kind === 'definite' ? `${f.level} compression fracture.` : `${f.level} compression fracture cannot be excluded.`);
+      if (!frs.length && !manual) lines.push('No definite compression fracture.');
+
+      let narrow, lordosis = null;
+      if (dynamic) {
+        const flex = analyses.find(a => a.mode === 'flexion') || analyses[0] || {};
+        const ext = analyses.find(a => a.mode === 'extension') || analyses[1] || {};
+        const dyn = inp.dyn || dynamicFindings(flex, ext);
+        for (const l of dyn.listheses) lines.push(l.text);
+        for (const h of dyn.hypermobility) lines.push(`${h.segName} hypermobility, with approximately ${h.deg}-degree angular change.`);
+        if (dyn.allMeasurable && !dyn.hypermobility.length) lines.push('No obvious hypermobility.');
+        const set = new Set();
+        for (const a of analyses) for (const n of a.narrowing || []) set.add(n);
+        narrow = SEG_ORDER.filter(n => set.has(n));
+      } else {
+        const a = analyses[0] || {};
+        for (const f of a.listheses || []) lines.push(listhesisText(f) + '.');
+        narrow = a.narrowing || [];
+        lordosis = a.lordosis || null;
+      }
+      if (narrow.length) {
+        lines.push(q.degenerativeEndplateChange
+          ? `Degenerative disc disease with ${joinNames(narrow)} disc space narrowing.`
+          : `${joinNames(narrow)} disc space narrowing.`);
+      }
+      if (!dynamic) for (const w of (analyses[0] || {}).wedgeAngles || []) lines.push(`Increased ${w.segName} wedge angle, ${w.deg} degree.`);
+      for (const l of qualitativeLines(q, { lordosis })) lines.push(l);
+
+      const inc = [];
+      if (q.aorticCalcification) inc.push('Intimal calcification of aorta.');
+      for (const s of q.otherIncidental || []) if (s && String(s).trim()) inc.push(sentence(s));
+      if (inc.length) { lines.push(''); for (const l of inc) lines.push(l); }
+      return lines.join('\n');
+    }
+
+    return { analyzeImage, dynamicFindings, buildReport };
+  })();
+  if (typeof module !== 'undefined' && module.exports) module.exports = ReportCore;
+</script>
 </body>
 </html>
