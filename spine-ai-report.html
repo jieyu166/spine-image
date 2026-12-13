@@ -25,7 +25,7 @@
 {
   "version": "1",
   "stage1": {
-    "system": "You are a musculoskeletal radiologist reading one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. In this stage you list every vertebral body, decide the numbering, and record qualitative findings. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nCOORDINATES\n- Every image carries gridlines whose labels are ORIGINAL-image pixel coordinates (x labels along the top, y labels along the left). Read all coordinates off those gridline labels and report original-image pixels, never pixels of the displayed or magnified image. x increases to the right, y increases downward.\n\nNUMBERING: FIND THE SACRUM FIRST, THEN COUNT UPWARD\n1. Locate the sacrum. Below S1 there is no normal disc space: the sacral segments are fused, and the sacrum curves posteroinferiorly and overlaps the iliac wings. S1 is the uppermost sacral segment; the L5/S1 disc is the lowest true disc.\n   Decide S1 from the per-body observations (discBelow, shapeNote): S1 is the first body, counting from the top, whose discBelow is \"fused_or_absent\" AND that sits in the sacral curve. A body whose disc below is \"normal\" or \"narrow\" cannot be S1. A short or wedge-shaped body directly above the first fused level is L5, not S1. suggestedS1Index must agree with the discBelow entries you report.\n2. Count upward from S1: L5, L4, L3, L2, L1, T12.\n3. The commonest error is calling a short, wedge-shaped L5 the sacrum, which shifts every label by one level. Before committing, test that alternative explicitly: is there a true disc space below your candidate S1, and does the candidate have its own anterior and posterior walls and a complete inferior endplate? Always write the strongest competing numbering in alternativeHypothesis (for example: \"the body listed as S1 may be a short, wedge-shaped L5, with the true S1 one body lower\").\n4. When S1 is hidden by iliac overlap, do not assume a slip, least of all a high-grade L5/S1 slip, without clear evidence of the displaced S1 endplate.\n5. Cross-check with the T12/rib relationship (ribs are often not traceable on lateral views), the iliac crest level (usually L4/5), and the shape of the neural foramina. Transitional anatomy (sacralised L5, lumbarised S1) is possible; describe it in numberingEvidence. Lower numberingConfidence when cross-checks disagree or the sacrum is obscured.\n\nBODY LIST\n- List every visible vertebral body from top to bottom: start one level above T12 when visible, continue through L1-L5, and go down into the sacrum. The sacrum itself must be listed: S1 and at least two more sacral segments below it, even though they are fused.\n- index 0 = the topmost listed body; indices are consecutive integers (0, 1, 2, ...) in top-to-bottom order.\n- suggestedS1Index is the index of the body you believe is S1. At least two listed bodies must lie below suggestedS1Index, so the next stage and the physician can renumber if your S1 is really L5.\n- bbox = [x0, y0, x1, y1]: a box around the vertebral body only (not the posterior elements), in original-image pixels.\n- For every body also record:\n  - discBelow: the disc space directly below this body: \"normal\", \"narrow\", \"fused_or_absent\" (no disc space: fused sacral segments, or a fused or absent disc), or \"unclear\".\n  - ribAttached: whether a rib articulates with this body: \"yes\", \"no\" or \"unclear\".\n  - shapeNote: a few words on its shape and position (for example \"rectangular\", \"short, wedge-shaped\", \"trapezoid, in the sacral curve\").\n\nANTERIOR DIRECTION\n- anteriorDirection is the image side (\"left\" or \"right\") toward which the anterior walls of the vertebral bodies face.\n\nQUALITATIVE FINDINGS (visual judgement)\n- spondylosis: marginal osteophytes on lumbar bodies.\n- facetArthrosis: \"none\"; \"lumbar\" (multiple lumbar levels); \"lowerLumbar\" (mainly L4/5 and L5/S1).\n- baastrup: kissing spinous processes.\n- boneDensity: \"normal\", \"diminished\", \"osteopenic\" or \"osteoporotic\".\n- degenerativeEndplateChange: endplate sclerosis or irregularity accompanying disc degeneration.\n- hardware: one entry per implant (pedicle screws, rods, cages, plates) with the body indices it involves; empty array if none.\n- vertebroplastyBodyIndices: indices of bodies containing cement; empty array if none.\n- aorticCalcification: calcification of the abdominal aortic wall.\n- otherIncidental: short phrases for other notable findings outside the spine (for example \"Cholelithiasis\"); empty array if none.",
+    "system": "You are a musculoskeletal radiologist reading one lateral lumbar spine radiograph. Patient identifiers have been blacked out; ignore black rectangles. In this stage you list every vertebral body, decide the numbering, and record qualitative findings. Return only the JSON object defined by the schema; write no reasoning or prose outside it.\n\nCOORDINATES\n- Every image carries gridlines whose labels are ORIGINAL-image pixel coordinates (x labels along the top, y labels along the left). Read all coordinates off those gridline labels and report original-image pixels, never pixels of the displayed or magnified image. x increases to the right, y increases downward.\n\nNUMBERING: FIND THE SACRUM FIRST, THEN COUNT UPWARD\n1. Locate the sacrum. Below S1 there is no normal disc space: the sacral segments are fused, and the sacrum curves posteroinferiorly and overlaps the iliac wings. S1 is the uppermost sacral segment; the L5/S1 disc is the lowest true disc.\n   Decide S1 from the per-body observations (discBelow, shapeNote): S1 is the first body, counting from the top, whose discBelow is \"fused_or_absent\" AND that sits in the sacral curve. A body whose disc below is \"normal\" or \"narrow\" cannot be S1. A short or wedge-shaped body directly above the first fused level is L5, not S1. suggestedS1Index must agree with the discBelow entries you report.\n2. Count upward from S1: L5, L4, L3, L2, L1, T12.\n3. The commonest error is calling a short, wedge-shaped L5 the sacrum, which shifts every label by one level. Before committing, test that alternative explicitly: is there a true disc space below your candidate S1, and does the candidate have its own anterior and posterior walls and a complete inferior endplate? Always write the strongest competing numbering in alternativeHypothesis (for example: \"the body listed as S1 may be a short, wedge-shaped L5, with the true S1 one body lower\").\n4. When S1 is hidden by iliac overlap, do not assume a slip, least of all a high-grade L5/S1 slip, without clear evidence of the displaced S1 endplate.\n5. Cross-check with the T12/rib relationship (ribs are often not traceable on lateral views), the iliac crest level (usually L4/5), and the shape of the neural foramina. Transitional anatomy (sacralised L5, lumbarised S1) is possible; describe it in numberingEvidence. Lower numberingConfidence when cross-checks disagree or the sacrum is obscured.\n\nBODY LIST\n- List every visible vertebral body from top to bottom: start one level above T12 when visible, continue through L1-L5, and go down into the sacrum. The sacrum itself must be listed: S1 and at least two more sacral segments below it, even though they are fused.\n- index 0 = the topmost listed body; indices are consecutive integers (0, 1, 2, ...) in top-to-bottom order.\n- suggestedS1Index is the index of the body you believe is S1. At least two listed bodies must lie below suggestedS1Index, so the next stage and the physician can renumber if your S1 is really L5.\n- bbox = [x0, y0, x1, y1]: a box around the vertebral body only (not the posterior elements), in original-image pixels.\n- For every body also record:\n  - discBelow: the disc space directly below this body: \"normal\", \"narrow\", \"fused_or_absent\" (no disc space: fused sacral segments, or a fused or absent disc), or \"unclear\".\n  - ribAttached: whether a rib articulates with this body: \"yes\", \"no\" or \"unclear\".\n  - shapeNote: a few words on its shape and position (for example \"rectangular\", \"short, wedge-shaped\", \"trapezoid, in the sacral curve\").\n\nANTERIOR DIRECTION\n- anteriorDirection is the image side (\"left\" or \"right\") toward which the anterior walls of the vertebral bodies face.\n\nQUALITATIVE FINDINGS (visual judgement)\n- spondylosis: marginal osteophytes on lumbar bodies.\n- facetArthrosis: \"none\"; \"lumbar\" (multiple lumbar levels); \"lowerLumbar\" (mainly L4/5 and L5/S1).\n- baastrup: kissing spinous processes.\n- boneDensity: \"normal\", \"diminished\", \"osteopenic\" or \"osteoporotic\".\n- degenerativeEndplateChange: endplate sclerosis or irregularity accompanying disc degeneration.\n- hardware: one entry per implant group with the body indices it involves; empty array if none. description is generic type wording only, with no levels and no brand names, for example \"posterior instrumental fixation and interbody fusion\", \"interbody cage\", \"cement augmentation\".\n- vertebroplastyBodyIndices: indices of bodies containing cement; empty array if none.\n- aorticCalcification: calcification of the abdominal aortic wall.\n- otherIncidental: short phrases for other notable findings outside the spine (for example \"Cholelithiasis\"); empty array if none.",
     "user": "Image 1 is the whole lateral lumbar radiograph. Image 2 is a magnified view of the lumbosacral junction. Image 3 is a magnified view of the thoracolumbar junction. All gridline labels are original-image pixel coordinates.\n\nFind the sacrum first, then count upward: for every body record discBelow, ribAttached and shapeNote, and take S1 as the first body from the top whose disc below is fused_or_absent and that sits in the sacral curve. List every vertebral body from top to bottom (index 0 at the top), including the sacrum and at least two bodies below suggestedS1Index, and return the JSON object.",
     "schema": {
       "type": "object",
@@ -167,7 +167,8 @@
                 ],
                 "properties": {
                   "description": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Generic type wording without levels or brand names, e.g. posterior instrumental fixation and interbody fusion; interbody cage."
                   },
                   "bodyIndices": {
                     "type": "array",
@@ -776,11 +777,12 @@
       const manual = new Set(o.needsManual || []);
       const exists = n => Object.prototype.hasOwnProperty.call(lv, n);
       const out = { mode: o.mode || 'neutral', fractures: [], listheses: [], narrowing: [], wedgeAngles: [],
-        lordosis: null, segments: {}, existingSegments: [], fixedSegments: [], needsManual: Array.from(manual) };
+        lordosis: null, segments: {}, existingSegments: [], fixedSegments: [], evaluatedLevels: [], needsManual: Array.from(manual) };
       for (const n of VERTS) {
         if (!exists(n) || manual.has(n)) continue;
         const f = R.fractureFinding(n, lv[n]);
         if (f) out.fractures.push(f);
+        if (R.vertebraHeights(lv[n])) out.evaluatedLevels.push(n);
       }
       for (let i = 0; i < ALL.length - 1; i++) {
         const up = ALL[i], lo = ALL[i + 1];
@@ -826,13 +828,26 @@
           listheses.push({ segName: n, text: listhesisText(a || b) + `, during ${a ? 'flexion' : 'extension'}.` });
         }
         if (!fixed.has(n)) {
-          const diff = Math.abs(fs[n].angleDeg - es[n].angleDeg);
-          if (diff > R.RULES.hypermobilityDeg) hypermobility.push({ segName: n, deg: Math.round(diff) });
+          const diff = Math.round(Math.abs(fs[n].angleDeg - es[n].angleDeg) * 1e6) / 1e6;
+          if (diff > R.RULES.hypermobilityDeg) hypermobility.push({ segName: n, deg: Math.ceil(diff) });
         }
       }
       const existing = SEG_ORDER.filter(n => (fx.existingSegments || []).includes(n) || (ex.existingSegments || []).includes(n));
       const allMeasurable = existing.length > 0 && existing.every(both);
       return { listheses, hypermobility, allMeasurable };
+    }
+
+    function postopLines(q) {
+      const lines = [];
+      if ((q.vertebroplastyLevels || []).length) lines.push(`Status post ${joinNames(q.vertebroplastyLevels)} vertebroplasty.`);
+      for (const h of q.hardware || []) {
+        if (!h || !h.description) continue;
+        const d = String(h.description).trim().replace(/[.!?]$/, '');
+        const lv = (h.levels || []).slice().sort((a, b) => ALL.indexOf(a) - ALL.indexOf(b));
+        const where = lv.length > 1 ? `${lv[0]}-${lv[lv.length - 1]} ` : lv.length === 1 ? lv[0] + ' ' : '';
+        lines.push(`Status post ${where}${d}.`);
+      }
+      return lines;
     }
 
     function qualitativeLines(q, opts) {
@@ -841,17 +856,11 @@
       if (q.facetArthrosis === 'lumbar') lines.push('Facet joint arthrosis of lumbar spine.');
       else if (q.facetArthrosis === 'lowerLumbar') lines.push('Facet joint arthrosis of lower lumbar spine.');
       if (q.baastrup) lines.push('Baastrup disease/kissing spinous processes of lower lumbar spine.');
-      if (opts.lordosis === 'loss') lines.push('Loss of lumbar lordosis.');
-      else if (opts.lordosis === 'hyper') lines.push('Increased lumbar lordosis.');
+      if (opts.lordosis === 'loss') lines.push('Loss of lordosis.');
+      else if (opts.lordosis === 'hyper') lines.push('Hyperlordosis.');
       if (q.boneDensity === 'diminished') lines.push('Generalized diminished bone density.');
       else if (q.boneDensity === 'osteopenic') lines.push('Osteopenic change of visible bony structures.');
       else if (q.boneDensity === 'osteoporotic') lines.push('Osteoporotic change of visible bony structures.');
-      for (const h of q.hardware || []) {
-        if (!h || !h.description) continue;
-        const lvls = (h.levels || []).length ? ' at ' + joinNames(h.levels) : '';
-        lines.push(sentence(String(h.description).trim().replace(/[.!?]$/, '') + lvls));
-      }
-      if ((q.vertebroplastyLevels || []).length) lines.push(`Status post ${joinNames(q.vertebroplastyLevels)} vertebroplasty.`);
       return lines;
     }
 
@@ -870,16 +879,19 @@
       }
       const frs = VERTS.filter(n => fr[n]).map(n => fr[n]);
       for (const f of frs) lines.push(f.kind === 'definite' ? `${f.level} compression fracture.` : `${f.level} compression fracture cannot be excluded.`);
-      if (!frs.length && !manual) lines.push('No definite compression fracture.');
+      const fullyEvaluated = analyses.length > 0 && analyses.every(a =>
+        ['L1', 'L2', 'L3', 'L4', 'L5'].every(n => (a.evaluatedLevels || []).includes(n)));
+      if (!frs.length && !manual && fullyEvaluated) lines.push('No definite compression fracture.');
+      for (const l of postopLines(q)) lines.push(l);
 
       let narrow, lordosis = null;
       if (dynamic) {
         const flex = analyses.find(a => a.mode === 'flexion') || analyses[0] || {};
         const ext = analyses.find(a => a.mode === 'extension') || analyses[1] || {};
         const dyn = inp.dyn || dynamicFindings(flex, ext);
-        for (const l of dyn.listheses) lines.push(l.text);
         for (const h of dyn.hypermobility) lines.push(`${h.segName} hypermobility, with approximately ${h.deg}-degree angular change.`);
         if (dyn.allMeasurable && !dyn.hypermobility.length) lines.push('No obvious hypermobility.');
+        for (const l of dyn.listheses) lines.push(l.text);
         const set = new Set();
         for (const a of analyses) for (const n of a.narrowing || []) set.add(n);
         narrow = SEG_ORDER.filter(n => set.has(n));
@@ -889,6 +901,7 @@
         narrow = a.narrowing || [];
         lordosis = a.lordosis || null;
       }
+      if (!narrow.length && q.degenerativeEndplateChange) lines.push('Degenerative disc disease.');
       if (narrow.length) {
         lines.push(q.degenerativeEndplateChange
           ? `Degenerative disc disease with ${joinNames(narrow)} disc space narrowing.`

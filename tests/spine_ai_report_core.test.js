@@ -126,15 +126,16 @@ test('後滑 30% → Moderate retrolisthesis', () => {
 test('qualitative 措辭', () => {
   const a = { ...analyze(makeLevels()), lordosis: null };
   const r = single(a, { ...Q, spondylosis: false, facetArthrosis: 'lowerLumbar', baastrup: true, boneDensity: 'osteopenic',
-    hardware: [{ description: 'Pedicle screws and rods', levels: ['L4', 'L5'] }], vertebroplastyLevels: ['L3'],
+    hardware: [{ description: 'posterior instrumental fixation and interbody fusion', levels: ['L5', 'L4'] }], vertebroplastyLevels: ['L3'],
     aorticCalcification: false, otherIncidental: ['Cholelithiasis'] });
   assert.equal(r, [
     'L-S Spine (Lat.):', 'No definite compression fracture.',
+    'Status post L3 vertebroplasty.',
+    'Status post L4-L5 posterior instrumental fixation and interbody fusion.',
     'Facet joint arthrosis of lower lumbar spine.',
     'Baastrup disease/kissing spinous processes of lower lumbar spine.',
     'Osteopenic change of visible bony structures.',
-    'Pedicle screws and rods at L4 and L5.',
-    'Status post L3 vertebroplasty.', '', 'Cholelithiasis.',
+    '', 'Cholelithiasis.',
   ].join('\n'));
   const r2 = single(a, { ...Q, facetArthrosis: 'lumbar', boneDensity: 'diminished' });
   assert.ok(r2.includes('Facet joint arthrosis of lumbar spine.') && r2.includes('Generalized diminished bone density.'));
@@ -144,8 +145,10 @@ test('qualitative 措辭', () => {
 test('lordosis 位置：Baastrup 之後、bone density 之前', () => {
   const a = { ...analyze(makeLevels()), lordosis: 'loss' };
   const r = single(a, { ...Q, baastrup: true, boneDensity: 'diminished' }).split('\n');
-  const i = r.indexOf('Loss of lumbar lordosis.');
+  const i = r.indexOf('Loss of lordosis.');
   assert.ok(r[i - 1].startsWith('Baastrup') && r[i + 1].startsWith('Generalized'));
+  const h = single({ ...a, lordosis: 'hyper' }, Q);
+  assert.ok(h.includes('\nHyperlordosis.\n') && !h.includes('Loss of'));
 });
 
 // 動態：以 rotate 製造角度差（前下旋轉讓 L4/5 的 angle 變動）
@@ -161,10 +164,10 @@ test('動態：listhesis 後綴與兩張皆有', () => {
   const both = C.dynamicFindings(flex, dynA(makeLevels({ shift: { L3: 4 } }), 'extension'));
   assert.equal(both.listheses[0].text, 'Grade 1 spondylolisthesis of L3 on L4.');
   const r = C.buildReport({ mode: 'dynamic', analyses: [flex, ext], qualitative: Q });
-  assert.ok(r.startsWith('L-S Spine (Flex.+Ext.):\nNo definite compression fracture.\nGrade 1 spondylolisthesis of L3 on L4, during flexion.'));
+  assert.ok(r.startsWith('L-S Spine (Flex.+Ext.):\nNo definite compression fracture.\nNo obvious hypermobility.\nGrade 1 spondylolisthesis of L3 on L4, during flexion.'));
 });
 
-test('動態：hypermobility 差 14 度；差 12 度不算（嚴格大於）；no obvious', () => {
+test('動態：hypermobility 差 14 度；差 11.5 度不算；no obvious', () => {
   const a = dynA(makeLevels({ rotate: { L5: -2 } }), 'flexion');
   const b = dynA(makeLevels({ rotate: { L5: 12 } }), 'extension');
   const d = C.dynamicFindings(a, b);
@@ -207,4 +210,72 @@ test('動態模式不輸出 wedge angle 與 lordosis', () => {
   assert.ok(a.wedgeAngles.length > 0);
   const r = C.buildReport({ mode: 'dynamic', analyses: [a, b], qualitative: Q });
   assert.ok(!/wedge angle/.test(r) && !/lordosis/.test(r));
+});
+
+test('hypermobility 邊界：恰好 12.0 度不算；12.4 度印出 13（不會印 12）', () => {
+  const lvA = makeLevels({ rotate: { L5: 0 } });
+  const exact = C.dynamicFindings(dynA(lvA, 'flexion'), dynA(makeLevels({ rotate: { L5: 12 } }), 'extension'));
+  assert.deepEqual(plain(exact.hypermobility), []);
+  const over = C.dynamicFindings(dynA(lvA, 'flexion'), dynA(makeLevels({ rotate: { L5: 12.4 } }), 'extension'));
+  assert.deepEqual(plain(over.hypermobility), [{ segName: 'L4/5', deg: 13 }]);
+});
+
+test('R19：No definite 需至少一張、L1-L5 皆實際評估、無 needsManual', () => {
+  assert.ok(!C.buildReport({ mode: 'single', analyses: [], qualitative: Q }).includes('No definite compression fracture.'));
+  const lv = makeLevels(); delete lv.L3;
+  assert.ok(!single(analyze(lv), Q).includes('No definite compression fracture.'));
+  const lv2 = makeLevels(); lv2.L3.inf.p = null; // 缺角點但未列入 needsManual
+  assert.ok(!single(analyze(lv2), Q).includes('No definite compression fracture.'));
+  assert.ok(single(analyze(makeLevels()), Q).includes('No definite compression fracture.'));
+});
+
+test('degenerativeEndplateChange 無 narrowing → Degenerative disc disease.', () => {
+  const r = single(analyze(makeLevels()), { ...Q, degenerativeEndplateChange: true });
+  assert.ok(r.split('\n').includes('Degenerative disc disease.'));
+});
+
+test('hardware 句：單節與多節範圍', () => {
+  const a = analyze(makeLevels());
+  const r = single(a, { ...Q, hardware: [{ description: 'interbody cage', levels: ['L4'] }, { description: 'posterior instrumental fixation', levels: ['L5', 'S1', 'L4'] }] });
+  assert.ok(r.includes('Status post L4 interbody cage.') && r.includes('Status post L4-S1 posterior instrumental fixation.'));
+});
+
+test('完整字串：動態報告順序', () => {
+  const lvF = makeLevels({ shift: { L3: 4 }, disc: [20, 20, 20, 20, 8, 20], rotate: { L5: -2 } });
+  const lvE = makeLevels({ disc: [20, 20, 20, 20, 8, 20], rotate: { L5: 12 } });
+  const F2 = { level: 'L2', kind: 'definite', ratio: 0.7 };
+  const flex = { ...dynA(lvF, 'flexion'), fractures: [F2] }, ext = dynA(lvE, 'extension');
+  const q = { ...Q, facetArthrosis: 'lowerLumbar', boneDensity: 'diminished', hardware: [{ description: 'posterior instrumental fixation', levels: ['L5', 'S1'] }] };
+  const r = C.buildReport({ mode: 'dynamic', analyses: [flex, ext], qualitative: q });
+  assert.equal(r, [
+    'L-S Spine (Flex.+Ext.):',
+    'L2 compression fracture.',
+    'Status post L5-S1 posterior instrumental fixation.',
+    'L4/5 hypermobility, with approximately 14-degree angular change.',
+    'Grade 1 spondylolisthesis of L3 on L4, during flexion.',
+    'L4/5 disc space narrowing.',
+    'Spondylosis of spine.',
+    'Facet joint arthrosis of lower lumbar spine.',
+    'Generalized diminished bone density.',
+    '',
+    'Intimal calcification of aorta.',
+  ].join('\n'));
+});
+
+test('完整字串：術後 lateral 順序', () => {
+  const a = analyze(makeLevels());
+  const r = single({ ...a, fractures: [{ level: 'L2', kind: 'definite', ratio: 0.7 }], narrowing: ['L5/S1'], lordosis: null }, { ...Q, spondylosis: false, degenerativeEndplateChange: true, facetArthrosis: 'lowerLumbar',
+    vertebroplastyLevels: ['L3'], hardware: [{ description: 'posterior instrumental fixation and interbody fusion', levels: ['L5', 'S1'] }],
+    otherIncidental: ['Pelvic phleboliths'] });
+  assert.equal(r, [
+    'L-S Spine (Lat.):',
+    'L2 compression fracture.',
+    'Status post L3 vertebroplasty.',
+    'Status post L5-S1 posterior instrumental fixation and interbody fusion.',
+    'Degenerative disc disease with L5/S1 disc space narrowing.',
+    'Facet joint arthrosis of lower lumbar spine.',
+    '',
+    'Intimal calcification of aorta.',
+    'Pelvic phleboliths.',
+  ].join('\n'));
 });
