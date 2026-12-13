@@ -248,7 +248,7 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 # 1e. AI 輔助報告頁（2026-12，實驗功能）：用 Claude 看 1–2 張腰椎側位 X 光，先標每節椎體 4 角點，再產生電報體英文報告。
 #    直接用 Chrome 打開 spine-ai-report.html（不需要 Python）。流程：
 #    (1) 輸入自己的 Anthropic API Key（只存在這個分頁的記憶體，不提供「記住」，重新整理就要重填）。
-#    (2) 上傳 1–2 張影像，遮罩病歷號與日期區塊（遮罩後的影像才會送出）。
+#    (2) 上傳 1–2 張影像（也可在頁面按 Ctrl+V 貼上截圖，或按各欄的「從剪貼簿貼上」），遮罩病歷號與日期區塊（遮罩後的影像才會送出）。
 #    (3) 兩階段標註：第一階段判斷節段命名與各節大致位置，第二階段在放大裁切圖上逐節標 4 角點。
 #    (4) 每張影像都必須由醫師核對節段命名（數到 S1／L5 是否正確），確認後才會產生報告；
 #        信心高低不能當成略過檢查的理由（評估時第一階段信心無法分辨命名錯誤）。
@@ -344,7 +344,7 @@ python api_server_vertebra.py   # http://localhost:8001
 | `rules-core` | 判讀規則與門檻 `RULES`（只用角點計算） | `axesOpposed`、`vertebraHeights`、`fractureFinding`、`segmentGeometry`、`listhesisFinding`、`narrowingFindings`、`wedgeAngleFinding`、`lordosisFinding` |
 | `report-core` | 把每張影像的判讀結果組成電報體報告 | `analyzeImage`、`dynamicFindings`、`buildReport` |
 | `api-client` | 載入 SDK、組請求、串流呼叫、錯誤分類與遮蔽 | `createClient`、`buildRequest`、`callStage`、`classifyError`、`redact` |
-| `ui-core` | 遮罩覆蓋檢查、影像規劃與拉對比、請求內容、未評估清單、報告文字框狀態、匯出組裝 | `stage1Plan`、`stage2Plan`、`stretchLut`、`computeNeedsManual`、`uncheckedLines`、`composeReport`、`mergeQualitative`、`buildExport`、`maskCoverage`、`reportView`、`studyChangeReport`、`runStartCheck` |
+| `ui-core` | 遮罩覆蓋檢查、影像規劃與拉對比、請求內容、未評估清單、報告文字框狀態、匯出組裝 | `stage1Plan`、`stage2Plan`、`stretchLut`、`computeNeedsManual`、`uncheckedLines`、`composeReport`、`mergeQualitative`、`buildExport`、`maskCoverage`、`reportView`、`studyChangeReport`、`runStartCheck`、`pasteTargetRole`、`isTextInputTarget` |
 | `app-main` | DOM、Canvas、拖曳與流程控制 | `maskedCanvas`、`renderGrid`、`runImage`、`startRun`、`relabel`、`setConfirmed`、`updateReport`、`exportJson` |
 
 `validateStage1` 要求至少 7 節、`index` 連續、外框在影像內且由上往下排列、S1 下方至少還有兩節、`anteriorDirection` 為 left 或 right，不合格就整張失敗。`validateStage2` 把落在該張裁切圖外的點、前後順序與前方朝向矛盾的點、上終板不在下終板上方的點改成 null，並把該節列入 `needsManual`。
