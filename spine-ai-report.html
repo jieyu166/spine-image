@@ -1481,6 +1481,130 @@
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = ReportCore;
 </script>
+<script id="cspine-rules">
+  // 頸椎判讀規則：純函式，無 DOM。依賴 rules-core 的全域 RulesCore（只用其已匯出的
+  // axesOpposed、vertebraHeights、segmentGeometry，不修改 rules-core）。門檻為醫師 2026-12-13 核定。
+  // 刻意重複（計畫 R6/R7）：rules-core 未匯出 unit/sub/dot/mid/perpToward，
+  // 所以 cobbDeg 在此依 lordosisFinding 的算法重寫一份最小幾何 helper。
+  const CervicalRules = (function () {
+    'use strict';
+    const R = RulesCore;
+    const C_RULES = {
+      lordosis: { loss: 10, reversal: -10 },
+      listhesisPercent: 10,
+      gradeIMaxPercent: 25,
+      narrowing: { ratio: 0.75, baseline: ['C2/3', 'C3/4', 'C4/5'] },
+      collapse: { suspect: 0.8, mild: 0.75 },
+      collapseLevels: ['C3', 'C4', 'C5', 'C6', 'C7'],
+      hypermobilityDiffDeg: 11,
+      segOrder: ['C2/3', 'C3/4', 'C4/5', 'C5/6', 'C6/7', 'C7/T1'],
+    };
+    // 比較門檻前先四捨五入到 1e-6（同 dynamicFindings），避免浮點雜訊跨過邊界
+    const r6 = x => Math.round(x * 1e6) / 1e6;
+    const num = x => typeof x === 'number' && Number.isFinite(x);
+    const okPt = p => p && num(p.x) && num(p.y);
+    const EPS = 1e-9;
+    const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y });
+    const dot = (a, b) => a.x * b.x + a.y * b.y;
+    const unit = a => { const n = Math.hypot(a.x, a.y); return n > EPS ? { x: a.x / n, y: a.y / n } : null; };
+
+    function cervicalSegmentName(upper, lower) {
+      return upper + '/' + (/^C/.test(String(lower)) ? String(lower).slice(1) : lower);
+    }
+
+    // 上位終板 upperEnd 對下位終板 lowerEnd 的 Cobb 角（前開為正）；兩軸反向（> 90 度）或退化回 null
+    function cobbDeg(upperEnd, lowerEnd) {
+      if (!upperEnd || !lowerEnd) return null;
+      const ua = upperEnd.a, up = upperEnd.p, la = lowerEnd.a, lp = lowerEnd.p;
+      if (![ua, up, la, lp].every(okPt)) return null;
+      if (R.axesOpposed(ua, up, la, lp, 90)) return null;
+      const eU = unit(sub(ua, up)), eL = unit(sub(la, lp));
+      if (!eU || !eL) return null;
+      // 與下位終板軸垂直、指向上位終板中點的方向（上位在下位的上方）
+      const gap = { x: (ua.x + up.x) / 2 - (la.x + lp.x) / 2, y: (ua.y + up.y) / 2 - (la.y + lp.y) / 2 };
+      let n = { x: -eL.y, y: eL.x };
+      const d = dot(n, gap);
+      if (!Number.isFinite(d) || Math.abs(d) <= EPS) return null;
+      if (d < 0) n = { x: -n.x, y: -n.y };
+      return Math.atan2(dot(eU, n), dot(eU, eL)) * 180 / Math.PI;
+    }
+
+    // C2 下終板對 lowerLabel 下終板
+    function cervicalLordosis(levels, lowerLabel) {
+      const u = levels && levels.C2 && levels.C2.inf;
+      const l = levels && levels[lowerLabel] && levels[lowerLabel].inf;
+      const deg = cobbDeg(u, l);
+      if (deg === null || !Number.isFinite(deg)) return null;
+      const d = r6(deg);
+      let finding = null;
+      if (d <= C_RULES.lordosis.reversal) finding = 'reversal';
+      else if (d < C_RULES.lordosis.loss) finding = 'loss';
+      return { deg, finding, to: lowerLabel };
+    }
+
+    function cervicalListhesis(segName, geom) {
+      if (!geom || !num(geom.slipPercent)) return null;
+      const percent = r6(geom.slipPercent), abs = Math.abs(percent);
+      if (abs < C_RULES.listhesisPercent) return null;
+      const direction = percent > 0 ? 'antero' : 'retro';
+      let wording = null;
+      if (abs <= C_RULES.gradeIMaxPercent) wording = direction === 'antero' ? 'gradeI' : 'mild';
+      return { segName, direction, percent, wording };
+    }
+
+    function cervicalNarrowing(segs, excluded = []) {
+      const mean = n => (segs && segs[n] && num(segs[n].discMean)) ? segs[n].discMean : null;
+      const skip = new Set(excluded || []);
+      let baseline = null;
+      for (const n of C_RULES.narrowing.baseline) {
+        const m = mean(n);
+        if (m === null || !(m > 0) || skip.has(n)) continue;
+        if (baseline === null || m > mean(baseline)) baseline = n;
+      }
+      if (baseline === null) return { narrowed: [], baseline: null };
+      const limit = r6(C_RULES.narrowing.ratio * mean(baseline));
+      const narrowed = C_RULES.segOrder.filter(n => {
+        if (n === baseline || skip.has(n)) return false;
+        const m = mean(n);
+        return m !== null && r6(m) < limit;
+      });
+      return { narrowed, baseline };
+    }
+
+    function cervicalCollapse(level, v) {
+      if (!C_RULES.collapseLevels.includes(level)) return null;
+      const h = R.vertebraHeights(v);
+      if (!h || !(h.Ha > 0) || !(h.Hp > 0)) return null;
+      const ratio = h.Ha / h.Hp, q = r6(ratio);
+      if (q < C_RULES.collapse.mild) return { level, kind: 'mild', ratio };
+      if (q < C_RULES.collapse.suspect) return { level, kind: 'suspect', ratio };
+      return null;
+    }
+
+    // changes：{ 節段: 角度變化量 | null | 'fused' }。比較對象是 segOrder 上緊鄰、而且是數字的節段
+    // （不跨過 fused 或 null）；單向：只標活動度比任一側鄰節大超過門檻者。
+    function cervicalHypermobility(changes) {
+      const order = C_RULES.segOrder, ch = changes || {};
+      const isNum = n => num(ch[n]);
+      const positives = [], judged = [], unjudged = [];
+      order.forEach((n, i) => {
+        if (!(n in ch) || ch[n] === 'fused') return;
+        if (!isNum(n)) { unjudged.push(n); return; }
+        const peers = [order[i - 1], order[i + 1]].filter(x => x && isNum(x));
+        if (!peers.length) { unjudged.push(n); return; }
+        judged.push(n);
+        if (peers.some(x => r6(ch[n] - ch[x]) > C_RULES.hypermobilityDiffDeg)) {
+          positives.push({ segName: n, deg: Math.round(ch[n]) });
+        }
+      });
+      return { positives, judged, unjudged };
+    }
+
+    return { C_RULES, cervicalSegmentName, cobbDeg, cervicalLordosis, cervicalListhesis,
+             cervicalNarrowing, cervicalCollapse, cervicalHypermobility };
+  })();
+  if (typeof module !== 'undefined' && module.exports) module.exports = CervicalRules;
+</script>
 <!-- 瀏覽器端 API 呼叫：依模型 id 分流到 Anthropic SDK 或 OpenAI SDK（node 測試：tests/spine_ai_api_client.test.js）。
      API Key 只經過 createClient 交給 SDK，不寫入任何儲存、log 或錯誤訊息。
      兩條路徑的 callStage 都回傳 { json, usage, model, stopReason, latencyMs }，錯誤都交給 classifyError，
