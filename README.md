@@ -252,9 +252,9 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #    (3) 兩階段標註：第一階段判斷節段命名與各節大致位置，第二階段在放大裁切圖上逐節標 4 角點。
 #    (4) 每張影像都必須由醫師核對節段命名（數到 S1／L5 是否正確），確認後才會產生報告；
 #        信心高低不能當成略過檢查的理由（評估時第一階段信心無法分辨命名錯誤）。
-#    (5) 可拖曳、新增角點；被拒絕的椎體會顯示紅色「需人工標點」；匯出 JSON（v2.3）與電報體英文報告。
-#    成本與表現（claude-opus-5-5，11 張調整集，排除 2 張）：每張約 54 秒、約 0.19 美元；
-#    節段命名 5/9 正確、角點誤差中位數 19.5 px、約 48% 的角點誤差 ≤ 25 px。關卡未達標，醫師於 2026-12-13 接受此做法，
+#    (5) 可拖曳、新增角點；被拒絕的椎體會顯示紅色「需人工標點」（刻意偏離設計規格 §5.3：第二階段不重試被拒絕的椎體，改由醫師手動標點，以節省 API 用量）；匯出 JSON（v2.3）與電報體英文報告。
+#    成本與表現（claude-opus-5-5，11 張調整集；關卡數字以排除 case04、case06 後的 9 張子集量測）：每張約 54 秒、約 0.19 美元；
+#    節段命名 5/9 正確、角點誤差中位數 19.5 px、角點 coverage 78.7%、104/216（約 48%）的角點誤差 ≤ 25 px。關卡未達標，醫師於 2026-12-13 接受此做法，
 #    所以輸出一律是「草稿」，節段命名與每個角點都要人工看過。第二階段裁切範圍於最後一次評估後加寬，尚未重新量測。
 #    首次在醫院電腦使用前：先開 ai-report-probe.html 一次，確認顯示 401（代表該電腦連得到 API；用假 key，不會產生費用）。
 #    驗證：node --test tests/spine_ai_api_client.test.js tests/spine_ai_pipeline_core.test.js tests/spine_ai_report_core.test.js tests/spine_ai_rules_core.test.js tests/spine_ai_ui_core.test.js

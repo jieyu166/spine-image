@@ -55,9 +55,9 @@ python -m pytest tests/test_score_corners.py tests/test_html_blocks.py tests/tes
 | v1 | `runs/2026-12-13_opus55_high` | Task 2 原版；effort 兩階段都是 high | 4/9 | 19.2 / 74.7 px | 182/216（84.3%） | 2.24 美元 | 70.3 s |
 | r1（無效，不算一輪） | `runs/2026-12-13_opus55_r1` | R12：第一階段每節加 `discBelow`、`ribAttached`、`shapeNote`。S1 定為由上往下第一節「下方椎間盤 fused_or_absent 且位於薦椎弧度」者；下方椎間盤為 normal 或 narrow 者不可能是 S1；第一個融合節上方的短或楔形椎體是 L5。第一階段 effort 改為 xhigh | 4/9（5 張失敗） | 19.0 / 55.2 px（只算 4 張成功的） | 86/216（39.8%） | 3.92 美元 | 157.2 s |
 | 第 1 輪（r1b） | `runs/2026-12-13_opus55_r1b` | R12 的欄位與規則；第一階段 effort 改回 high、max_tokens 32000（第二階段 16000）（R13）；第二階段 crop 的 x 外推由 20% 加大到 40%（R14） | 5/9 | 19.5 / 76.5 px | 170/216（78.7%） | 2.05 美元 | 54.0 s |
+| 第 2 輪（r2，最後一輪） | `runs/2026-12-13_opus55_r2` | R15：第二階段每個交界 crop 回報 `junctions[].junction`（disc_space / fused_or_absent / unclear）。S1 改由 `deriveS1FromJunctions` 決定：由上往下第一個 fused_or_absent 交界的上節；unclear 略過；有明確判讀但沒有融合交界時取最後一節；完全沒有明確判讀時沿用第一階段。與第一階段不同時以第二階段為準，頁面會標示命名低信心。第一階段須在 S1 下方至少再列兩節（validateStage1：S1 index ≤ 節數 − 3）。其餘同第 1 輪 | 0/9 | 22.1 / 81.8 px | 170/216（78.7%） | 2.55 美元 | 78.9 s |
 
 第 1 輪（r1b）：11/11 成功。case05 由 −1 改正為 0；case03、07、08 仍是 −1，case10 變成 −1（v1 是 +1），case06（排除）仍是 −1。錯一節的案例都把真正的 L5/S1 椎間盤判成 fused_or_absent：模型有照規則選 S1，但對椎間盤的觀察是錯的。關卡未通過（節數、coverage）。
-| 第 2 輪（r2，最後一輪） | `runs/2026-12-13_opus55_r2` | R15：第二階段每個交界 crop 回報 `junctions[].junction`（disc_space / fused_or_absent / unclear）。S1 改由 `deriveS1FromJunctions` 決定：由上往下第一個 fused_or_absent 交界的上節；unclear 略過；有明確判讀但沒有融合交界時取最後一節；完全沒有明確判讀時沿用第一階段。與第一階段不同時以第二階段為準，頁面會標示命名低信心。第一階段須在 S1 下方至少再列兩節（validateStage1：S1 index ≤ 節數 − 3）。其餘同第 1 輪 | 0/9 | 22.1 / 81.8 px | 170/216（78.7%） | 2.55 美元 | 78.9 s |
 
 第 2 輪（r2）：第二階段在 7/11 張推翻第一階段，7 次全錯，第一階段原本在這 7 張都是對的。錯誤來源：薦椎交界常被判成 unclear，結果「沒有融合交界就取最後一節」把 S1 推到最下面（case05、08、10、11）；S1–S2 判成 unclear，S1 下移一節（case01）；真正的 L5/S1 椎間盤判成 fused_or_absent，S1 上移一節（case03、09）。診斷性重算（不是正式結果，同一批影像事後分析）：改用第一階段的 S1，排除 case04、06 後節數 7/9、@best 中位數 22.1、coverage 78.7%，仍未過關。兩輪調整後關卡都沒有通過。
 
