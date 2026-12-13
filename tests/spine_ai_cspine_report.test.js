@@ -586,6 +586,8 @@ test('Unremarkable：任何定性所見或缺值都擋（fail closed）', () => 
     { facetArthrosis: true }, { aorticCalcification: true }, { dish: true }, { otherIncidental: ['Goiter'] },
     { atlantoaxialNormal: false }, { retropharyngealWidened: true }, { spondylosis: undefined },
     { hardware: [{ description: '', levels: ['C5'] }] },
+    { dish: undefined }, { hardware: undefined }, { opll: undefined }, { ankylosis: undefined },
+    { opll: { levels: [] } }, { ankylosis: { present: 'unclear', levels: [] } },
   ];
   for (const o of overrides) assert.ok(!single(cleanA(), cleanQ(o)).includes(UNREMARKABLE), JSON.stringify(o));
   assert.ok(!build({ mode: 'single', analyses: [], qualitative: cleanQ() }).includes(UNREMARKABLE));

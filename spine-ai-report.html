@@ -1808,9 +1808,9 @@
     }
     function qualitativeClean(q) {
       return q.boneDensity === 'normal' && q.spondylosis === false && q.uncovertebral === false
-        && q.facetArthrosis === false && q.aorticCalcification === false && q.dish !== true
-        && emptyArr(q.hardware || []) && !(q.opll && q.opll.present === true)
-        && !(q.ankylosis && q.ankylosis.present === true)
+        && q.facetArthrosis === false && q.aorticCalcification === false && q.dish === false
+        && emptyArr(q.hardware) && Boolean(q.opll) && q.opll.present === false
+        && Boolean(q.ankylosis) && q.ankylosis.present === false
         && !arr(q.otherIncidental).some(s => s && String(s).trim())
         && q.atlantoaxialNormal !== false && q.retropharyngealWidened !== true;
     }
