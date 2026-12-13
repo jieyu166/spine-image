@@ -2411,11 +2411,11 @@
       return { ...p, outW, outH };
     }
     // run_two_stage.stage1_images：全景（不拉對比）→ 腰薦錨點 → 胸腰錨點
-    function stage1Plan(w, h, anchorCrops) {
+    function stage1Plan(w, h, anchorCrops, names = ['lumbosacral', 'thoracolumbar']) {
       const P = PipelineCore;
       const [tw, th] = P.apiResizedSize(w, h);
       const out = [withSize({ name: 'panorama', box: [0, 0, w, h], zoom: Math.min(tw / w, th / h), step: STEPS.panorama, stretch: false })];
-      for (const name of ['lumbosacral', 'thoracolumbar']) {
+      for (const name of names) {
         const a = anchorCrops[name];
         const box = [0, Math.max(0, Math.floor(a.y0 * h)), w, Math.min(h, Math.ceil(a.y1 * h))];
         const cw = box[2] - box[0], ch = box[3] - box[1];
@@ -2481,14 +2481,16 @@
     }
     function stage2CropText(c, anterior) {
       const [x0, y0, x1, y1] = c.box;
-      const what = c.upperIndex === null || c.upperIndex === undefined
-        ? `superior endplate of body ${c.lowerIndex}`
-        : `inferior endplate of body ${c.upperIndex} and superior endplate of body ${c.lowerIndex}`;
+      const none = v => v === null || v === undefined;
+      if (none(c.upperIndex) && none(c.lowerIndex)) throw new Error(`crop ${c.key} 沒有椎體索引`);
+      const what = none(c.upperIndex) ? `superior endplate of body ${c.lowerIndex}`
+        : none(c.lowerIndex) ? `inferior endplate of body ${c.upperIndex}`
+          : `inferior endplate of body ${c.upperIndex} and superior endplate of body ${c.lowerIndex}`;
       return `Crop ${c.key}: ${what}. Original-image pixel range x ${x0}-${x1}, y ${y0}-${y1}. `
         + `Anterior is on the ${anterior} side of the image.`;
     }
-    function buildStage1Content(b64s, userText) {
-      if (!Array.isArray(b64s) || b64s.length !== 3) throw new Error('第 1 階段需要 3 張影像（全景、腰薦、胸腰）');
+    function buildStage1Content(b64s, userText, imageNames = ['全景', '腰薦', '胸腰']) {
+      if (!Array.isArray(b64s) || b64s.length !== 3) throw new Error(`第 1 階段需要 3 張影像（${imageNames.join('、')}）`);
       return [...b64s.map(imageBlock), { type: 'text', text: userText }];
     }
     function buildStage2Content(userText, items, anteriorDirection) {
@@ -2500,13 +2502,24 @@
       }
       return content;
     }
+    // 部位對應的提示詞組：L 回傳原物件；C 用 cervical 子物件，第 2 階段 schema 與腰椎共用
+    function promptsFor(prompts, region = 'L') {
+      if (region !== 'C') return prompts;
+      const c = prompts.cervical;
+      return { version: prompts.version, effort: prompts.effort, maskDefaults: prompts.maskDefaults, anchorCrops: c.anchorCrops,
+        stage1: c.stage1, stage2: { system: c.stage2.system, user: c.stage2.user, schema: prompts.stage2.schema } };
+    }
     function stageParams(prompts, stage, model, content) {
       return { model, effort: prompts.effort[stage], system: prompts[stage].system, content,
         schema: prompts[stage].schema, maxTokens: MAX_TOKENS[stage] };
     }
 
     // ---------- 角點、needsManual ----------
-    function requiredCorners(name) {
+    function requiredCorners(name, region = 'L') {
+      if (region === 'C') {
+        const sides = PipelineCore.regionConfig('C').corners[name];
+        return sides ? sides.flatMap(end => [[end, 'a'], [end, 'p']]) : [];
+      }
       if (name === 'T12') return [['inf', 'a'], ['inf', 'p']];
       if (name === 'S1') return [['sup', 'a'], ['sup', 'p']];
       if (/^L[1-5]$/.test(name)) return [['sup', 'a'], ['sup', 'p'], ['inf', 'a'], ['inf', 'p']];
@@ -2514,7 +2527,17 @@
     }
     const okPt = p => p && Number.isFinite(p.x) && Number.isFinite(p.y);
     // R4：驗證器拒絕的點一律已變成 null，所以「必要角點有 null」涵蓋 null 與被拒絕兩種
-    function computeNeedsManual(levels) {
+    function computeNeedsManual(levels, region = 'L') {
+      if (region === 'C') {
+        const lowest = PipelineCore.lowestCompleteLevel(levels);
+        const bodies = ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'];
+        const t1 = levels && levels.T1;
+        // R12：T1 上終板兩角都有時，C7 為必要節（即使在 lowestCompleteLevel 之下）
+        const t1Sup = Boolean(t1 && t1.sup && okPt(t1.sup.a) && okPt(t1.sup.p));
+        const limit = lowest ? bodies.indexOf(lowest) : bodies.length - 1;
+        return bodies.filter((n, i) => levels && levels[n] && (i <= limit || (n === 'C7' && t1Sup))
+          && requiredCorners(n, 'C').some(([end, side]) => !okPt(levels[n][end] && levels[n][end][side])));
+      }
       return REPORT_ORDER.filter(n => levels && levels[n]
         && requiredCorners(n).some(([end, side]) => !okPt(levels[n][end] && levels[n][end][side])));
     }
@@ -2524,8 +2547,14 @@
     const REQUIRED_LEVELS = ['L1', 'L2', 'L3', 'L4', 'L5', 'S1'];
     const REQUIRED_VERTS = ['L1', 'L2', 'L3', 'L4', 'L5'];
     const REQUIRED_SEGMENTS = ['L1/2', 'L2/3', 'L3/4', 'L4/5', 'L5/S1'];
-    function missingLevels(levels) {
-      return REQUIRED_LEVELS.filter(n => !(levels && levels[n]));
+    function missingLevels(levels, region = 'L') {
+      const req = region === 'C' ? PipelineCore.regionConfig('C').requiredLevels : REQUIRED_LEVELS;
+      return req.filter(n => !(levels && levels[n]));
+    }
+    // 右鍵「新增」的候選：L 為必要節缺漏；C 為 reportLevels 中不存在的節
+    function addCandidates(levels, region = 'L') {
+      if (region !== 'C') return missingLevels(levels);
+      return PipelineCore.regionConfig('C').reportLevels.filter(n => !(levels && levels[n]));
     }
     // per：[{ role, levels, analysis }]；dyn：ReportCore.dynamicFindings 的結果（兩張模式）。
     // 回傳給醫師看的文字行；空陣列才代表報告涵蓋了所有必要的椎體與節段
@@ -2755,9 +2784,10 @@
       return before.uncovered.length === 0 || before.sig !== after.sig;
     }
     // 寫入第 2 階段結果：節數取第一階段 suggestedS1Index（R16），節數確認一律清除
-    function stage2ResultFields(stage1, v2) {
+    function stage2ResultFields(stage1, v2, region = 'L') {
+      const cfg = PipelineCore.regionConfig(region);
       return { bodies: v2.bodies, rejected: v2.needsManual,
-        labels: PipelineCore.assignLabels(v2.bodies.length, stage1.suggestedS1Index, 'S1'),
+        labels: PipelineCore.assignLabels(v2.bodies.length, stage1[cfg.anchorField], cfg.anchorLabel, region),
         confirmed: false, confirmedAt: null, status: 'done', phase: '' };
     }
     function baseName(filename) {
@@ -2847,8 +2877,8 @@
 
     // ---------- 新增整節（模型少列一節、醫師改名後該節缺少）----------
     // 新節段插在命名順序正確的位置；其後各節名稱不變（索引後移一格）。
-    function insertPosition(labels, name) {
-      const ord = PipelineCore.LABEL_ORDER, t = ord.indexOf(name);
+    function insertPosition(labels, name, region = 'L') {
+      const ord = PipelineCore.regionConfig(region).labelOrder, t = ord.indexOf(name);
       if (t < 0) return -1;
       let last = -1;
       for (let i = 0; i < (labels || []).length; i++) {
@@ -2865,8 +2895,11 @@
       const sh = i => (Number.isInteger(i) && i >= k ? i + d : i);
       const out = JSON.parse(JSON.stringify(stage1));
       if (Number.isInteger(out.suggestedS1Index)) out.suggestedS1Index = sh(out.suggestedS1Index);
+      if (Number.isInteger(out.suggestedC2Index)) out.suggestedC2Index = sh(out.suggestedC2Index);
+      if (Number.isInteger(out.lowestVisibleLevel)) out.lowestVisibleLevel = sh(out.lowestVisibleLevel);
       const q = out.qualitative;
       if (q) {
+        for (const k of ['opll', 'ankylosis']) if (q[k] && Array.isArray(q[k].levels)) q[k].levels = q[k].levels.map(sh);
         if (Array.isArray(q.vertebroplastyBodyIndices)) q.vertebroplastyBodyIndices = q.vertebroplastyBodyIndices.map(sh);
         if (Array.isArray(q.hardware)) q.hardware.forEach(hw => { if (Array.isArray(hw.bodyIndices)) hw.bodyIndices = hw.bodyIndices.map(sh); });
       }
@@ -2875,10 +2908,10 @@
     function shiftList(list, k, d) { return Array.isArray(list) ? list.map(i => (Number.isInteger(i) && i >= k ? i + d : i)) : list; }
     function reindexBodies(bodies) { bodies.forEach((b, i) => { b.index = i; }); return bodies; }
     // im：{ bodies, labels, stage1 }；point：第一個角點（requiredCorners(name)[0]）的位置。回傳新的 { bodies, labels, stage1, pos }，不改動輸入
-    function insertLevel(im, name, point) {
-      const req = requiredCorners(name);
+    function insertLevel(im, name, point, region = 'L') {
+      const req = requiredCorners(name, region);
       if (!req.length) throw new Error(`insertLevel：${name} 沒有必要角點`);
-      const pos = insertPosition(im.labels, name);
+      const pos = insertPosition(im.labels, name, region);
       const old = im.bodies;
       const nb = old[pos] || old[pos - 1];
       const nbb = bodyBox(nb) || [point.x - 40, point.y - 30, point.x + 40, point.y + 30];
@@ -2889,7 +2922,7 @@
         uncertain: [], added: true };
       body[end][side] = { x: point.x, y: point.y };
       const bodies = reindexBodies([...old.slice(0, pos), body, ...old.slice(pos)]);
-      const labels = PipelineCore.assignLabels(bodies.length, pos, name);
+      const labels = PipelineCore.assignLabels(bodies.length, pos, name, region);
       return { bodies, labels, stage1: shiftStage1(im.stage1, pos, 1), rejected: shiftList(im.rejected, pos, 1), pos };
     }
     // insertLevel 的反向（Esc 取消未完成的新節段）；其餘節段名稱與位置不變
@@ -2907,22 +2940,40 @@
       return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
     }
     // 可新增的缺少節段：只列緊鄰既有節段的（缺 L1、L2 時先補 L2），這樣插入不會改動其他節段的名稱，取消也能原樣還原
-    function addableLevels(missing, labels) {
-      const ord = PipelineCore.LABEL_ORDER, have = new Set((labels || []).filter(Boolean));
+    function addableLevels(missing, labels, region = 'L') {
+      const ord = PipelineCore.regionConfig(region).labelOrder, have = new Set((labels || []).filter(Boolean));
       return (missing || []).filter(n => {
         const t = ord.indexOf(n);
-        return requiredCorners(n).length && t >= 0 && ((t > 0 && have.has(ord[t - 1])) || (t + 1 < ord.length && have.has(ord[t + 1])));
+        return requiredCorners(n, region).length && t >= 0 && ((t > 0 && have.has(ord[t - 1])) || (t + 1 < ord.length && have.has(ord[t + 1])));
       });
     }
     // 右鍵選單「新增 X」項目：missing 為 missingLevels(levels) 的結果
-    function contextAddItems(missing, labels) {
-      return addableLevels(missing, labels).map(name => ({ name, label: `新增 ${name}` }));
+    function contextAddItems(missing, labels, region = 'L') {
+      return addableLevels(missing, labels, region).map(name => ({ name, label: `新增 ${name}` }));
     }
-    function addPrompt(name, doneCount) {
-      const req = requiredCorners(name);
+    function addPrompt(name, doneCount, region = 'L') {
+      const req = requiredCorners(name, region);
       if (doneCount >= req.length) return '';
       const [end, side] = req[doneCount];
       return `新增 ${name}：請點${CORNER_LABEL[`${end}.${side}`]}（${doneCount + 1}/${req.length}）；Esc 取消`;
+    }
+
+    // 換部位時套用到每張影像的結果欄位（遮罩與影像保留）
+    function resultResetFields() {
+      return { status: 'idle', phase: '', error: null, calls: [], model: null, stage1: null, bodies: null, labels: null,
+        rejected: [], selected: -1, confirmed: false, confirmedAt: null };
+    }
+    // 頸椎模式下第 1 階段自報部位不符時的提示；其餘回 null
+    function regionMismatchMessage(region, stage1Json) {
+      if (region !== 'C' || !stage1Json) return null;
+      if (stage1Json.regionCheck === 'lumbar') return '影像看起來是腰椎，請確認部位選擇。';
+      if (stage1Json.regionCheck === 'other') return '影像看起來不是頸椎側照，請確認部位選擇。';
+      return null;
+    }
+    function stage1ErrorMessage(region, stage1Json) {
+      if (region === 'C') return '第 1 階段回傳的頸椎清單不合格。可能原因：部位選錯，或影像沒有拍到上段頸椎（需看得到 C2、C3、C4）。';
+      if (stage1Json && stage1Json.suggestedS1Index === -1) return '找不到薦椎（S1）：本模式只支援腰椎側照。若是頸椎影像，請把部位改成頸椎後重試。';
+      return '第 1 階段回傳的椎體清單不合格，請重試。';
     }
 
     return { EPS, DEFAULT_MODEL, MODELS, modelProvider, sameServedModel, modelMismatchNote, MAX_TOKENS, STEPS, roundHalfEven,
@@ -2932,7 +2983,8 @@
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
       baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
-      insertPosition, insertLevel, removeLevel, refitBox, addableLevels, contextAddItems, addPrompt };
+      insertPosition, insertLevel, removeLevel, refitBox, addableLevels, contextAddItems, addPrompt,
+      shiftStage1, promptsFor, addCandidates, resultResetFields, regionMismatchMessage, stage1ErrorMessage };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = UiCore;
 </script>
