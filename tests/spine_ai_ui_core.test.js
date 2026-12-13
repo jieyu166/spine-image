@@ -572,3 +572,38 @@ test('stage2ResultFields：寫入新的第 2 階段結果時一律清除節數�
   assert.equal(f.bodies.length, 9);
   assert.equal(f.status, 'done');
 });
+
+// ---------- 剪貼簿貼上 ----------
+
+test('pasteTargetRole：單張模式一律 neutral', () => {
+  assert.equal(U.pasteTargetRole('single', [], null), 'neutral');
+  assert.equal(U.pasteTargetRole('single', ['neutral'], 'extension'), 'neutral');
+});
+
+test('pasteTargetRole：兩張模式先填第一個空欄（flexion、extension），不受選取欄位影響', () => {
+  assert.equal(U.pasteTargetRole('dynamic', [], null), 'flexion');
+  assert.equal(U.pasteTargetRole('dynamic', [], 'extension'), 'flexion');
+  assert.equal(U.pasteTargetRole('dynamic', ['flexion'], null), 'extension');
+  assert.equal(U.pasteTargetRole('dynamic', ['flexion'], 'flexion'), 'extension');
+  assert.equal(U.pasteTargetRole('dynamic', ['extension'], 'extension'), 'flexion');
+});
+
+test('pasteTargetRole：兩欄都有影像時用選取欄位，預設 flexion', () => {
+  assert.equal(U.pasteTargetRole('dynamic', ['flexion', 'extension'], 'extension'), 'extension');
+  assert.equal(U.pasteTargetRole('dynamic', ['extension', 'flexion'], 'flexion'), 'flexion');
+  assert.equal(U.pasteTargetRole('dynamic', ['flexion', 'extension'], null), 'flexion');
+  assert.equal(U.pasteTargetRole('dynamic', ['flexion', 'extension'], 'neutral'), 'flexion');
+});
+
+test('isTextInputTarget：文字／密碼輸入、textarea、contenteditable 不攔截；檔案、按鈕、單選、一般元素要攔截', () => {
+  assert.equal(U.isTextInputTarget({ tagName: 'INPUT', type: 'password' }), true);
+  assert.equal(U.isTextInputTarget({ tagName: 'INPUT', type: 'text' }), true);
+  assert.equal(U.isTextInputTarget({ tagName: 'INPUT' }), true); // 未指定 type ＝ text
+  assert.equal(U.isTextInputTarget({ tagName: 'TEXTAREA' }), true);
+  assert.equal(U.isTextInputTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(U.isTextInputTarget({ tagName: 'INPUT', type: 'file' }), false);
+  assert.equal(U.isTextInputTarget({ tagName: 'INPUT', type: 'radio' }), false);
+  assert.equal(U.isTextInputTarget({ tagName: 'BUTTON' }), false);
+  assert.equal(U.isTextInputTarget({ tagName: 'BODY' }), false);
+  assert.equal(U.isTextInputTarget(null), false);
+});

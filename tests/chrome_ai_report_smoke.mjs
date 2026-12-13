@@ -540,6 +540,100 @@ try {
   check('B12 兩張模式的第 2 階段 crop 重疊區也已塗黑', px2d.length > 0 && px2d.every(c => c.gray === 0), px2d.filter(c => c.gray !== 0));
   check('B8 匯出兩個檔：flex.json、ext.json', JSON.stringify(dNames) === JSON.stringify(['flex.json', 'ext.json']), dNames);
 
+  // ================= C. 剪貼簿貼上（Ctrl+V 與按鈕，走同一個 loadFile）=================
+  // 在指定元素上 dispatch 帶 PNG File 的 ClipboardEvent('paste')；回傳事件是否「沒被攔截」（dispatchEvent 的回傳值）
+  const pasteImage = (varIdx, name, targetSel) => evaluate(`(async () => {
+    const f = await window.__H.makeFile(window.__variants[${varIdx}], ${JSON.stringify(name)});
+    window.__pasteHash = await window.__H.pixelHash(f);
+    const dt = new DataTransfer(); dt.items.add(f);
+    const el = ${targetSel ? `document.querySelector(${JSON.stringify(targetSel)})` : 'document.body'};
+    return el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  })()`);
+  const imgInfo = async () => (await snap()).images.map(i => ({ role: i.role, name: i.imageInfo.filename, hash: i.imageInfo.pixelSha256 }));
+  const mouseClickEl = async sel => {
+    const r = await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.scrollIntoView({ block: 'center' });
+      const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    await mouse('mouseMoved', r.x, r.y, 0); await mouse('mousePressed', r.x, r.y, 1); await mouse('mouseReleased', r.x, r.y, 0);
+  };
+
+  // C1：單張模式，頁面任何地方 Ctrl+V → neutral，之後跑完 mock 流程
+  await open('');
+  await inject(['single']);
+  const c1Result = await pasteImage(0, 'ignored.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'pasted single image');
+  const c1 = await snap();
+  check('C1a 單張貼上：載入為 neutral、檔名 clipboard-neutral.png、事件被接管（preventDefault）',
+    c1Result === false && c1.images.length === 1 && c1.images[0].role === 'neutral' && c1.images[0].imageInfo.filename === 'clipboard-neutral.png', { c1Result, imgs: c1.images.map(i => i.imageInfo) });
+  check('C1b 貼上的像素雜湊等於原圖', c1.images[0].imageInfo.pixelSha256 === await evaluate('window.__pasteHash'), c1.images[0].imageInfo);
+  check('C1c 貼上後該列 file input 值已清空', c1.fileInputs.neutral === '', c1.fileInputs);
+  await click('startBtn');
+  await waitDone(1);
+  await click('confirmBtn');
+  const c1r = await snap();
+  check('C1d 貼上後可跑完 mock 流程，報告第一行 L-S Spine (Lat.):', firstLine(c1r.reportText) === 'L-S Spine (Lat.):', c1r.reportText);
+  await click('exportBtn');
+  check('C1e 匯出檔名為 clipboard-neutral.json', (await evaluate('window.__exports.map(e => e.name)')).join() === 'clipboard-neutral.json', await evaluate('window.__exports.map(e => e.name)'));
+
+  // C2：兩張模式：第一次 → flexion，第二次 → extension；兩欄都有時 → 選取欄位（預設 flexion，點某列後改成該列）
+  await open('?dynamic');
+  await inject(['flexion', 'extension']);
+  await click('modeDynamic');
+  const c2s0 = await snap();
+  check('C2a 兩張模式空欄時貼上目標為 flexion，該列有選取框', c2s0.pasteTarget === 'flexion'
+    && await evaluate(`document.getElementById('rowFlexion').classList.contains('paste-sel') && !document.getElementById('rowExtension').classList.contains('paste-sel')`), c2s0.pasteTarget);
+  await pasteImage(0, 'x.png');
+  await poll(async () => (await imgInfo()).length === 1, 20000, 'first paste');
+  const hashFlex = await evaluate('window.__pasteHash');
+  check('C2b 第一次貼到 flexion', JSON.stringify((await imgInfo()).map(i => [i.role, i.name])) === JSON.stringify([['flexion', 'clipboard-flexion.png']]), await imgInfo());
+  await pasteImage(1, 'y.png');
+  await poll(async () => (await imgInfo()).length === 2, 20000, 'second paste');
+  const hashExt = await evaluate('window.__pasteHash');
+  const c2b = await imgInfo();
+  check('C2c 第二次貼到 extension', c2b[1].role === 'extension' && c2b[1].name === 'clipboard-extension.png' && c2b[0].hash === hashFlex && c2b[1].hash === hashExt, c2b);
+  // 兩欄都有：預設 flexion；真滑鼠點 extension 列標籤後改貼 extension
+  check('C2d 兩欄都有影像、未選取時目標為 flexion', (await snap()).pasteTarget === 'flexion', (await snap()).pasteTarget);
+  await mouseClickEl('#rowExtension .lbl');
+  const c2t = await snap();
+  check('C2e 點 extension 列後目標改為 extension，且該列有選取框', c2t.pasteTarget === 'extension'
+    && await evaluate(`document.getElementById('rowExtension').classList.contains('paste-sel') && !document.getElementById('rowFlexion').classList.contains('paste-sel')`), c2t.pasteTarget);
+  await pasteImage(0, 'z.png');
+  const hashRe = await evaluate('window.__pasteHash');
+  await poll(async () => (await imgInfo())[1]?.hash === hashRe, 20000, 'replace extension');
+  const c2c = await imgInfo();
+  check('C2f 選取 extension 時再貼，換掉 extension、flexion 不變', c2c[0].hash === hashFlex && c2c[1].hash === hashRe && hashRe !== hashExt, c2c);
+
+  // C3：焦點在文字欄位不攔截；剪貼簿沒有影像不做事、不報錯
+  const before = await imgInfo();
+  const apiResult = await pasteImage(1, 'api.png', '#apiKey');
+  await delay(500);
+  const c3 = await snap();
+  check('C3a 焦點在 API key 欄位貼上：事件不被攔截、影像不變', apiResult === true && JSON.stringify(await imgInfo()) === JSON.stringify(before), { apiResult, before, after: await imgInfo() });
+  const taResult = await pasteImage(1, 'ta.png', '#reportText');
+  await delay(300);
+  check('C3b 焦點在報告編輯框貼上：事件不被攔截、影像不變', taResult === true && JSON.stringify(await imgInfo()) === JSON.stringify(before), { taResult });
+  const textOnly = await evaluate(`(() => { const dt = new DataTransfer(); dt.setData('text/plain', 'hello');
+    return document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+  await delay(300);
+  const c3t = await snap();
+  check('C3c 剪貼簿沒有影像：不攔截、影像不變、沒有錯誤訊息', textOnly === true && !c3t.globalError && JSON.stringify(await imgInfo()) === JSON.stringify(before), { textOnly, err: c3t.globalError });
+
+  // C4：按鈕貼上（stub navigator.clipboard.read；真滑鼠點按鈕）
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read: async () => [{ types: ['text/plain'], getType: async () => new Blob(['x']) }] } }); true`);
+  await mouseClickEl('#pasteFlexion');
+  await poll(async () => (await snap()).globalError, 5000, 'paste button error');
+  check('C4a 按鈕貼上、剪貼簿沒有影像：顯示中文提示，影像不變', /剪貼簿沒有影像/.test((await snap()).globalError.userMessage) && JSON.stringify(await imgInfo()) === JSON.stringify(before), (await snap()).globalError);
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read: async () => { throw new DOMException('denied', 'NotAllowedError'); } } }); true`);
+  await evaluate(`window.SpineAiApp.snapshot(); document.getElementById('globalError').textContent = ''; true`);
+  await mouseClickEl('#pasteExtension');
+  await poll(async () => (await snap()).globalError, 5000, 'paste button denied');
+  check('C4b 按鈕貼上、權限被拒：同樣顯示中文提示', /Ctrl\+V/.test((await snap()).globalError.userMessage), (await snap()).globalError);
+  const hashBtn = await evaluate(`(async () => { const f = await window.__H.makeFile(window.__variants[1], 'q.png'); const h = await window.__H.pixelHash(f);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read: async () => [{ types: ['image/png'], getType: async () => f }] } }); return h; })()`);
+  await mouseClickEl('#pasteFlexion');
+  await poll(async () => (await imgInfo())[0]?.hash === hashBtn, 20000, 'paste button ok');
+  const c4 = await snap();
+  check('C4c 按鈕貼上成功：換掉該列（flexion），檔名 clipboard-flexion.png，錯誤訊息清除', c4.images[0].imageInfo.filename === 'clipboard-flexion.png' && !c4.globalError, c4.images.map(i => i.imageInfo.filename));
+
   check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
 
