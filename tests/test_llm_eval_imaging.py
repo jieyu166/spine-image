@@ -472,6 +472,8 @@ class _Stream:
         return False
 
     def get_final_message(self):
+        if isinstance(self.msg, Exception):
+            raise self.msg
         return self.msg
 
 
@@ -553,6 +555,43 @@ def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
     for req in fake.calls:
         assert req["betas"] == ["server-side-fallback-2026-07-01"] and req["fallbacks"] == "default"
         assert "thinking" not in req and "tool_choice" not in req
+
+
+def test_api_error_case_counts_as_wrong_not_excluded(tmp_path, monkeypatch, capsys):
+    """R9: a typed API error leaves served_model [None]; it is a failure counted at the gate,
+    not a fallback-served exclusion."""
+    import anthropic
+    import httpx
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    aliases = {}
+    for k in (1, 2):
+        Image.new("RGBA", (600, 1400), (128, 128, 128, 255)).save(img_dir / f"chart{k}.png")
+        aliases[f"case0{k}"] = f"chart{k}"
+    (tmp_path / "case_aliases.json").write_text(json.dumps({"aliases": aliases}), encoding="utf-8")
+    s1 = _s1_payload()
+    err = anthropic.APIConnectionError(request=httpx.Request("POST", "https://example.invalid"))
+    fake = _FakeMessages([err, _msg(payload=s1), _msg(payload=_s2_payload(s1))])
+    monkeypatch.setattr(anthropic, "Anthropic", lambda api_key: _Obj(beta=_Obj(messages=fake)))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-not-a-key")
+    out = tmp_path / "run"
+    assert rts.main(["--images", str(img_dir), "--out", str(out)]) == 0
+    summ = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summ["failed"] == ["case01"] and summ["ok"] == ["case02"]
+    assert summ["served_model_mismatch"] == []
+    assert summ["gate"]["counted_as_wrong_failed"] == ["case01"]
+    assert summ["gate"]["excluded_fallback_served"] == []
+    f1 = json.loads((out / "failed" / "case01.json").read_text(encoding="utf-8"))
+    assert f1["error"] == "stage1 APIConnectionError" and f1["served_model"] == [None]
+
+
+def test_call_stage_catches_apierror_base():
+    import anthropic
+    import httpx
+    err = anthropic.APIError("boom", request=httpx.Request("POST", "https://example.invalid"), body=None)
+    fake = _FakeMessages([err])
+    parsed, info = rts.call_stage(_Obj(beta=_Obj(messages=fake)), {})
+    assert parsed is None and info["error"].startswith("APIError")
 
 
 def test_main_without_key_exits_without_calling(tmp_path, monkeypatch):

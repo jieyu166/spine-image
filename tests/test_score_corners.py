@@ -202,7 +202,7 @@ def test_main_counts_failed_as_wrong_and_excludes_fallback(tmp_path, capsys):
     for cid in ("case01", "case03"):  # case03 was served by a fallback model
         (pred / f"{cid}.json").write_text(json.dumps({"bodies": bodies, "labels": labels}), encoding="utf-8")
     (pred / "failed" / "case02.json").write_text(json.dumps({"bodies": [], "labels": []}), encoding="utf-8")
-    (pred / "summary.json").write_text(json.dumps({"failed": ["case02"], "served_model_mismatch": ["case03"]}),
+    (pred / "summary.json").write_text(json.dumps({"gate": {"counted_as_wrong_failed": ["case02"], "excluded_fallback_served": ["case03"]}}),
                                        encoding="utf-8")
     al = tmp_path / "al.json"
     al.write_text(json.dumps({"aliases": aliases}), encoding="utf-8")

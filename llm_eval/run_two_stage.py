@@ -364,15 +364,17 @@ def summarize(records, model):
         "ok": [r["id"] for r in records if r.get("status") == "ok"],
         "failed": [r["id"] for r in records if r.get("status") != "ok"],
         "served_model_mismatch": [r["id"] for r in records
-                                  if any(m != model for m in r.get("served_model") or [])],
+                                  if any(m is not None and m != model for m in r.get("served_model") or [])],
         "input_tokens": tin, "output_tokens": tout,
         "cache_creation_input_tokens": cw, "cache_read_input_tokens": cr,
         "estimated_cost_usd": round(cost, 4),
         "gate": {
             "excluded_fallback_served": [r["id"] for r in records
-                                         if any(m != model for m in r.get("served_model") or [])],
+                                         if any(m is not None and m != model
+                                                for m in r.get("served_model") or [])],
             "counted_as_wrong_failed": [r["id"] for r in records if r.get("status") != "ok"
-                                        and not any(m != model for m in r.get("served_model") or [])],
+                                        and not any(m is not None and m != model
+                                                    for m in r.get("served_model") or [])],
             "note": "failed cases count as level wrong with 0 corners covered; "
                     "fallback-served cases are excluded (score_corners.py reads this file)",
         },
@@ -404,6 +406,8 @@ def call_stage(client, req):
         info["error"] = f"APIStatusError {e.status_code}: {e.message}"
     except anthropic.APIConnectionError:
         info["error"] = "APIConnectionError"
+    except anthropic.APIError as e:
+        info["error"] = f"APIError: {type(e).__name__}"
     info["latency_s"] = round(time.monotonic() - t, 2)
     if info["error"]:
         return None, info

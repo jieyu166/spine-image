@@ -80,3 +80,6 @@ llm_eval/baseline_c/
 
 # 機密金鑰，勿提交
 .env
+
+# 內部開發流程紀錄，勿提交
+.superpowers/

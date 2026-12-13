@@ -167,13 +167,15 @@ def _score_file(gt, pred_path):
 
 
 def _run_summary(pred_dir):
-    """(failed ids, fallback-served ids) from <pred_dir>/summary.json, or ([], [])."""
+    """(counted-as-wrong ids, excluded fallback-served ids) from summary.json's `gate`
+    (the single definition, written by run_two_stage.summarize), or ([], [])."""
     path = os.path.join(pred_dir, 'summary.json')
     if not os.path.isfile(path):
         return [], []
     with open(path, encoding='utf-8') as f:
         s = json.load(f)
-    return list(s.get('failed') or []), list(s.get('served_model_mismatch') or [])
+    g = s.get('gate') or {}
+    return list(g.get('counted_as_wrong_failed') or []), list(g.get('excluded_fallback_served') or [])
 
 
 def main(argv=None):
