@@ -676,16 +676,16 @@ try {
   await evaluate(`(() => { const o = window.__SPINE_AI_MOCK__.respond; window.__gate = new Promise(r => { window.__open = r; });
     window.__SPINE_AI_MOCK__.respond = async (a, b) => { await window.__gate; return o(a, b); }; return true; })()`);
   await pasteImage(0, 'a.png');
-  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'p6 first');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'rp6 first');
   const p6Hash = (await snap()).images[0].imageInfo.pixelSha256;
   await click('startBtn');
   await poll(async () => (await snap()).running, 5000, 'running');
   await pasteImage(1, 'b.png');
   await delay(500);
-  const p6 = await snap();
-  check('P6 標註進行中 Ctrl+V：影像不變、顯示「標註進行中」', p6.running && p6.images[0].imageInfo.pixelSha256 === p6Hash && /標註進行中/.test(p6.globalError?.userMessage || ''), { e: p6.globalError });
+  const rp6 = await snap();
+  check('P6 標註進行中 Ctrl+V：影像不變、顯示「標註進行中」', rp6.running && rp6.images[0].imageInfo.pixelSha256 === p6Hash && /標註進行中/.test(rp6.globalError?.userMessage || ''), { e: rp6.globalError });
   await evaluate('window.__open(); true');
-  await poll(async () => { const s = await snap(); return !s.running && s.images.every(i => i.status === 'done'); }, 60000, 'p6 done');
+  await poll(async () => { const s = await snap(); return !s.running && s.images.every(i => i.status === 'done'); }, 60000, 'rp6 done');
 
   // P7：連按兩次 Ctrl+V（解碼未完成）→ 第二次被忽略，不會落到同一欄
   await open('?dynamic');
@@ -810,6 +810,60 @@ try {
   const m5b = await menuState();
   check('R5i 在新節段框內右鍵：標題 L1', m5b && m5b.title === 'L1', m5b);
   await pressEsc();
+
+  // ---------- 新增整節進行中的索引、還原與取消流程 ----------
+  const addOutside = { x: 150, y: 40 };   // 沒有任何椎體框的空白處
+  const strip = b => JSON.stringify({ sup: b.sup, inf: b.inf });
+  await evaluate(`window.SpineAiApp.relabel(0, 0, 'L2'); true`);
+  const sBase = await snap();
+  const nBase = sBase.images[0].bodies.length;
+  check('R6-0 改名後缺 L1 且可新增', sBase.images[0].labels[0] === 'L2', sBase.images[0].labels);
+  // R6：新增進行中，對另一節右鍵補點：點位落在被右鍵的那一節（不是隔壁），新節段被取消
+  await rightClickImg(addOutside);
+  await clickMenu('新增 L1');
+  check('R6a 新增進行中（已放第 1 點）', (await snap()).adding?.done === 1, (await snap()).adding);
+  const tgt6 = { x: B.xAnterior + 10, y: B.top0 + B.pitch * 3 + 10 };
+  await rightClickImg(tgt6);
+  const qm6 = await menuState();
+  await clickMenu('移到這裡：上終板前角');
+  const qs6 = await snap(), qb6 = sBase.images[0].bodies;
+  const qp6 = qs6.images[0].bodies[4].sup.a;
+  check('R6b 點位落在被右鍵的那一節（取消新增後的 index 4＝S1），位置正確', Math.abs(qp6.x - tgt6.x) <= 4 && Math.abs(qp6.y - tgt6.y) <= 4, { qp6, tgt6, qm6 });
+  check('R6c 隔壁節不受影響、新增已取消（節數與命名回原狀）', strip(qs6.images[0].bodies[3]) === strip(qb6[3]) && strip(qs6.images[0].bodies[5]) === strip(qb6[5])
+    && qs6.images[0].bodies.length === nBase && qs6.adding === null && JSON.stringify(qs6.images[0].labels) === JSON.stringify(sBase.images[0].labels), qs6.images[0].labels);
+  // R7：新增進行中改名：以被改名的那一節為錨點，其他名稱依位置正確平移
+  await rightClickImg(addOutside);
+  await clickMenu('新增 L1');
+  // 此時新節段在 index 0，原 index 3 的節現在是 index 4；側欄會用目前的索引（4）呼叫改名
+  await evaluate(`window.SpineAiApp.relabel(0, 4, 'L5'); true`);
+  const qs7 = await snap();
+  check('R7 新增進行中改名：新增已取消，被改名的那一節（原 index 3）= L5，名稱沒有整體多移一格',
+    qs7.adding === null && qs7.images[0].bodies.length === nBase && qs7.images[0].labels[3] === 'L5' && qs7.images[0].labels[4] === 'S1', qs7.images[0].labels);
+  // R8：缺口超過一節：只提供緊鄰既有節段的缺少節段；取消後命名與原來完全一致
+  await evaluate(`window.SpineAiApp.relabel(0, 0, 'L3'); true`);
+  const s8a = await snap();
+  await rightClickImg(addOutside);
+  const qm8 = await menuState();
+  check('R8a 缺 L1、L2 時選單只列「新增 L2」，不列 L1', qm8 && qm8.addItems.join() === 'L2', qm8);
+  check('R8a2 側欄「補這一節」也只列 L2', await evaluate(`[...document.querySelectorAll('#sidePanel button[data-add-level]')].map(b => b.dataset.addLevel).join() === 'L2'`), 'side');
+  await clickMenu('新增 L2');
+  const s8b = await snap();
+  check('R8b 新增 L2 後其他節段名稱不變（L3 仍是 L3）', s8b.images[0].labels[0] === 'L2' && s8b.images[0].labels[1] === 'L3' && s8b.images[0].labels.slice(2).join() === s8a.images[0].labels.slice(1).join(), s8b.images[0].labels);
+  // Esc 在輸入框內不取消；刪除與補點按鈕在新增進行中停用
+  await evaluate(`document.getElementById('reportText').focus(); true`);
+  await pressEsc();
+  check('R9a 在報告文字框按 Esc 不取消新增', (await snap()).adding?.name === 'L2', (await snap()).adding);
+  check('R9b 新增進行中，側欄補點／刪除按鈕停用', await evaluate(`[...document.querySelectorAll('#sidePanel table button')].every(b => b.disabled)`), 'buttons');
+  await evaluate(`document.activeElement.blur(); true`);
+  await pressEsc();
+  const s8c = await snap();
+  check('R8c Esc 取消後命名與節數完全回到原狀', s8c.adding === null && JSON.stringify(s8c.images[0].labels) === JSON.stringify(s8a.images[0].labels) && s8c.images[0].bodies.length === nBase, s8c.images[0].labels);
+  // R10：新增進行中切換模式：先取消，不留下半成品
+  await rightClickImg(addOutside);
+  await clickMenu('新增 L2');
+  await click('modeDynamic');
+  const qs10 = await snap();
+  check('R10 新增進行中切換模式：新增狀態清除、沒有殘留的手動新增節段', qs10.adding === null && qs10.images.every(i => !(i.bodies || []).some(b => b.added)), qs10.adding);
 
   check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);

@@ -1656,8 +1656,8 @@
     function bodyAt(bodies, x, y) {
       let best = -1, bestD = Infinity;
       (bodies || []).forEach((b, pos) => {
-        const bb = b.bbox;
-        if (!Array.isArray(bb) || x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) return;
+        const bb = bodyBox(b);
+        if (!bb || x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) return;
         const d = Math.hypot(x - (bb[0] + bb[2]) / 2, y - (bb[1] + bb[3]) / 2);
         if (d < bestD) { bestD = d; best = pos; }
       });
@@ -1727,6 +1727,7 @@
       }
       return out;
     }
+    function shiftList(list, k, d) { return Array.isArray(list) ? list.map(i => (Number.isInteger(i) && i >= k ? i + d : i)) : list; }
     function reindexBodies(bodies) { bodies.forEach((b, i) => { b.index = i; }); return bodies; }
     // im：{ bodies, labels, stage1 }；point：第一個角點（requiredCorners(name)[0]）的位置。回傳新的 { bodies, labels, stage1, pos }，不改動輸入
     function insertLevel(im, name, point) {
@@ -1744,13 +1745,13 @@
       body[end][side] = { x: point.x, y: point.y };
       const bodies = reindexBodies([...old.slice(0, pos), body, ...old.slice(pos)]);
       const labels = PipelineCore.assignLabels(bodies.length, pos, name);
-      return { bodies, labels, stage1: shiftStage1(im.stage1, pos, 1), pos };
+      return { bodies, labels, stage1: shiftStage1(im.stage1, pos, 1), rejected: shiftList(im.rejected, pos, 1), pos };
     }
     // insertLevel 的反向（Esc 取消未完成的新節段）；其餘節段名稱與位置不變
     function removeLevel(im, pos) {
       const bodies = reindexBodies(im.bodies.filter((_, i) => i !== pos));
       const labels = im.labels.filter((_, i) => i !== pos);
-      return { bodies, labels, stage1: shiftStage1(im.stage1, pos + 1, -1) };
+      return { bodies, labels, stage1: shiftStage1(im.stage1, pos + 1, -1), rejected: shiftList(im.rejected, pos + 1, -1) };
     }
     // 手動新增的節段：角點 ≥3 個時，外框依角點重算（右鍵判定與畫框都用它）；其他節段維持 stage1 bbox
     function refitBox(b) {
@@ -1760,9 +1761,17 @@
       const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
       return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
     }
+    // 可新增的缺少節段：只列緊鄰既有節段的（缺 L1、L2 時先補 L2），這樣插入不會改動其他節段的名稱，取消也能原樣還原
+    function addableLevels(missing, labels) {
+      const ord = PipelineCore.LABEL_ORDER, have = new Set((labels || []).filter(Boolean));
+      return (missing || []).filter(n => {
+        const t = ord.indexOf(n);
+        return requiredCorners(n).length && t >= 0 && ((t > 0 && have.has(ord[t - 1])) || (t + 1 < ord.length && have.has(ord[t + 1])));
+      });
+    }
     // 右鍵選單「新增 X」項目：missing 為 missingLevels(levels) 的結果
-    function contextAddItems(missing) {
-      return (missing || []).filter(n => requiredCorners(n).length).map(name => ({ name, label: `新增 ${name}` }));
+    function contextAddItems(missing, labels) {
+      return addableLevels(missing, labels).map(name => ({ name, label: `新增 ${name}` }));
     }
     function addPrompt(name, doneCount) {
       const req = requiredCorners(name);
@@ -1778,7 +1787,7 @@
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
       baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
-      insertPosition, insertLevel, removeLevel, refitBox, contextAddItems, addPrompt };
+      insertPosition, insertLevel, removeLevel, refitBox, addableLevels, contextAddItems, addPrompt };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = UiCore;
 </script>
@@ -1916,11 +1925,11 @@
       await img.decode();
       // 檔名、尺寸、雜湊一律在原圖（塗黑前）計算
       const [sha256, pixelSha256] = await Promise.all([calculateFileSha256(file), calculatePixelSha256(file, img)]);
+      cancelAdding();
       state.slots[role] = newImageState(role, file, img, sha256, pixelSha256);
       state.active = Math.max(0, rolesFor(state.mode).indexOf(role));
       state.tool = 'mask';
       state.placing = null;
-      state.adding = null;
       setGlobalError(null);
       ok = true;
     } catch (e) {
@@ -2154,12 +2163,12 @@
     // R21a：預設的病歷號／日期區域沒有完整蓋住時，任何 API 呼叫前都要醫師明確確認
     const first = UiCore.maskCheck(list, targets, PROMPTS.maskDefaults);
     if (first.uncovered.length && !window.confirm(UiCore.MASK_CONFIRM_TEXT)) { cancelled(first.uncovered); return; }
+    cancelAdding();
     if (onlyIndex === null) applyStudyChange();
     // I1：第一個 await 之前就鎖住（開始鈕與重試鈕隨 renderAll 停用），避免重複付費呼叫
     state.running = true;
     state.runModel = $('modelSelect').value || UiCore.DEFAULT_MODEL;
     state.placing = null;
-    state.adding = null;
     setGlobalError(null);
     renderAll();
     let made = null, timer = null;
@@ -2517,10 +2526,10 @@
     const p = toImage(e, im);
     const at = clampPt(im, p);
     const inside = UiCore.bodyAt(im.bodies, p.x, p.y) >= 0;
-    const pos = UiCore.contextTargetBody(p, im.bodies, im.selected);
+    let pos = UiCore.contextTargetBody(p, im.bodies, im.selected);
     const levels = PipelineCore.toLevels(im.bodies, im.labels);
     // 框外右鍵：除了補目前選取節段，還可新增模型漏列的整節（缺少的節段）
-    const adds = inside ? [] : UiCore.contextAddItems(UiCore.missingLevels(levels));
+    const adds = inside ? [] : UiCore.contextAddItems(UiCore.missingLevels(levels), im.labels);
     if (pos < 0 && !adds.length) return;
     ctxMenu.textContent = '';
     if (pos >= 0) {
@@ -2534,7 +2543,12 @@
         b.addEventListener('click', () => {
           closeCtxMenu();
           // 與右側「補點／重新放置」相同的後續流程：afterEdit 重算需人工、側欄、報告閘門
+          // 取消進行中的新增會移除新節段、改變索引：以物件重找目標節，目標就是被移除的新節段時不做事
+          const target = im.bodies[pos];
           cancelAdding();
+          const tp = im.bodies.indexOf(target);
+          if (tp < 0) return;
+          pos = tp;
           if (!im.bodies[pos][it.end]) im.bodies[pos][it.end] = { a: null, p: null };
           im.bodies[pos][it.end][it.side] = at;
           im.selected = pos;
@@ -2567,7 +2581,11 @@
   window.addEventListener('wheel', closeCtxMenu, { capture: true, passive: true });
   window.addEventListener('scroll', closeCtxMenu, true);
   window.addEventListener('blur', closeCtxMenu);
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeCtxMenu(); cancelAdding(); } }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') {
+      closeCtxMenu();
+      // 在輸入框（API Key、報告文字框…）內按 Esc 不取消新增
+      if (!UiCore.isTextInputTarget(e.target) && !/^(SELECT)$/.test((e.target && e.target.tagName) || '')) cancelAdding();
+    } }, true);
   document.addEventListener('keydown', e => {
     const typing = /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test((e.target && e.target.tagName) || '');
     if (e.key === ' ' && !typing) { spaceDown = true; e.preventDefault(); }
@@ -2602,7 +2620,7 @@
     state.placing = null;
     state.tool = 'review';
     state.adding = { name, pos: null, done: 0, imageIndex: state.active,
-      backup: { stage1: im.stage1, selected: im.selected, confirmed: im.confirmed, confirmedAt: im.confirmedAt } };
+      backup: { stage1: im.stage1, labels: im.labels.slice(), rejected: Array.isArray(im.rejected) ? im.rejected.slice() : im.rejected, selected: im.selected, confirmed: im.confirmed, confirmedAt: im.confirmedAt } };
     if (firstPoint) addCorner(im, firstPoint);
     else { renderToolbar(); renderSide(); }
   }
@@ -2613,7 +2631,7 @@
     const pt = clampPt(im, p);
     if (a.pos == null) {
       const r = UiCore.insertLevel(im, a.name, pt);
-      im.bodies = r.bodies; im.labels = r.labels; im.stage1 = r.stage1;
+      im.bodies = r.bodies; im.labels = r.labels; im.stage1 = r.stage1; im.rejected = r.rejected;
       a.pos = r.pos;
       // 節數變了，必須重新確認
       im.confirmed = false; im.confirmedAt = null;
@@ -2635,7 +2653,7 @@
     const im = images()[a.imageIndex];
     if (im && im.bodies && a.pos != null) {
       const r = UiCore.removeLevel(im, a.pos);
-      im.bodies = r.bodies; im.labels = r.labels; im.stage1 = a.backup.stage1;
+      im.bodies = r.bodies; im.labels = a.backup.labels; im.stage1 = a.backup.stage1; im.rejected = a.backup.rejected;
       im.selected = a.backup.selected; im.confirmed = a.backup.confirmed; im.confirmedAt = a.backup.confirmedAt;
     }
     if (im && im === activeImage()) { afterEdit(); renderToolbar(); }
@@ -2643,7 +2661,11 @@
   function relabel(imageIndex, pos, label) {
     const im = images()[imageIndex];
     if (!im || !im.bodies) return;
+    // 改名前先取消進行中的新增（會移除未完成的新節段、索引改變）：以物件重找這一節，不用舊索引
+    const body = im.bodies[pos];
     cancelAdding();
+    pos = im.bodies.indexOf(body);
+    if (pos < 0) return;   // 要改名的正是未完成的新節段：已隨取消移除
     // 只改命名，所有點位留在原處；改名後必須重新確認節數
     im.labels = PipelineCore.assignLabels(im.bodies.length, pos, label);
     im.confirmed = false;
@@ -2729,7 +2751,7 @@
     if (missing.length) {
       el.appendChild(h('p', `缺少節段（整節未標出）：${missing.join('、')}。這些節段不判讀，報告旁會列出；匯出 JSON 的 annotationComplete 為 false。若是節數錯了，請用下方「設為此名稱」修正；若模型漏列了這一節，按「補這一節」自己標。`, 'missing'));
       const row = h('div', undefined, 'row');
-      for (const n of missing) {
+      for (const n of UiCore.addableLevels(missing, im.labels)) {
         const bt = h('button', state.adding && state.adding.name === n ? `新增 ${n} 中…` : `補這一節：${n}`);
         bt.dataset.addLevel = n;
         bt.addEventListener('click', () => startAdding(n));
@@ -2779,10 +2801,12 @@
       const td = h('td');
       const placing = Boolean(state.placing && state.placing.pos === pos && state.placing.end === end && state.placing.side === side);
       const bt = h('button', placing ? '點選影像放置…' : (p ? '重新放置' : '補點'));
+      bt.disabled = Boolean(state.adding);   // 新增整節進行中，角點只能依序放
       bt.addEventListener('click', () => { state.placing = placing ? null : { pos, end, side }; renderSide(); });
       td.appendChild(bt);
       if (p) {
         const del = h('button', '刪除');
+        del.disabled = Boolean(state.adding);
         del.addEventListener('click', () => { b[end][side] = null; afterEdit(); });
         td.appendChild(del);
       }
@@ -2950,12 +2974,12 @@
         $(state.mode === 'dynamic' ? 'modeDynamic' : 'modeSingle').checked = true;
         return;
       }
+      cancelAdding();
       const next = e.target.value === 'dynamic' ? 'dynamic' : 'single';
       if (next !== state.mode) applyStudyChange(); // C1：換模式＝另一份檢查
       state.mode = next;
       state.active = 0;
       state.placing = null;
-      state.adding = null;
       renderAll();
     });
   }
@@ -3002,7 +3026,7 @@
     snapshot() {
       return JSON.parse(JSON.stringify({
         mode: state.mode, pasteTarget: pasteTarget(), fileInputs: { neutral: $('fileNeutral').value, flexion: $('fileFlexion').value, extension: $('fileExtension').value },
-        active: state.active, tool: state.tool, running: state.running, runModel: state.runModel,
+        active: state.active, adding: state.adding ? { name: state.adding.name, done: state.adding.done } : null, tool: state.tool, running: state.running, runModel: state.runModel,
         globalError: state.globalError, reportText: $('reportText').value, reportDirty: state.reportDirty,
         reportCarried: state.reportCarried, reportNotice: $('reportNotice').textContent,
         reportGateClass: $('reportGate').className, reportGateText: $('reportGate').textContent,

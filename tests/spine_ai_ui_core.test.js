@@ -467,6 +467,8 @@ test('bodyAt：點在 bbox 內時回傳該節（重疊時取中心最近）', ()
   const b = makeBodies(3);
   assert.equal(U.bodyAt(b, 420, 190), 1);
   assert.equal(U.bodyAt(b, 10, 10), -1);
+  const nb = makeBodies(2); delete nb[1].bbox;   // 沒有 bbox 時用角點算框，與右鍵判定一致
+  assert.equal(U.bodyAt(nb, 420, 190), 1);
   b[2].bbox = [400, 160, 440, 260]; // 與第 1 節重疊
   assert.equal(U.bodyAt(b, 420, 215), 2);
   assert.equal(U.bodyAt(b, 420, 180), 1);
@@ -517,6 +519,20 @@ test('contextMenuItems：邊界椎體只列需要的角點（T12 只有下終板
 });
 
 // ---------- 新增整節 ----------
+test('addableLevels：缺口超過一節時只列緊鄰既有節段的（L1、L2 都缺 → 只能先補 L2）', () => {
+  const labels = ['L3', 'L4', 'L5', 'S1', 'S2'];
+  assert.deepEqual(plain(U.addableLevels(['L1', 'L2'], labels)), ['L2']);
+  assert.deepEqual(plain(U.addableLevels(['L1'], ['L2', 'L3'])), ['L1']);
+  assert.deepEqual(plain(U.addableLevels(['S1'], ['L4', 'L5'])), ['S1']);
+  // 補上 L2 之後 L1 才可補；而且補 L2 不會改動其他節段名稱
+  const im = { bodies: makeBodies(5), labels, stage1: null, rejected: [3] };
+  const r = U.insertLevel(im, 'L2', pt(300, 20));
+  assert.deepEqual(plain(r.labels), ['L2', 'L3', 'L4', 'L5', 'S1', 'S2']);
+  assert.deepEqual(plain(r.rejected), [4]);   // 原 index 3 後移為 4
+  assert.deepEqual(plain(U.addableLevels(['L1'], r.labels)), ['L1']);
+  assert.deepEqual(plain(U.removeLevel(r, 0).rejected), [3]);
+});
+
 function levelsOf(im) { return P.toLevels(im.bodies, im.labels); }
 // 模型少列 L1：命名改成最上面是 L2 → L2…S2
 function missingL1() {
@@ -606,8 +622,9 @@ test('新增補齊後：toLevels 與 toV23Export 含新節段，改名後新節�
 });
 
 test('contextAddItems／addPrompt：新增項目與逐點提示', () => {
-  assert.deepEqual(plain(U.contextAddItems(['L1'])), [{ name: 'L1', label: '新增 L1' }]);
-  assert.deepEqual(plain(U.contextAddItems([])), []);
+  assert.deepEqual(plain(U.contextAddItems(['L1'], ['L2', 'L3'])), [{ name: 'L1', label: '新增 L1' }]);
+  assert.deepEqual(plain(U.contextAddItems([], ['L2'])), []);
+  assert.deepEqual(plain(U.contextAddItems(['L1'])), []);
   assert.equal(U.addPrompt('L1', 1), '新增 L1：請點上終板後角（2/4）；Esc 取消');
   assert.equal(U.addPrompt('L1', 3), '新增 L1：請點下終板後角（4/4）；Esc 取消');
   assert.equal(U.addPrompt('S1', 0), '新增 S1：請點上終板前角（1/2）；Esc 取消');
