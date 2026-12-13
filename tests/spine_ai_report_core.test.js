@@ -212,12 +212,14 @@ test('動態模式不輸出 wedge angle 與 lordosis', () => {
   assert.ok(!/wedge angle/.test(r) && !/lordosis/.test(r));
 });
 
-test('hypermobility 邊界：恰好 12.0 度不算；12.4 度印出 13（不會印 12）', () => {
+test('hypermobility 邊界：恰好 12.0 度不算；12.4 度印 12.4；14.2 度印 14', () => {
   const lvA = makeLevels({ rotate: { L5: 0 } });
   const exact = C.dynamicFindings(dynA(lvA, 'flexion'), dynA(makeLevels({ rotate: { L5: 12 } }), 'extension'));
   assert.deepEqual(plain(exact.hypermobility), []);
   const over = C.dynamicFindings(dynA(lvA, 'flexion'), dynA(makeLevels({ rotate: { L5: 12.4 } }), 'extension'));
-  assert.deepEqual(plain(over.hypermobility), [{ segName: 'L4/5', deg: 13 }]);
+  assert.deepEqual(plain(over.hypermobility), [{ segName: 'L4/5', deg: 12.4 }]);
+  const r142 = C.dynamicFindings(dynA(lvA, 'flexion'), dynA(makeLevels({ rotate: { L5: 14.2 } }), 'extension'));
+  assert.deepEqual(plain(r142.hypermobility), [{ segName: 'L4/5', deg: 14 }]);
 });
 
 test('R19：No definite 需至少一張、L1-L5 皆實際評估、無 needsManual', () => {

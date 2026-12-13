@@ -829,7 +829,7 @@
         }
         if (!fixed.has(n)) {
           const diff = Math.round(Math.abs(fs[n].angleDeg - es[n].angleDeg) * 1e6) / 1e6;
-          if (diff > R.RULES.hypermobilityDeg) hypermobility.push({ segName: n, deg: Math.ceil(diff) });
+          if (diff > R.RULES.hypermobilityDeg) hypermobility.push({ segName: n, deg: Math.round(diff) > 12 ? Math.round(diff) : Number(diff.toFixed(1)) });
         }
       }
       const existing = SEG_ORDER.filter(n => (fx.existingSegments || []).includes(n) || (ex.existingSegments || []).includes(n));
