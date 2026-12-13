@@ -6,6 +6,8 @@
 
 - `score_corners.py`：角點計分器（含 CLI）。
 - `grid.py`：CLAHE 加原圖座標格線，供人工檢視。
+- `imaging.py`：遮罩、API 縮圖尺寸、第二階段裁切範圍（與 spine-ai-report.html 的 pipeline-core 逐值相同）、格線繪製。
+- `run_two_stage.py`：做法 B 兩階段評估（CLI）。`--dry-run` 只組請求、印出每張圖尺寸與預估 token，不呼叫 API；`--save-images DIR` 另存所有要送出的圖供遮罩檢查。API 金鑰讀環境變數或 repo 根目錄 `.env`（已列入 `.gitignore`），不印出。
 - `requirements.txt`：相依套件。
 - `baseline_c/`、`runs/`：含病歷號的評估輸出，已列入 `.gitignore`，不進版控。
 
