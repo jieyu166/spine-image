@@ -77,3 +77,6 @@ annotation_batch_*/
 # 含病歷號的 AI 評估輸出
 llm_eval/runs/
 llm_eval/baseline_c/
+
+# 機密金鑰，勿提交
+.env
