@@ -23,7 +23,8 @@ python llm_eval/score_corners.py --gt-dir Images/202611 --pred-dir llm_eval/base
 ## 計分規則
 
 - 角點代號 AS、PS、PI、AI；T12 只計 AI、PI，S1 只計 AS、PS，L1-L5 計四點。
-- shift：預測第 i 節對應 GT 第 i+shift 節，shift 取 -2..2 中位數誤差最小者（平手取 |shift| 小者）。
+- shift：預測第 i 節對應 GT 第 i+shift 節。候選 shift（-2..2）須配對到該張 GT 角點總數的 50% 以上，候選中取中位數誤差最小者（平手取 shift 0，再依 0、-1、1、-2、2 的順序）；沒有任何 shift 達 50% 時取配對數最多者（R11）。
+- 若預測資料夾有 `summary.json`（run_two_stage.py 產生）：失敗的案例算節數錯誤、coverage 計 0；fallback 模型服務的案例排除並列出（R9）。
 - `level correct: k/n` 為最佳 shift 為 0 的影像數。
 - `@best` 為最佳 shift 下的誤差（像素，原圖座標）。
 

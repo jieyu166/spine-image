@@ -149,12 +149,31 @@ def test_main_missing_gt_prints_case_id_only(tmp_path, capsys):
 
 
 def test_best_shift_ignores_shift_with_few_matches():
+    """R11: candidates need >= 50% of the case's GT corners; lowest median among them wins."""
     from score_corners import _best
     cands = {0: [4.0] * 20, -1: [0.0, 0.0], 1: [], -2: [], 2: []}
-    assert _best(cands) == 0
-    # sanity: a shift with comparable coverage and lower median still wins
+    assert _best(cands, 24) == 0
+    # sanity: a shift with enough coverage and lower median still wins
     cands[1] = [1.0] * 18
-    assert _best(cands) == 1
+    assert _best(cands, 24) == 1
+
+
+def test_best_shift_off_by_one_with_fewer_matches_wins():
+    """case07/08 pattern: shift 0 matches all 24 corners at ~300 px, shift -1 matches 20 at ~20 px."""
+    from score_corners import _best
+    cands = {0: [300.0] * 24, -1: [20.0] * 20, 1: [600.0] * 24, -2: [320.0] * 16, 2: [900.0] * 20}
+    assert _best(cands, 24) == -1
+    # 15/24 still qualifies (>= 12) -- the old 75%-of-max rule rejected exactly this
+    cands[-1] = [17.0] * 15
+    cands[0] = [324.0] * 21
+    assert _best(cands, 24) == -1
+
+
+def test_best_shift_ties_and_no_qualifier():
+    from score_corners import _best
+    assert _best({0: [5.0] * 12, -1: [5.0] * 20, 1: [], -2: [], 2: []}, 24) == 0  # tie -> 0
+    # nobody reaches 50%: the shift with the most matches wins
+    assert _best({0: [1.0] * 3, -1: [9.0] * 5, 1: [0.0], -2: [], 2: []}, 24) == -1
 
 
 def _write_gt_json(path, gt):

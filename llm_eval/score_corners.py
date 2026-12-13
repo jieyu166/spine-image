@@ -2,6 +2,7 @@
 
 Corner keys: AS, PS, PI, AI (T12 keeps AI/PI only, S1 keeps AS/PS only).
 Shift convention: predicted level i corresponds to GT level i+shift.
+Best shift (R11): among shifts matching >= 50% of the case's GT corners, lowest median error.
 All printed output uses caseNN ids only; chart numbers are only used to open GT files.
 """
 import argparse
@@ -118,17 +119,19 @@ def _median(xs):
     return st.median(xs) if xs else float('inf')
 
 
-def _best(candidates):
-    """candidates: {shift: errors}; only shifts matching >= 75% of the max matched
-    count compete; lowest median wins, ties keep SHIFTS order (0 first)."""
-    mx = max(len(candidates[d]) for d in SHIFTS)
-    ok = [d for d in SHIFTS if len(candidates[d]) >= 0.75 * mx]
-    return min(ok, key=lambda d: _median(candidates[d]))
+def _best(candidates, gt_total):
+    """candidates: {shift: errors}. R11: candidate shifts match >= 50% of the case's GT corners;
+    among them the lowest median wins (ties -> shift 0, then SHIFTS order). If no shift
+    qualifies, the shift with the most matches wins."""
+    ok = [d for d in SHIFTS if len(candidates[d]) >= 0.5 * gt_total and candidates[d]]
+    if not ok:
+        return max(SHIFTS, key=lambda d: len(candidates[d]))  # max keeps the first on ties: 0 first
+    return min(ok, key=lambda d: _median(candidates[d]))  # min keeps SHIFTS order on ties
 
 
 def score_image(gt, pred):
     cands = {d: _errors(gt, pred, d)[0] for d in SHIFTS}
-    best = _best(cands)
+    best = _best(cands, sum(len(v) for v in gt.values()))
     return {'shift': best, 'corner_errors': cands[0], 'corner_errors_at_best': cands[best]}
 
 
@@ -145,7 +148,7 @@ def score_relabel(gt, bodies, labels):
             lab = (assign_labels(len(bodies), anchor, LABELS[idx])
                    if 0 <= idx < len(LABELS) else [None] * len(bodies))
         cands[d], cover[d] = _errors(gt, to_levels(bodies, lab), 0)
-    best = _best(cands)
+    best = _best(cands, gt_total)
     return {'shift': best, 'corner_errors': cands[0], 'corner_errors_at_best': cands[best],
             'coverage': (cover[best], gt_total)}
 
