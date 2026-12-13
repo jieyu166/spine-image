@@ -269,10 +269,10 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 # 2. 重生 train/val split（從 Images/ 掃描配對）
 python regenerate_splits.py --group-regex '(?:^|/)(\d{8}|[CL]\d{5})[^/]*$'
 
-# Reviewed-only cohort: build a SHA-256-locked allowlist from physician review.
+# 只用醫師審閱過的資料：依審閱結果建立以 SHA-256 鎖定的訓練 allowlist。
 python build_training_allowlist.py --review-manifest Images/20260802pair_review.json --output endplate_training_data/manifests/training_allowlist_20260802.json --approve-stem 20285873L1 --approve-stem 81340744 --approve-stem 52780208 --approve-stem 80324056
 
-# Preview the patient-grouped split without changing train/val JSON.
+# 預覽依病人分組的切分結果，不改動 train/val JSON。
 python regenerate_splits.py --allowlist endplate_training_data/manifests/training_allowlist_20260802.json --group-regex '(?:^|/)(\d{8}|[CL]\d{5})[^/]*$' --dry-run
 
 # 3. 訓練（單模型）
@@ -310,6 +310,95 @@ python eval_ensemble.py
 # 7. API 伺服器
 python api_server_vertebra.py   # http://localhost:8001
 ```
+
+---
+
+## AI 輔助報告頁：程式說明
+
+`spine-ai-report.html` 是單一 HTML 檔，用 Chrome 直接打開即可使用（`file://`，不需要 Python 或伺服器）。操作步驟見上方「工作流程」1e，這一節說明程式怎麼運作。
+
+### 整體流程
+
+```
+上傳 1–2 張影像（側照，或 flexion + extension）
+  → 遮罩病歷號／日期區域（只有塗黑後的影像會送出）
+  → 第一階段：全景圖 + 腰薦／胸腰兩張錨點圖 → 每節椎體外框、S1 位置、前方朝向、定性所見
+  → 第二階段：每個椎間交界一張放大裁切圖（加格線、拉對比）→ 每節 4 個角點
+  → 驗證器把不合理的點改成 null，該節標成紅色「需人工標點」
+  → 醫師核對節段命名（可改名、拖曳或補點），每張按「節數已確認」
+  → 規則引擎計算 → 電報體英文報告 ＋ 未評估清單 ＋ v2.3 JSON 匯出
+```
+
+- **第一階段**送 3 張圖：全景（不拉對比，每 200 px 一條格線）、腰薦交界（影像高度 55–100%）、胸腰交界（0–45%），後兩張拉對比、每 100 px 一條格線。格線標的都是原圖像素座標。回傳 `bodies[]`（`bbox`、`discBelow`、`ribAttached`、`shapeNote`）、`suggestedS1Index`、`anteriorDirection` 與 `qualitative`（spondylosis、facet 關節病變、Baastrup、骨密度、內固定、椎體成形術、主動脈鈣化等）。
+- **第二階段**：`stage2CropBoxes` 為最上面那節的上終板切一張，之後每對相鄰椎體切一張。x 取兩節外框聯集左右各外推 50% 寬，y 各外推上、下節自身高度的 50%。裁切圖放大不超過 2 倍、長邊不超過 1400 px，以 1–99 百分位拉對比，每 25 px 一條格線。所有裁切圖放在同一個請求裡送出，每張前面附文字說明：涵蓋哪幾節、原圖像素範圍、前方在左或右。
+- **節段命名**一律取第一階段的 `suggestedS1Index`（第二階段不覆寫）。醫師改名時用 `assignLabels` 整串平移，點位不動；改名、重跑後都要重新按「節數已確認」。
+
+### 程式區塊
+
+頁面由 7 個 `<script id=...>` 組成：1 個 JSON 資料區塊、5 個不碰 DOM 的純函式區塊（可以用 node 直接測試）與主介面 `app-main`。Python 評估程式也讀同一份 prompt。
+
+| 區塊 | 內容 | 主要函式／欄位 |
+|---|---|---|
+| `pipeline-prompts` | JSON：兩階段的 system／user prompt 與 JSON schema、預設遮罩 `maskDefaults`、錨點裁切 `anchorCrops`、`effort`（兩階段都是 high） | `llm_eval/html_blocks.py` 的 `read_json_block` 讀同一個區塊，瀏覽器與評估不會各改各的 |
+| `pipeline-core` | API 縮圖尺寸、裁切範圍、回傳驗證、命名、v2.3 匯出 | `apiResizedSize`、`stage2CropBoxes`、`cropZoom`、`validateStage1`、`validateStage2`、`assignLabels`、`toLevels`、`toV23Export` |
+| `rules-core` | 判讀規則與門檻 `RULES`（只用角點計算） | `axesOpposed`、`vertebraHeights`、`fractureFinding`、`segmentGeometry`、`listhesisFinding`、`narrowingFindings`、`wedgeAngleFinding`、`lordosisFinding` |
+| `report-core` | 把每張影像的判讀結果組成電報體報告 | `analyzeImage`、`dynamicFindings`、`buildReport` |
+| `api-client` | 載入 SDK、組請求、串流呼叫、錯誤分類與遮蔽 | `createClient`、`buildRequest`、`callStage`、`classifyError`、`redact` |
+| `ui-core` | 遮罩覆蓋檢查、影像規劃與拉對比、請求內容、未評估清單、報告文字框狀態、匯出組裝 | `stage1Plan`、`stage2Plan`、`stretchLut`、`computeNeedsManual`、`uncheckedLines`、`composeReport`、`mergeQualitative`、`buildExport`、`maskCoverage`、`reportView`、`studyChangeReport`、`runStartCheck` |
+| `app-main` | DOM、Canvas、拖曳與流程控制 | `maskedCanvas`、`renderGrid`、`runImage`、`startRun`、`relabel`、`setConfirmed`、`updateReport`、`exportJson` |
+
+`validateStage1` 要求至少 7 節、`index` 連續、外框在影像內且由上往下排列、S1 下方至少還有兩節、`anteriorDirection` 為 left 或 right，不合格就整張失敗。`validateStage2` 把落在該張裁切圖外的點、前後順序與前方朝向矛盾的點、上終板不在下終板上方的點改成 null，並把該節列入 `needsManual`。
+
+### API 呼叫方式
+
+- 瀏覽器直接呼叫 Anthropic API：從 jsdelivr 動態載入釘選版本的 `@anthropic-ai/sdk`（`+esm`），以 `dangerouslyAllowBrowser: true` 建立 client，金鑰由醫師在頁面輸入。
+- 模型預設 `claude-opus-5-5`，下拉選單可改 `claude-sonnet-5-5`。每張影像記錄要求的模型與每次呼叫實際回應的模型；兩者不同時頁面會標示，匯出 JSON 也會寫入 `servedModels`。
+- `buildRequest` 組出請求，`callStage` 以 `client.beta.messages.stream(...).finalMessage()` 送出。請求用 `output_config.format`（`json_schema`）強制結構化輸出，`output_config.effort` 取自 `pipeline-prompts`。`max_tokens` 第一階段 32000、第二階段 16000，不送 thinking 參數。另帶 server-side fallback beta（`fallbacks: 'default'`），主要模型無法服務時，可能由伺服器端改用備援模型回應。
+- 影像以 base64 PNG 送出，並設定 `oversized_image: 'error'`，不讓 API 自行縮圖。送出前先在本機檢查尺寸（長邊 ≤ 2576 px、以 28 px 為一格估算不超過 4784 格），超過就停止，不會送出。
+- `callStage` 遇到 `stop_reason` 為 `refusal` 時顯示拒絕類別，建議換模型或改人工標註；`max_tokens` 視為截斷；沒有文字區塊或 JSON 無法解析視為 `invalid_json`。頁面不會自動重跑失敗的階段，失敗的影像有個別的「重試這張」鈕，由醫師決定是否再付費呼叫。
+
+### 判讀規則
+
+門檻都在 `rules-core` 的 `RULES`。解剖方向由角點語意（前上、後上、前下、後下）決定，不依賴影像左右。
+
+| 項目 | 規則與門檻 | 報告用語 |
+|---|---|---|
+| 滑脫（listhesis） | 上節後下角相對下節後上角，沿下節上終板方向的位移 ÷ 下節上終板寬；絕對值 > 5% 才報。前滑依 Meyerding（≤25%、≤50%、≤75%、≤100%、>100% 為 Grade 1–5），後滑 ≤25% Mild、≤50% Moderate、其餘 Severe。上下兩節都在第一階段回報的內固定範圍內的節段不報 | `Grade 1 spondylolisthesis of L4 on L5.`、`Mild retrolisthesis of L2 on L3.` |
+| 椎間盤狹窄 | 三條規則取聯集：① 終板前或後緣重疊，或小於相鄰節段平均的 0.6 倍（需至少 3 個節段）；② L1/2→L4/5 逐節比較，下方 < 上方 × 0.9（容差 10%）；③ L4/5 應該最大，小於 L1/2–L3/4 最大值 × 0.9 就算。L5/S1 不參與 ①～③ 的比較，只有終板重疊時才報 | `L4/5 disc space narrowing.`（第一階段有退化性終板變化時改成 `Degenerative disc disease with ...`） |
+| 前楔形壓迫性骨折 | 前緣高 ÷ 後緣高（Genant）：< 0.8 為可能、< 0.75 為確定。只判 L1–L5（T12 只有下終板） | `L1 compression fracture cannot be excluded.`、`L1 compression fracture.` |
+| 楔形角（wedge angle） | 相鄰終板夾角：L1/2 > 8°、L2/3 > 14°、L3/4 > 18°，其他節段 > 20°。只在單張側照模式報 | `Increased L3/4 wedge angle, 20 degree.` |
+| 前凸角（lordosis） | T12 下終板到 L5 下終板：< 20° 為 loss、> 45° 為 hyper。只在單張側照模式報 | `Loss of lordosis.`、`Hyperlordosis.` |
+| 過度活動（hypermobility） | 同一節段 flexion 與 extension 的夾角差 > 12°，內固定節段（定義同上）不判。所有節段兩張都量得到且沒有過度活動時，才寫 `No obvious hypermobility.` | `L4/5 hypermobility, with approximately 15-degree angular change.` |
+| 動態滑脫用語 | 兩張同方向：取較大者，不加後綴；方向相反：各寫一行，分別加 `, during flexion.`／`, during extension.`；只有一張有滑脫：加該張的後綴；另一張同節段量不到：同樣加後綴，並列入未評估清單提醒醫師 | `Grade 1 spondylolisthesis of L4 on L5, during flexion.` |
+| 前後角點對調防呆 | 兩條終板軸（各自由後往前）方向相反，或夾角 > 60°（前凸角用 > 90°），就不計算該椎體／節段，列入未評估清單「前後角點方向不合理」，請醫師人工核對 | 不寫入報告 |
+| `No definite compression fracture.` | 沒有任何骨折所見、所有影像都沒有需人工標點的椎體，而且每張的 L1–L5 都完成評估，三者同時成立才寫 | — |
+
+報告第一行是 `L-S Spine (Lat.):` 或 `L-S Spine (Flex.+Ext.):`。沒有評估到的椎體與節段（缺節、需人工標點、方向不合理、只有一張量得到）由 `uncheckedLines` 列在複製鈕上方，報告本身不會寫「正常」來帶過。
+
+### 安全與隱私
+
+- **API Key**：只存在這個分頁的記憶體（輸入框為 password 型別），不寫入 localStorage、sessionStorage、IndexedDB 或 cookie，也沒有「記住」選項，重新整理就要重填。錯誤訊息由固定字串加 HTTP 狀態碼組成；API 回傳的說明經 `redact` 遮蔽 `sk-ant-` 開頭的字串與目前的金鑰，最多保留 300 字。
+- **只送塗黑後的影像**：`maskedCanvas` 先把遮罩區塊塗黑，所有全景圖與裁切圖都從這張塗黑影像切出，用完即清除。預設遮罩是左上與左下角的病歷號／日期區域，可拖曳調整或「遮罩恢復預設」。
+- **遮罩確認**：送出前檢查預設區域是否仍被完整覆蓋（只檢查覆蓋範圍，不會辨識影像上的文字）；未完整覆蓋時跳出確認視窗。等待 SDK 載入期間遮罩若被改動，送出前會再問一次。
+- **重複送出防呆**：執行中再按開始鈕不會有動作，避免重複付費呼叫。
+- **報告閘門**：每張影像都按下「節數已確認」才會產生報告，並開放複製與匯出。取消確認、改名或重跑後，手動修改過的報告會保留，但標示可能過時，不能複製或匯出。
+- **跨檢查的手動報告（C1）**：換影像、換模式或整批重跑時，如果報告有手動修改，會詢問是否清除。選「取消」時文字保留，但標成上一份檢查的報告，直到醫師按「重新產生報告」或「保留為本次報告」之前都不能複製或匯出；清空文字也不會解除。關閉分頁前若有手動修改，瀏覽器會先詢問。
+
+### 測試
+
+指令見「工作流程」1e 的「驗證」：
+- **node 單元測試**：`tests/spine_ai_*.test.js` 共 5 個檔，對應 `api-client`、`pipeline-core`、`report-core`、`rules-core`、`ui-core`，直接載入 HTML 裡的區塊測試。
+- **pytest**：計分器、HTML 區塊讀取、`llm_eval/imaging.py`（與瀏覽器版的裁切和縮圖數學逐值相同）。
+- **Chrome 端到端測試**：`tests/chrome_ai_report_smoke.mjs` 用合成影像，以 `window.__SPINE_AI_MOCK__` 取代 Claude（不連網、不需金鑰），在真實 Chrome 走完標註、確認節數、改名、拖曳角點、報告與匯出，並檢查實際送出的影像已塗黑、連點開始鈕只送出一次、C1 詢問與兩張模式的 hypermobility。
+- **CORS 探測**：`tests/chrome_ai_report_cors_probe.mjs` 確認 `file://` 頁面能連到 API；醫院電腦上則手動開 `ai-report-probe.html`，看到 401 即代表連得到。
+
+### llm_eval（離線評估）
+
+`llm_eval/` 是同一套兩階段做法的 Python 版：`run_two_stage.py` 讀 `pipeline-prompts` 批次呼叫 API，`imaging.py` 負責遮罩、縮圖與裁切（與 `pipeline-core` 逐值相同），`score_corners.py` 和醫師標註比對計分。結果一律用 caseNN 代號輸出。評估關卡、各輪 prompt 調整與最終決定見 [llm_eval/README.md](llm_eval/README.md)。
+
+### 已知限制
+
+這個頁面的輸出只是**草稿**：評估關卡沒有通過，節段命名與每個角點都要醫師看過，每一行報告所見也都要自行核對。成本、關卡數字與 AI 角點和醫師角點的報告比對結果，見「工作流程」1e 的說明，這裡不重複。
 
 ---
 
