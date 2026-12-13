@@ -1738,7 +1738,8 @@
         (f.wording === null || f.wording === undefined ? largeSlips : listheses).push(e);
       };
       for (const n of SEG_ORDER) {
-        if (!fs[n] && !es[n]) continue;
+        // R15：任一張固定（融合）的節段，兩張都不判滑脫
+        if (fixed.has(n) || (!fs[n] && !es[n])) continue;
         const a = find(fx, n), b = find(ex, n);
         if (!(fs[n] && es[n])) {
           // 只有一張量得到幾何：照報（帶量得到那張的後綴），並列給醫師核對
@@ -1766,7 +1767,8 @@
       }
       const hm = CRL.cervicalHypermobility(changes);
       return { listheses, largeSlips, hypermobility: hm.positives, judged: hm.judged, unjudged: hm.unjudged,
-        allMeasurable: hm.unjudged.length === 0 && hm.judged.length > 0, singleViewSlips, changes };
+        allMeasurable: hm.unjudged.length === 0 && hm.judged.length > 0, singleViewSlips, changes,
+        fixedSegments: SEG_ORDER.filter(n => fixed.has(n)) };
     }
 
     // ---------- 報告 ----------
@@ -1794,11 +1796,12 @@
 
     const emptyArr = x => Array.isArray(x) && x.length === 0;
     // (a) 完整評估：fail closed，缺欄位一律視為未完整
-    function fullyEvaluatedImage(a) {
+    // extraFixed：兩張模式下另一張固定的節段（R15 聯集）也不算未評估
+    function fullyEvaluatedImage(a, extraFixed) {
       if (!a || !emptyArr(a.needsManual) || !emptyArr(a.reviewLevels) || !emptyArr(a.reviewSegments)) return false;
       if (a.narrowingBaseline === null || a.narrowingBaseline === undefined) return false;
       if (!Array.isArray(a.existingSegments) || !a.segments) return false;
-      const fixed = new Set(arr(a.fixedSegments));
+      const fixed = new Set(arr(a.fixedSegments).concat(arr(extraFixed)));
       return a.existingSegments.every(n => fixed.has(n) || Boolean(a.segments[n]));
     }
     // (b) 任何一處來源有所見就算有所見
@@ -1814,8 +1817,8 @@
         && !arr(q.otherIncidental).some(s => s && String(s).trim())
         && q.atlantoaxialNormal !== false && q.retropharyngealWidened !== true;
     }
-    function unremarkable({ dynamic, analyses, q, dyn, curveA }) {
-      if (!analyses.length || !analyses.every(fullyEvaluatedImage)) return false;
+    function unremarkable({ dynamic, analyses, q, dyn, curveA, fixedUnion }) {
+      if (!analyses.length || !analyses.every(a => fullyEvaluatedImage(a, fixedUnion))) return false;
       if (analyses.some(imageHasFinding)) return false;
       if (!curveA || !curveA.lordosis || curveA.lordosis.finding) return false;
       if (dynamic) {
@@ -1831,7 +1834,7 @@
       const analyses = arr(inp.analyses).filter(Boolean);
       const q = inp.qualitative || {};
       const lines = [];
-      let dyn = null, slips, narrowSet = new Set(), curveA;
+      let dyn = null, slips, narrowSet = new Set(), curveA, fixedUnion = [];
       if (dynamic) {
         const flex = analyses.find(a => a.mode === 'flexion');
         const ext = analyses.find(a => a.mode === 'extension');
@@ -1839,7 +1842,10 @@
         // 1. hypermobility
         for (const h of arr(dyn.hypermobility)) lines.push(`Mild ${h.segName} hypermobility, angle change about ${h.deg} degree.`);
         if (dyn.allMeasurable && !arr(dyn.hypermobility).length) lines.push('No obvious hypermobility.');
-        slips = arr(dyn.listheses);
+        // R15：兩張合併時，任一張固定的節段兩張都不判滑脫、狹窄（hypermobility 已在 cervicalDynamic 處理）
+        const fu = new Set([].concat(...analyses.map(a => arr(a.fixedSegments)), arr(dyn.fixedSegments)));
+        fixedUnion = SEG_ORDER.filter(n => fu.has(n));
+        slips = arr(dyn.listheses).filter(f => f && !fu.has(f.segName));
         // R3：動態曲度只用 extension 那張（依 mode 取，不依陣列位置）；兩張都要在
         curveA = flex && ext ? ext : null;
       } else {
@@ -1848,6 +1854,7 @@
         curveA = analyses.length === 1 ? analyses[0] : null;
       }
       for (const a of (dynamic ? analyses : analyses.slice(0, 1))) for (const n of arr(a.narrowing)) narrowSet.add(n);
+      for (const n of fixedUnion) narrowSet.delete(n);
 
       // 2. 重要陽性：滑脫 → collapse → 術後 → OPLL → ankylosis → DISH
       for (const l of slipLines(slips)) lines.push(l);
@@ -1873,7 +1880,7 @@
         lines.push(`${bodyChain(q.ankylosis.levels)} ankylosis/fusion suspected.`);
       }
       if (q.dish === true) lines.push('Suspect diffuse idiopathic skeletal hyperostosis (DISH).');
-      if (unremarkable({ dynamic, analyses, q, dyn, curveA })) lines.push('Unremarkable bony structure.');
+      if (unremarkable({ dynamic, analyses, q, dyn, curveA, fixedUnion })) lines.push('Unremarkable bony structure.');
 
       // 3. 骨密度
       if (q.boneDensity === 'diminished') lines.push('Generalized diminished bone density.');

@@ -17,6 +17,7 @@ const load = (id, name) => {
 };
 load('pipeline-core', 'PipelineCore');
 load('rules-core', 'RulesCore');
+load('report-core', 'ReportCore'); // 只用來確認腰椎 dynamicFindings 語意不變（R15）
 load('cspine-rules', 'CervicalRules');
 load('cspine-report', 'CervicalReport');
 const CR = ctx.CervicalReport;
@@ -595,4 +596,52 @@ test('Unremarkable：任何定性所見或缺值都擋（fail closed）', () => 
   const findings = [{ collapses: [{ level: 'C5', kind: 'suspect', ratio: 0.79 }] }, { narrowing: ['C5/6'] },
     { lordosis: { deg: 3, finding: 'loss', to: 'C7' } }, { listheses: [slip('C3/4', 'antero', 12)] }];
   for (const o of findings) assert.ok(!single(cleanA(o), cleanQ()).includes(UNREMARKABLE), JSON.stringify(o));
+});
+
+// ===================== R15：兩張模式下任一張固定的節段，兩張都不判節段所見 =====================
+
+test('R15：flexion 的 hardware 涵蓋 C5–C6、extension 沒有；extension 的 C5/6 滑脫與狹窄不寫入報告', () => {
+  const flex = CR.analyzeCervical(stack(), { mode: 'flexion', fixedLevels: ['C5', 'C6'] });
+  // extension：C5/6 很窄、C5 以上前滑 15%
+  const ext = CR.analyzeCervical(stack({ disc: { 'C5/6': 4 }, shift: { C2: 6, C3: 6, C4: 6, C5: 6 } }), { mode: 'extension' });
+  deepEqual(flex.fixedSegments, ['C5/6']);
+  deepEqual(ext.fixedSegments, []); // 單張介面不變（Task 6 逐張呼叫）
+  assert.ok(ext.listheses.some(f => f.segName === 'C5/6'));
+  assert.ok(ext.narrowing.includes('C5/6'));
+
+  const d = CR.cervicalDynamic(flex, ext);
+  assert.ok(!d.listheses.some(f => f.segName === 'C5/6'));
+  assert.ok(!d.largeSlips.some(f => f.segName === 'C5/6'));
+  assert.ok(!d.singleViewSlips.some(f => f.segName === 'C5/6'));
+  assert.equal(d.changes['C5/6'], 'fused');
+  assert.ok(!d.unjudged.includes('C5/6'), '融合節段不算未評估');
+  assert.ok(!d.judged.includes('C5/6'));
+  deepEqual(d.fixedSegments, ['C5/6']);
+
+  const q = cleanQ({ hardware: [{ description: 'anterior fixation', levels: ['C5', 'C6'] }] });
+  const text = build({ mode: 'dynamic', analyses: [flex, ext], qualitative: q });
+  const lines = linesOf(text);
+  assert.ok(lines.includes('Status post anterior fixation of C5/6.'));
+  assert.ok(!lines.some(l => /listhesis|disc space narrowing/.test(l) && l.includes('C5/6')), text);
+  assert.ok(!text.includes('Degenerative disc disease'));
+  assert.ok(!text.includes(UNREMARKABLE));
+});
+
+test('R15：手寫的 dyn 帶有融合節段的滑脫時，報告仍依兩張 fixedSegments 聯集排除', () => {
+  const dyn = cleanDyn({ listheses: [slip('C5/6', 'antero', 12, 'extension'), slip('C3/4', 'antero', 12, '')] });
+  const t = dynamic(flexA({ fixedSegments: ['C5/6'] }), extA({ narrowing: ['C5/6', 'C6/7'] }), cleanQ(), dyn);
+  const lines = linesOf(t);
+  assert.ok(lines.includes('Grade I spondylolisthesis of C3/4.'));
+  assert.ok(!lines.some(l => /listhesis/.test(l) && l.includes('C5/6')));
+  assert.ok(lines.includes('Degenerative disc disease with C6/7 disc space narrowing.'));
+});
+
+test('R15：腰椎 dynamicFindings 語意不變（只在一張固定的節段仍照報另一張的滑脫）', () => {
+  const RPT = ctx.ReportCore;
+  const fx = { segments: { 'L4/5': { angleDeg: 0 } }, fixedSegments: ['L4/5'], listheses: [], existingSegments: ['L4/5'] };
+  const ex = { segments: { 'L4/5': { angleDeg: 20 } }, fixedSegments: [], existingSegments: ['L4/5'],
+    listheses: [{ segName: 'L4/5', direction: 'antero', percent: 15, grade: 1, upper: 'L4', lower: 'L5' }] };
+  const d = RPT.dynamicFindings(fx, ex);
+  deepEqual(d.listheses, [{ segName: 'L4/5', text: 'Grade 1 spondylolisthesis of L4 on L5, during extension.' }]);
+  deepEqual(d.hypermobility, []);
 });
