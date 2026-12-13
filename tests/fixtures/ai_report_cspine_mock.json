@@ -1,0 +1,74 @@
+{
+  "_comment": "合成頸椎側照與 mock 回應的幾何參數（tests/chrome_ai_report_cspine_smoke.mjs 使用）。座標為原圖像素，前方在左。全為合成資料，燒入文字為假字串。",
+  "image": {
+    "width": 1000,
+    "height": 1400,
+    "background": 90,
+    "bodyFill": 235
+  },
+  "body": {
+    "xAnterior": 420,
+    "xPosterior": 560,
+    "tops": [200, 360, 480, 600, 720, 840],
+    "heights": [120, 80, 80, 80, 80, 80],
+    "note": "6 節 C2–C7（index 0–5），C2 較高；椎間距 40 px（≤ 50，傾斜 10° 時 C4/5 滑脫量維持在 10% 以下）"
+  },
+  "textBlocks": [
+    { "x": 20, "y": 20, "size": 28, "text": "FAKE ID 000000", "note": "左上燒入文字（預設遮罩 x<300,y<84 內）" },
+    { "x": 20, "y": 1345, "size": 28, "text": "2000-01-01", "note": "左下燒入文字（預設遮罩 y≥1330 內）" }
+  ],
+  "cervicalQualitative": {
+    "boneDensity": "diminished",
+    "spondylosis": true,
+    "uncovertebral": true,
+    "facetArthrosis": true,
+    "opll": { "present": false, "levels": [] },
+    "ankylosis": { "present": false, "levels": [] },
+    "hardware": [],
+    "atlantoaxialNormal": true,
+    "retropharyngealWidened": false,
+    "aorticCalcification": false,
+    "dish": false,
+    "otherIncidental": []
+  },
+  "cervical": {
+    "kind": "cervical",
+    "regionCheck": "cervical",
+    "suggestedC2Index": 0,
+    "lowestVisibleLevel": 4,
+    "tiltBody": null,
+    "note": "C7（index 5）的 inferior 兩角在第 2 階段回 null（模擬肩膀擋住）"
+  },
+  "flexion": {
+    "kind": "cervical",
+    "regionCheck": "cervical",
+    "suggestedC2Index": 0,
+    "lowestVisibleLevel": 4,
+    "tiltBody": 3,
+    "tiltDeg": 10,
+    "note": "C5（index 3）上終板繞中點傾斜 +10°"
+  },
+  "extension": {
+    "kind": "cervical",
+    "regionCheck": "cervical",
+    "suggestedC2Index": 0,
+    "lowestVisibleLevel": 4,
+    "tiltBody": 3,
+    "tiltDeg": -10,
+    "note": "C5（index 3）上終板繞中點傾斜 −10°；與 flexion 合計 C4/5 角度變化 20°"
+  },
+  "wrongRegion": {
+    "kind": "cervical",
+    "regionCheck": "lumbar",
+    "suggestedC2Index": 0,
+    "lowestVisibleLevel": 4,
+    "tiltBody": null,
+    "note": "頸椎模式下第 1 階段自報為腰椎"
+  },
+  "lumbarNoS1": {
+    "kind": "lumbar",
+    "suggestedS1Index": -1,
+    "tiltBody": null,
+    "note": "腰椎模式送頸椎影像：第 1 階段回 suggestedS1Index -1"
+  }
+}

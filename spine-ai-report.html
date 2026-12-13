@@ -60,11 +60,16 @@
 </head>
 <body>
 <header>
-  <h1>腰椎側照 AI 標註與報告</h1>
+  <h1 id="pageTitle">腰椎側照 AI 標註與報告</h1>
 </header>
 <main id="app">
   <section class="panel" id="setupPanel">
     <h2>1. 影像與設定</h2>
+    <div class="row">
+      <span class="lbl">部位</span>
+      <label><input type="radio" name="region" id="regionLumbar" value="L" checked> 腰椎</label>
+      <label><input type="radio" name="region" id="regionCervical" value="C"> 頸椎</label>
+    </div>
     <div class="row">
       <span class="lbl">模式</span>
       <label><input type="radio" name="mode" id="modeSingle" value="single" checked> 單張側照（neutral）</label>
@@ -3151,6 +3156,7 @@
   const X_COLOR = 'rgb(255,220,0)', Y_COLOR = 'rgb(0,230,255)';
 
   const state = {
+    region: 'L',    // 部位：'L' 腰椎、'C' 頸椎
     mode: 'single',
     slots: { neutral: null, flexion: null, extension: null },
     active: 0,
@@ -3446,6 +3452,9 @@
   }
 
   async function runImage(im, idx, client, model, secrets) {
+    const region = state.region;
+    im.region = region;
+    const P = UiCore.promptsFor(PROMPTS, region), cfg = PipelineCore.regionConfig(region);
     const meta = stage => ({ stage, imageIndex: idx, role: im.role });
     const call = (stage, params) => callStageImpl(clientFor(client, meta(stage)), params);
     // 要求的模型記在這張影像上：重試另一張時改了下拉選單，不會影響這張的進度與匯出
@@ -3457,13 +3466,16 @@
       let content1;
       try {
         masked = maskedCanvas(im);
-        const plan1 = UiCore.stage1Plan(im.W, im.H, PROMPTS.anchorCrops);
-        content1 = UiCore.buildStage1Content(plan1.map(p => toPngB64(renderGrid(masked, p))), PROMPTS.stage1.user);
+        const plan1 = UiCore.stage1Plan(im.W, im.H, P.anchorCrops, cfg.anchorCropNames);
+        content1 = UiCore.buildStage1Content(plan1.map(p => toPngB64(renderGrid(masked, p))), P.stage1.user);
       } catch (e) { throw new LocalError('第 1 階段影像準備失敗。', e && e.message); }
-      const r1 = await call('stage1', UiCore.stageParams(PROMPTS, 'stage1', model, content1));
+      const r1 = await call('stage1', UiCore.stageParams(P, 'stage1', model, content1));
       im.calls.push({ stage: 'stage1', latencyMs: r1.latencyMs, usage: r1.usage, model: r1.model });
-      const v1 = PipelineCore.validateStage1(r1.json, im.W, im.H);
-      if (!v1.ok) throw new LocalError('第 1 階段回傳的椎體清單不合格，請重試。', v1.errors.join('；'));
+      // 模型自報的部位與選擇不符：先擋下，不送第 2 階段
+      const mismatch = UiCore.regionMismatchMessage(region, r1.json);
+      if (mismatch) throw new LocalError(mismatch);
+      const v1 = region === 'C' ? PipelineCore.validateStage1Cervical(r1.json, im.W, im.H) : PipelineCore.validateStage1(r1.json, im.W, im.H);
+      if (!v1.ok) throw new LocalError(UiCore.stage1ErrorMessage(region, r1.json), v1.errors.join('；'));
       im.stage1 = r1.json;
       im.confirmed = false; // I1：寫入新結果時一律清除節數確認
       im.confirmedAt = null;
@@ -3472,16 +3484,16 @@
       renderProgress();
       let boxes, content2;
       try {
-        boxes = PipelineCore.stage2CropBoxes(im.stage1.bodies, im.W, im.H);
+        boxes = PipelineCore.stage2CropBoxes(im.stage1.bodies, im.W, im.H, { bottom: cfg.stage2Bottom });
         const items = UiCore.stage2Plan(boxes).map(p => ({ crop: p.crop, b64: toPngB64(renderGrid(masked, p)) }));
-        content2 = UiCore.buildStage2Content(PROMPTS.stage2.user, items, im.stage1.anteriorDirection);
+        content2 = UiCore.buildStage2Content(P.stage2.user, items, im.stage1.anteriorDirection);
       } catch (e) { throw new LocalError('第 2 階段影像準備失敗。', e && e.message); }
       masked.width = masked.height = 0;
-      const r2 = await call('stage2', UiCore.stageParams(PROMPTS, 'stage2', model, content2));
+      const r2 = await call('stage2', UiCore.stageParams(P, 'stage2', model, content2));
       im.calls.push({ stage: 'stage2', latencyMs: r2.latencyMs, usage: r2.usage, model: r2.model });
       const v2 = PipelineCore.validateStage2(r2.json, boxes, im.stage1);
-      // 節數取第一階段 suggestedS1Index（R16：不以第二階段覆寫）；節數確認一律清除（I1）
-      Object.assign(im, UiCore.stage2ResultFields(im.stage1, v2));
+      // 節數取第一階段 suggestedS1Index／suggestedC2Index（R16：不以第二階段覆寫）；節數確認一律清除（I1）
+      Object.assign(im, UiCore.stage2ResultFields(im.stage1, v2, region));
       if (images()[state.active] === im) state.tool = 'review';
     } catch (e) {
       im.status = 'failed';
@@ -3685,12 +3697,13 @@
   }
 
   function drawBodies(g, im, s) {
-    const levels = PipelineCore.toLevels(im.bodies, im.labels);
-    const manual = new Set(UiCore.computeNeedsManual(levels));
+    const region = state.region;
+    const levels = PipelineCore.toLevels(im.bodies, im.labels, region);
+    const manual = new Set(UiCore.computeNeedsManual(levels, region));
     const antRight = im.stage1 && im.stage1.anteriorDirection === 'right';
     im.bodies.forEach((b, pos) => {
       const label = im.labels[pos];
-      const req = UiCore.requiredCorners(label);
+      const req = UiCore.requiredCorners(label, region);
       const isManual = Boolean(label && manual.has(label));
       const sel = pos === im.selected;
       const color = isManual ? '#ff3b3b' : req.length ? '#38e07b' : '#9aa0a6';
@@ -3884,14 +3897,15 @@
     const at = clampPt(im, p);
     const inside = UiCore.bodyAt(im.bodies, p.x, p.y) >= 0;
     let pos = UiCore.contextTargetBody(p, im.bodies, im.selected);
-    const levels = PipelineCore.toLevels(im.bodies, im.labels);
-    // 框外右鍵：除了補目前選取節段，還可新增模型漏列的整節（缺少的節段）
-    const adds = inside ? [] : UiCore.contextAddItems(UiCore.missingLevels(levels), im.labels);
+    const region = state.region;
+    const levels = PipelineCore.toLevels(im.bodies, im.labels, region);
+    // 框外右鍵：除了補目前選取節段，還可新增模型漏列的整節（L：缺少的必要節；C：reportLevels 中不存在的節）
+    const adds = inside ? [] : UiCore.contextAddItems(UiCore.addCandidates(levels, region), im.labels, region);
     if (pos < 0 && !adds.length) return;
     ctxMenu.textContent = '';
     if (pos >= 0) {
       const label = im.labels[pos];
-      const items = UiCore.contextMenuItems(label, label && levels[label], UiCore.requiredCorners(label));
+      const items = UiCore.contextMenuItems(label, label && levels[label], UiCore.requiredCorners(label, region));
       ctxMenu.appendChild(ctxEl('div', label || `#${pos}`, 'ctx-title'));
       for (const it of items) {
         const b = ctxEl('button', it.label, it.missing ? 'ctx-missing' : '');
@@ -3981,7 +3995,7 @@
   // ---------- 新增整節 ----------
   function startAdding(name, firstPoint) {
     const im = activeImage();
-    if (!im || !im.bodies || !UiCore.requiredCorners(name).length) return;
+    if (!im || !im.bodies || !UiCore.requiredCorners(name, state.region).length) return;
     cancelAdding();
     state.placing = null;
     state.tool = 'review';
@@ -3996,13 +4010,13 @@
     if (!a) return;
     const pt = clampPt(im, p);
     if (a.pos == null) {
-      const r = UiCore.insertLevel(im, a.name, pt);
+      const r = UiCore.insertLevel(im, a.name, pt, state.region);
       im.bodies = r.bodies; im.labels = r.labels; im.stage1 = r.stage1; im.rejected = r.rejected;
       a.pos = r.pos;
       // 節數變了，必須重新確認
       im.confirmed = false; im.confirmedAt = null;
     } else {
-      const [end, side] = UiCore.requiredCorners(a.name)[a.done];
+      const [end, side] = UiCore.requiredCorners(a.name, state.region)[a.done];
       im.bodies[a.pos][end][side] = pt;
     }
     im.selected = a.pos;
@@ -4015,7 +4029,7 @@
     const a = state.adding;
     if (!a) return;
     const b = im.bodies[a.pos];
-    const idx = UiCore.requiredCorners(a.name).findIndex(([e, sd]) => !(b && b[e] && Number.isFinite(b[e][sd] && b[e][sd].x)));
+    const idx = UiCore.requiredCorners(a.name, state.region).findIndex(([e, sd]) => !(b && b[e] && Number.isFinite(b[e][sd] && b[e][sd].x)));
     if (idx < 0) state.adding = null; else a.done = idx;
   }
   // Esc／換影像／重跑：移除未完成的新節段，回到加入前的狀態
@@ -4042,7 +4056,7 @@
     pos = im.bodies.indexOf(body);
     if (pos < 0) return;   // 要改名的正是未完成的新節段：已隨取消移除
     // 只改命名，所有點位留在原處；改名後必須重新確認節數
-    im.labels = PipelineCore.assignLabels(im.bodies.length, pos, label);
+    im.labels = PipelineCore.assignLabels(im.bodies.length, pos, label, state.region);
     im.confirmed = false;
     im.confirmedAt = null;
     afterEdit();
@@ -4072,7 +4086,10 @@
       return n;
     };
     add(el, 'div', `請核對節數：模型的節數信心「${CONF_TEXT[s1.numberingConfidence] || s1.numberingConfidence || '未提供'}」`, 'big');
-    add(el, 'div', '實測顯示信心高低無法分辨節數是否正確；每張都必須自行核對，最常見的錯誤是把短小的 L5 當成 S1。', 'hint');
+    if (state.region === 'C') {
+      add(el, 'div', '每張都必須自行核對節數：確認最上面那節是 C2（上接齒突）；頸胸交界常被肩膀擋住，看不到下段是常態。', 'hint');
+      add(el, 'div', `模型判斷最下完整可見：${im.labels[s1.lowestVisibleLevel] || '未提供'}`);
+    } else add(el, 'div', '實測顯示信心高低無法分辨節數是否正確；每張都必須自行核對，最常見的錯誤是把短小的 L5 當成 S1。', 'hint');
     const served = UiCore.otherServedModels(im);
     if (served.length) add(el, 'div', `注意：這張要求 ${im.model}，但部分呼叫由備援模型 ${served.join('、')} 回應。`, 'missing');
     add(el, 'div', `判斷依據：${s1.numberingEvidence || '（未提供）'}`);
@@ -4107,8 +4124,9 @@
       el.appendChild(h('p', `目前 ${im.masks.length} 個遮罩。`));
       return;
     }
-    const levels = PipelineCore.toLevels(im.bodies, im.labels);
-    const manual = UiCore.computeNeedsManual(levels);
+    const region = state.region, isC = region === 'C';
+    const levels = PipelineCore.toLevels(im.bodies, im.labels, region);
+    const manual = UiCore.computeNeedsManual(levels, region);
     el.appendChild(h('h3', '節段'));
     const chips = h('div');
     im.bodies.forEach((b, pos) => {
@@ -4118,12 +4136,30 @@
       chips.appendChild(c);
     });
     el.appendChild(chips);
-    const missing = UiCore.missingLevels(levels);
+    const missing = UiCore.missingLevels(levels, region);
     el.appendChild(h('p', manual.length
-      ? `需人工補點（紅框）：${manual.join('、')}。補齊前這些節段不判讀，報告也不會寫 No definite compression fracture。`
+      ? (isC ? `需人工補點（紅框）：${manual.join('、')}。補齊前這些節段不判讀，報告也不會寫 Unremarkable bony structure。`
+        : `需人工補點（紅框）：${manual.join('、')}。補齊前這些節段不判讀，報告也不會寫 No definite compression fracture。`)
       : missing.length ? '現有節段的必要角點都已齊全（但有缺少的節段，見下行）。' : '所有報告節段的必要角點都已齊全。', manual.length ? 'missing' : 'hint'));
-    // I4a：整節不存在的 L1–L5／S1
-    if (missing.length) {
+    if (isC) {
+      // 頸椎：整節不存在的必要節（C2–C4）；「補這一節」依 reportLevels 判斷，下段 C7／T1 被擋住也能補
+      if (missing.length) {
+        el.appendChild(h('p', `缺少節段（整節未標出）：${missing.join('、')}。這些節段不判讀，報告旁會列出。若是節數錯了，請用下方「設為此名稱」修正；若模型漏列了這一節，按「補這一節」自己標。`, 'missing'));
+      }
+      const adds = UiCore.addableLevels(UiCore.addCandidates(levels, 'C'), im.labels, 'C');
+      if (adds.length) {
+        const row = h('div', undefined, 'row');
+        for (const n of adds) {
+          const bt = h('button', state.adding && state.adding.name === n ? `新增 ${n} 中…` : `補這一節：${n}`);
+          bt.dataset.addLevel = n;
+          bt.addEventListener('click', () => startAdding(n));
+          row.appendChild(bt);
+        }
+        el.appendChild(row);
+      }
+      if (state.adding) el.appendChild(h('p', UiCore.addPrompt(state.adding.name, state.adding.done, 'C'), 'hint'));
+    } else if (missing.length) {
+      // I4a：整節不存在的 L1–L5／S1
       el.appendChild(h('p', `缺少節段（整節未標出）：${missing.join('、')}。這些節段不判讀，報告旁會列出；匯出 JSON 的 annotationComplete 為 false。若是節數錯了，請用下方「設為此名稱」修正；若模型漏列了這一節，按「補這一節」自己標。`, 'missing'));
       const row = h('div', undefined, 'row');
       for (const n of UiCore.addableLevels(missing, im.labels)) {
@@ -4136,7 +4172,8 @@
       if (state.adding) el.appendChild(h('p', UiCore.addPrompt(state.adding.name, state.adding.done), 'hint'));
     }
     // I3：四點都在但前後方向不合理（可能前後點對調）
-    const an = ReportCore.analyzeImage(levels, { mode: im.role, needsManual: manual });
+    const an = isC ? CervicalReport.analyzeCervical(levels, { mode: im.role, needsManual: manual })
+      : ReportCore.analyzeImage(levels, { mode: im.role, needsManual: manual });
     const swapped = [...an.reviewLevels, ...an.reviewSegments];
     if (swapped.length) {
       el.appendChild(h('p', `前後角點方向不合理（可能前後點對調）：${swapped.join('、')}。這些不判讀；請檢查實心（前角）與空心（後角）是否放反。`, 'missing'));
@@ -4151,7 +4188,7 @@
     const row = h('div', undefined, 'row');
     const sel = h('select');
     sel.id = 'labelSelect';
-    for (const n of PipelineCore.LABEL_ORDER) {
+    for (const n of PipelineCore.regionConfig(region).labelOrder) {
       const o = h('option', n);
       o.value = n;
       if (n === label) o.selected = true;
@@ -4167,7 +4204,7 @@
     row.appendChild(apply);
     el.appendChild(row);
     el.appendChild(h('p', addingThis ? '請先完成或按 Esc 取消新增' : '其他節會依位置自動重新命名，點位不動；改名後需重新按「節數已確認」。', addingThis ? 'missing' : 'hint'));
-    const req = UiCore.requiredCorners(label).map(([e, s]) => `${e}.${s}`);
+    const req = UiCore.requiredCorners(label, region).map(([e, s]) => `${e}.${s}`);
     const table = h('table');
     for (const key of ['sup.a', 'sup.p', 'inf.a', 'inf.p']) {
       const [end, side] = key.split('.');
@@ -4228,7 +4265,7 @@
     $('maskReset').disabled = !(im && maskMode);
     $('startBtn').disabled = state.running;
     $('startBtn').textContent = state.running ? '標註中…' : '開始標註';
-    $('toolHint').textContent = maskMode ? '' : state.adding ? UiCore.addPrompt(state.adding.name, state.adding.done)
+    $('toolHint').textContent = maskMode ? '' : state.adding ? UiCore.addPrompt(state.adding.name, state.adding.done, state.region)
       : '拖動點位；點選椎體可改名或補點。右鍵：補點或移動角點。';
   }
 
@@ -4237,7 +4274,7 @@
     const list = images();
     const ready = UiCore.allConfirmed(list) && list.length === rolesFor(state.mode).length;
     const gate = $('reportGate'), ta = $('reportText'), notice = $('reportNotice');
-    const composed = ready ? UiCore.composeReport({ mode: state.mode, images: list }) : null;
+    const composed = ready ? UiCore.composeReport({ mode: state.mode, images: list, region: state.region }) : null;
     const generated = composed ? composed.text : null;
     // R21b：醫師改過的報告在閘門關閉時保留並標示可能過時，不默默清掉；C1：上一份檢查的手動報告不能複製匯出
     const v = UiCore.reportView({ ready, dirty: state.reportDirty, carried: state.reportCarried, currentText: ta.value, generatedText: generated });
@@ -4313,7 +4350,7 @@
     if (!UiCore.allConfirmed(images())) return;
     const now = new Date().toISOString();
     for (const im of images()) {
-      const data = UiCore.buildExport(im, now);
+      const data = UiCore.buildExport(im, now, state.region);
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -4326,6 +4363,9 @@
   }
 
   function renderAll() {
+    const title = state.region === 'C' ? '頸椎側照 AI 標註與報告' : '腰椎側照 AI 標註與報告';
+    $('pageTitle').textContent = title;
+    document.title = title;
     for (const r of ['neutral', 'flexion', 'extension']) {
       $('row' + r[0].toUpperCase() + r.slice(1)).classList.toggle('hidden', !rolesFor(state.mode).includes(r));
     }
@@ -4350,6 +4390,26 @@
   $('modelSelect').value = UiCore.DEFAULT_MODEL;
   $('modelSelect').addEventListener('change', renderKeyRows);
   renderKeyRows();
+  for (const id of ['regionLumbar', 'regionCervical']) {
+    $(id).addEventListener('change', e => {
+      if (state.running) {
+        $(state.region === 'C' ? 'regionCervical' : 'regionLumbar').checked = true;
+        return;
+      }
+      cancelAdding();
+      const next = e.target.value === 'C' ? 'C' : 'L';
+      if (next !== state.region) {
+        applyStudyChange(); // C1：換部位＝另一份檢查
+        // 換部位後舊結果（命名、點位、報告）都不適用：每張影像（含另一個模式的）回到未送出，遮罩保留
+        for (const im of Object.values(state.slots)) if (im) Object.assign(im, UiCore.resultResetFields());
+      }
+      state.region = next;
+      state.active = 0;
+      state.tool = 'mask';
+      state.placing = null;
+      renderAll();
+    });
+  }
   for (const id of ['modeSingle', 'modeDynamic']) {
     $(id).addEventListener('change', e => {
       if (state.running) {
@@ -4407,7 +4467,7 @@
     clearGlobalError() { setGlobalError(null); }, // 測試用
     snapshot() {
       return JSON.parse(JSON.stringify({
-        mode: state.mode, pasteTarget: pasteTarget(), fileInputs: { neutral: $('fileNeutral').value, flexion: $('fileFlexion').value, extension: $('fileExtension').value },
+        region: state.region, mode: state.mode, pasteTarget: pasteTarget(), fileInputs: { neutral: $('fileNeutral').value, flexion: $('fileFlexion').value, extension: $('fileExtension').value },
         keyRows: { anthropic: !$('rowAnthropicKey').classList.contains('hidden'), openai: !$('rowOpenaiKey').classList.contains('hidden') },
         active: state.active, adding: state.adding ? { name: state.adding.name, done: state.adding.done } : null, tool: state.tool, running: state.running, runModel: state.runModel,
         globalError: state.globalError, reportText: $('reportText').value, reportDirty: state.reportDirty,
@@ -4422,7 +4482,7 @@
           otherServedModels: UiCore.otherServedModels(im), stage1: im.stage1, bodies: im.bodies,
           labels: im.labels, rejected: im.rejected, confirmed: im.confirmed, confirmedAt: im.confirmedAt,
           view: im.view, selected: im.selected,
-          needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels)) : [] })),
+          needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels, state.region), state.region) : [] })),
       }));
     },
     relabel,
