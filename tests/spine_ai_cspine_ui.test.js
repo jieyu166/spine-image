@@ -157,3 +157,212 @@ test('regionMismatchMessage 與 stage1ErrorMessage', () => {
   assert.equal(U.stage1ErrorMessage('C', { suggestedC2Index: 0 }),
     '第 1 階段回傳的頸椎清單不合格。可能原因：部位選錯，或影像沒有拍到上段頸椎（需看得到 C2、C3、C4）。');
 });
+
+// ---------- Task 6：頸椎報告組合、未涵蓋清單、匯出 ----------
+const LAB = ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'];
+const normalQ = (over = {}) => ({
+  boneDensity: 'normal', spondylosis: true, uncovertebral: false, facetArthrosis: false,
+  opll: { present: false, levels: [] }, ankylosis: { present: false, levels: [] }, hardware: [],
+  atlantoaxialNormal: true, retropharyngealWidened: false, aorticCalcification: false, dish: false,
+  otherIncidental: [], ...over,
+});
+
+test('cervicalQualitativeToLevels：索引換名稱、fixedLevels 為 hardware 與 ankylosis 的聯集', () => {
+  const q = normalQ({
+    hardware: [{ description: 'anterior fixation', bodyIndices: [2, 3, 9, 2] }],
+    ankylosis: { present: true, levels: [3, 4] }, opll: { present: true, levels: [1, 99] },
+    otherIncidental: ['Carotid artery calcification'], uncovertebral: true,
+  });
+  const r = U.cervicalQualitativeToLevels(q, LAB);
+  deepEqual(r.fixedLevels, ['C4', 'C5', 'C6']);
+  deepEqual(r.qualitative.hardware, [{ description: 'anterior fixation', levels: ['C4', 'C5'] }]);
+  deepEqual(r.qualitative.ankylosis, { present: true, levels: ['C5', 'C6'] });
+  deepEqual(r.qualitative.opll, { present: true, levels: ['C3'] });
+  assert.equal(r.qualitative.uncovertebral, true);
+  deepEqual(r.qualitative.otherIncidental, ['Carotid artery calcification']);
+  // ankylosis 不 present 時不進 fixedLevels
+  const r2 = U.cervicalQualitativeToLevels(normalQ({ ankylosis: { present: false, levels: [3] } }), LAB);
+  deepEqual(r2.fixedLevels, []);
+  deepEqual(U.cervicalQualitativeToLevels(null, LAB).fixedLevels, []);
+});
+
+test('mergeQualitativeCervical：R7 hardware levels 依頸椎 labelOrder 排序', () => {
+  const m = U.mergeQualitativeCervical([
+    normalQ({ hardware: [{ description: 'Anterior fixation', levels: ['C6', 'C4'] }] }),
+    normalQ({ hardware: [{ description: 'anterior fixation', levels: ['C5'] }] }),
+  ]);
+  assert.equal(m.hardware.length, 1);
+  deepEqual(m.hardware[0].levels, ['C4', 'C5', 'C6']);
+  // 自由文字不解析、不改寫（只去重）
+  const m2 = U.mergeQualitativeCervical([normalQ({ otherIncidental: ['Fibrotic change of lung apex.'] }),
+    normalQ({ otherIncidental: ['fibrotic change of lung apex', 'Goiter'] })]);
+  deepEqual(m2.otherIncidental, ['Fibrotic change of lung apex.', 'Goiter']);
+});
+
+test('mergeQualitativeCervical：布林、骨密度、三態欄位、opll／ankylosis', () => {
+  const m = (a, b) => U.mergeQualitativeCervical([normalQ(a), normalQ(b)]);
+  assert.equal(m({ atlantoaxialNormal: true }, { atlantoaxialNormal: 'unclear' }).atlantoaxialNormal, true);
+  assert.equal(m({ atlantoaxialNormal: false }, { atlantoaxialNormal: true }).atlantoaxialNormal, false);
+  assert.equal(m({ atlantoaxialNormal: 'unclear' }, { atlantoaxialNormal: 'unclear' }).atlantoaxialNormal, 'unclear');
+  assert.equal(m({ retropharyngealWidened: false }, { retropharyngealWidened: 'unclear' }).retropharyngealWidened, false);
+  assert.equal(m({ retropharyngealWidened: true }, { retropharyngealWidened: false }).retropharyngealWidened, true);
+  assert.equal(m({ retropharyngealWidened: 'unclear' }, { retropharyngealWidened: 'unclear' }).retropharyngealWidened, 'unclear');
+  assert.equal(m({ boneDensity: 'diminished' }, { boneDensity: 'osteoporotic' }).boneDensity, 'osteoporotic');
+  assert.equal(m({ boneDensity: 'normal' }, { boneDensity: 'diminished' }).boneDensity, 'diminished');
+  assert.equal(m({ spondylosis: false }, { spondylosis: true }).spondylosis, true);
+  assert.equal(m({ dish: false }, { dish: false }).dish, false);
+  const o = m({ opll: { present: true, levels: ['C6', 'C4'] } }, { opll: { present: false, levels: ['C5'] } });
+  assert.equal(o.opll.present, true);
+  deepEqual(o.opll.levels, ['C4', 'C5', 'C6']);
+  const k = m({ ankylosis: { present: false, levels: [] } }, { ankylosis: { present: true, levels: ['C7', 'C6'] } });
+  assert.equal(k.ankylosis.present, true);
+  deepEqual(k.ankylosis.levels, ['C6', 'C7']);
+  // 欄位缺漏時不得被合併成「正常」（fail closed）
+  const miss = U.mergeQualitativeCervical([normalQ(), { boneDensity: 'normal' }]);
+  assert.notEqual(miss.uncovertebral, false);
+  assert.notEqual(miss.opll && miss.opll.present, false);
+  // 單張：原樣複製
+  deepEqual(U.mergeQualitativeCervical([normalQ()]), normalQ());
+});
+
+test('mergeQualitative（腰椎）輸出不變', () => {
+  const lq = (h, extra = {}) => ({ spondylosis: false, facetArthrosis: 'none', baastrup: false, boneDensity: 'normal',
+    degenerativeEndplateChange: false, hardware: h, vertebroplastyLevels: ['L3'], aorticCalcification: false, otherIncidental: [], ...extra });
+  const m = U.mergeQualitative([lq([{ description: 'Cage', levels: ['L5', 'L4'] }]), lq([{ description: 'cage', levels: ['S1'] }], { facetArthrosis: 'lumbar' })]);
+  deepEqual(m.hardware, [{ description: 'Cage', levels: ['L4', 'L5', 'S1'] }]);
+  assert.equal(m.facetArthrosis, 'lumbar');
+  deepEqual(m.vertebroplastyLevels, ['L3']);
+});
+
+// ---------- 合成影像 ----------
+const rad = d => d * Math.PI / 180;
+const cflat = y => ({ a: pt(0, y), p: pt(40, y) });
+const ctilt = (y, deg) => { const p = pt(40, y); return { a: pt(p.x - 40 * Math.cos(rad(-deg)), p.y - 40 * Math.sin(rad(-deg))), p }; };
+const nul = () => ({ a: null, p: null });
+// C2–C6 完整、C7 只有上終板；deg：C6 下終板與 C7 上終板的前開角（= C2 下終板到 C6 下終板的曲度）
+function cBodies(deg = 15) {
+  const bodies = [{ index: 0, bbox: [0, 0, 40, 100], sup: nul(), inf: cflat(100), uncertain: [] }];
+  let y = 100;
+  for (let i = 1; i <= 4; i++) {
+    y += 20;
+    const inf = i === 4 ? ctilt(y + 100, deg) : cflat(y + 100);
+    bodies.push({ index: i, bbox: [0, y, 40, y + 100], sup: cflat(y), inf, uncertain: [] });
+    y += 100;
+  }
+  y += 20;
+  bodies.push({ index: 5, bbox: [0, y, 40, y + 100], sup: ctilt(y, deg), inf: nul(), uncertain: [] });
+  return bodies;
+}
+const cIm = (role, deg, q = normalQ(), over = {}) => ({ role, bodies: cBodies(deg), labels: LAB.slice(),
+  stage1: { qualitative: q }, model: 'claude-opus-5-5', imageInfo: { width: 100, height: 200 }, ...over });
+
+test('composeReport（頸椎單張）：*Below C6、未涵蓋清單為空', () => {
+  const r = U.composeReport({ mode: 'single', images: [cIm('neutral', 15)], region: 'C' });
+  assert.match(r.text, /\*Below C6 couldn't be evaluated at lateral view\./);
+  deepEqual(r.unchecked, []);
+  deepEqual(r.needsManual[0], []);
+  assert.equal(r.analyses.length, 1);
+});
+
+test('R3 composeReport（頸椎兩張）：曲度只用 extension', () => {
+  const ok = U.composeReport({ mode: 'dynamic', images: [cIm('flexion', -20), cIm('extension', 15)], region: 'C' });
+  assert.doesNotMatch(ok.text, /lordosis/);
+  assert.equal(ok.analyses[0].lordosis, null);
+  assert.notEqual(ok.analyses[1].lordosis, null);
+  assert.ok(!ok.unchecked.some(l => l.includes('曲度未評估')), ok.unchecked.join('\n'));
+  const loss = U.composeReport({ mode: 'dynamic', images: [cIm('flexion', -20), cIm('extension', 5)], region: 'C' });
+  assert.match(loss.text, /Loss of lordosis of spine\./);
+  // 順序顛倒也依 role 取
+  const swapped = U.composeReport({ mode: 'dynamic', images: [cIm('extension', 5), cIm('flexion', -20)], region: 'C' });
+  assert.match(swapped.text, /Loss of lordosis of spine\./);
+});
+
+test('buildExport（頸椎）：C2–C6、spineType C、截斷原因', () => {
+  const im = cIm('neutral', 15, normalQ({ hardware: [{ description: 'anterior fixation', bodyIndices: [2, 3] }] }));
+  const d = U.buildExport(im, '2026-12-14', 'C');
+  assert.equal(d.spineType, 'C');
+  deepEqual(d.vertebrae.map(v => v.name), ['C2', 'C3', 'C4', 'C5', 'C6']);
+  assert.equal(d.caseFlags.annotationComplete, false);
+  assert.equal(d.caseFlags.truncatedReason, 'obscured');
+  assert.equal(d.caseFlags.hasImplant, true);
+  assert.equal(d.caseFlags.implantNote, 'anterior fixation');
+  const d2 = U.buildExport(cIm('neutral', 15), '2026-12-14', 'C');
+  assert.equal(d2.caseFlags.hasImplant, false);
+});
+
+// ---------- uncheckedLinesCervical ----------
+const cLevels = () => P.toLevels(cBodies(15), LAB, 'C');
+const CR_ = vm.runInContext('CervicalReport', ctx);
+const cAnalysis = (role, over = {}) => ({ ...plain(CR_.analyzeCervical(cLevels(), { mode: role })), ...over });
+const perOf = (role, over = {}, levels = cLevels()) => ({ role, levels, analysis: cAnalysis(role, over) });
+const cq = (over = {}) => ({ ...normalQ(), ...over });
+const has = (lines, s) => assert.ok(lines.some(l => l.includes(s)), `${s}\n---\n${lines.join('\n')}`);
+
+test('uncheckedLinesCervical：每個 per 項目的文字', () => {
+  const lv = cLevels();
+  delete lv.C4;
+  lv.C5.inf.p = null;
+  const swapped = perOf('neutral', { reviewLevels: ['C5'], reviewSegments: ['C5/6'], narrowingBaseline: null, lordosis: null,
+    existingSegments: ['C2/3', 'C3/4', 'C4/5'], segments: { 'C2/3': {}, 'C3/4': {} }, fixedSegments: [],
+    largeSlips: [{ segName: 'C3/4', direction: 'antero', wording: null }, { segName: 'C4/5', direction: 'retro', wording: null }] }, lv);
+  const lines = U.uncheckedLinesCervical({ mode: 'single', per: [swapped], dyn: null, qualitative: cq() });
+  has(lines, '側照：缺少 C4（整節未標出，未評估）');
+  has(lines, '側照：需人工補點 C5');
+  has(lines, '側照：前後角點方向不合理（可能前後點對調）C5、C5/6，未判讀');
+  has(lines, '側照：C2/3–C4/5 都量不到，未判讀椎間盤狹窄');
+  has(lines, '側照：未評估的椎間節段 C4/5');
+  has(lines, '側照：無法量測 C2 到最下可見椎體的下終板，未評估曲度');
+  has(lines, '側照：C3/4 前滑脫超過 25%，沒有核定句型，未寫入報告');
+  has(lines, '側照：C4/5 後滑脫超過 25%，沒有核定句型，未寫入報告');
+});
+
+test('uncheckedLinesCervical：融合節段不算未評估', () => {
+  const per = perOf('neutral', { existingSegments: ['C2/3', 'C3/4'], fixedSegments: ['C3/4'], segments: { 'C2/3': {} } });
+  const lines = U.uncheckedLinesCervical({ mode: 'single', per: [per], dyn: null, qualitative: cq() });
+  assert.ok(!lines.some(l => l.includes('未評估的椎間節段')), lines.join('\n'));
+});
+
+test('uncheckedLinesCervical：動態（單側滑脫、hypermobility 無法判讀、extension 曲度、per-view 狹窄基準）', () => {
+  // Review Focus 3：C6/7 只有 flexion 有幾何
+  const seg = { slipPercent: 0, angleDeg: 0, discMean: 10 };
+  const flexA = cAnalysis('flexion', { existingSegments: ['C2/3', 'C3/4', 'C4/5', 'C5/6', 'C6/7'],
+    segments: { 'C2/3': seg, 'C3/4': seg, 'C4/5': seg, 'C5/6': seg, 'C6/7': seg } });
+  const extA = cAnalysis('extension', { existingSegments: ['C2/3', 'C3/4', 'C4/5', 'C5/6', 'C6/7'],
+    segments: { 'C2/3': seg, 'C3/4': seg, 'C4/5': seg, 'C5/6': seg }, lordosis: null });
+  const dyn = plain(CR_.cervicalDynamic(flexA, extA));
+  const per = [{ role: 'flexion', levels: cLevels(), analysis: flexA }, { role: 'extension', levels: cLevels(), analysis: extA }];
+  const lines = U.uncheckedLinesCervical({ mode: 'dynamic', per, dyn, qualitative: cq() });
+  has(lines, 'hypermobility 無法判讀的節段：C6/7');
+  has(lines, '曲度未評估（extension 影像的 C2 或最下可見節終板缺點）');
+  has(lines, 'Extension：未評估的椎間節段 C6/7');
+  assert.ok(!lines.some(l => l.includes('無法量測 C2 到最下可見椎體')), lines.join('\n'));
+  // 單側滑脫
+  const slip = { ...dyn, singleViewSlips: [{ segName: 'C3/4', measuredIn: 'flexion', unmeasuredIn: 'extension' }] };
+  has(U.uncheckedLinesCervical({ mode: 'dynamic', per, dyn: slip, qualitative: cq() }),
+    'C3/4：滑脫只在 Flexion 量得到；Extension 同節段無法量測');
+  // per-view 狹窄基準：用 dyn.narrowingByView，不重算
+  const nb = { ...dyn, narrowingByView: { flexion: { narrowed: [], baseline: null }, extension: { narrowed: [], baseline: 'C2/3' } } };
+  const l2 = U.uncheckedLinesCervical({ mode: 'dynamic', per, dyn: nb, qualitative: cq() });
+  has(l2, 'Flexion：C2/3–C4/5 都量不到，未判讀椎間盤狹窄');
+  assert.ok(!l2.some(l => l.startsWith('Extension：C2/3–C4/5')), l2.join('\n'));
+  // 動態的大滑脫
+  const big = { ...dyn, largeSlips: [{ segName: 'C4/5', direction: 'antero', wording: null, suffix: 'flexion' }] };
+  has(U.uncheckedLinesCervical({ mode: 'dynamic', per, dyn: big, qualitative: cq() }), 'Flexion：C4/5 前滑脫超過 25%，沒有核定句型，未寫入報告');
+});
+
+test('uncheckedLinesCervical：定性欄位與 hardware 無描述', () => {
+  const per = [{ ...perOf('neutral'), qualitative: { hardware: [{ description: '  ', levels: ['C4', 'C5'] }] } }];
+  const q = cq({ atlantoaxialNormal: 'unclear', retropharyngealWidened: 'unclear', facetArthrosis: true, uncovertebral: false,
+    opll: { present: true, levels: [] }, ankylosis: { present: true, levels: [] } });
+  const lines = U.uncheckedLinesCervical({ mode: 'single', per, dyn: null, qualitative: q });
+  has(lines, 'C1-2（atlantoaxial）距離：模型判斷不清楚，未寫入報告');
+  has(lines, '咽後／氣管後軟組織：模型判斷不清楚，未寫入報告');
+  has(lines, 'facet joint arthrosis（無 uncovertebral 肥厚）：沒有核定句型，未寫入報告');
+  has(lines, 'OPLL：模型未提供節段，未寫入報告');
+  has(lines, 'ankylosis：模型未提供節段，未寫入報告');
+  has(lines, '側照：植入物未提供描述，未寫入報告');
+  // facet 與 uncovertebral 並存 → 有句型，不列
+  const ok = U.uncheckedLinesCervical({ mode: 'single', per: [perOf('neutral')], dyn: null, qualitative: cq({ facetArthrosis: true, uncovertebral: true }) });
+  assert.ok(!ok.some(l => l.includes('facet joint')), ok.join('\n'));
+  deepEqual(U.uncheckedLinesCervical({ mode: 'single', per: [perOf('neutral')], dyn: null, qualitative: cq() }), []);
+});

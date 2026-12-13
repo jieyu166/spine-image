@@ -2614,24 +2614,30 @@
     const BONE = ['normal', 'diminished', 'osteopenic', 'osteoporotic'];
     const FACET = ['none', 'lowerLumbar', 'lumbar'];
     const LEVEL_SORT = ['T9', 'T10', 'T11', 'T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1', 'S2'];
-    const sortLevels = a => a.slice().sort((x, y) => LEVEL_SORT.indexOf(x) - LEVEL_SORT.indexOf(y));
-    // 兩張模式（本實作的決定）：布林 OR、骨密度取較嚴重、facet 取範圍較廣、清單聯集（不分大小寫去重）
-    function mergeQualitative(list) {
-      const qs = (list || []).filter(Boolean);
-      if (qs.length <= 1) return qs[0] ? JSON.parse(JSON.stringify(qs[0])) : {};
-      const pick = (order, key) => qs.map(q => q[key]).reduce((a, b) => (order.indexOf(b) > order.indexOf(a) ? b : a));
+    const sortBy = order => a => a.slice().sort((x, y) => order.indexOf(x) - order.indexOf(y));
+    const sortLevels = sortBy(LEVEL_SORT);
+    // hardware（同描述合併、levels 依 sort 排序）與 otherIncidental（去重）的合併；L／C 共用，只差排序
+    function mergeHardwareIncidental(qs, sort) {
       const hardware = [];
       for (const q of qs) for (const h of q.hardware || []) {
         const k = String(h.description).trim().toLowerCase();
         const hit = hardware.find(x => x.description.trim().toLowerCase() === k);
-        if (hit) hit.levels = sortLevels([...new Set([...hit.levels, ...(h.levels || [])])]);
-        else hardware.push({ description: h.description, levels: sortLevels([...(h.levels || [])]) });
+        if (hit) hit.levels = sort([...new Set([...hit.levels, ...(h.levels || [])])]);
+        else hardware.push({ description: h.description, levels: sort([...(h.levels || [])]) });
       }
       const incidental = [];
       for (const q of qs) for (const s of q.otherIncidental || []) {
         const k = String(s).trim().replace(/[.!?]+$/, '').toLowerCase();
         if (k && !incidental.some(x => x.trim().replace(/[.!?]+$/, '').toLowerCase() === k)) incidental.push(String(s).trim());
       }
+      return { hardware, incidental };
+    }
+    // 兩張模式（本實作的決定）：布林 OR、骨密度取較嚴重、facet 取範圍較廣、清單聯集（不分大小寫去重）
+    function mergeQualitative(list) {
+      const qs = (list || []).filter(Boolean);
+      if (qs.length <= 1) return qs[0] ? JSON.parse(JSON.stringify(qs[0])) : {};
+      const pick = (order, key) => qs.map(q => q[key]).reduce((a, b) => (order.indexOf(b) > order.indexOf(a) ? b : a));
+      const { hardware, incidental } = mergeHardwareIncidental(qs, sortLevels);
       const any = key => qs.some(q => Boolean(q[key]));
       return {
         spondylosis: any('spondylosis'), facetArthrosis: pick(FACET, 'facetArthrosis'), baastrup: any('baastrup'),
@@ -2641,11 +2647,144 @@
       };
     }
 
+    // ---------- 頸椎 qualitative ----------
+    // 索引換成節段名（無效索引丟掉、去重）；hardware.description 與 otherIncidental 是自由文字，原樣帶過、不解析。
+    // fixedLevels = hardware 與（present 的）ankylosis 節段名的聯集，依頸椎 labelOrder
+    function cervicalQualitativeToLevels(q, labels) {
+      const src = q || {};
+      const name = i => (Number.isInteger(i) && i >= 0 && i < labels.length && labels[i]) ? labels[i] : null;
+      const names = arr => {
+        const out = [];
+        for (const i of Array.isArray(arr) ? arr : []) { const n = name(i); if (n && !out.includes(n)) out.push(n); }
+        return out;
+      };
+      const withLevels = o => (o && typeof o === 'object' ? { ...o, levels: names(o.levels) } : o);
+      const hardware = (Array.isArray(src.hardware) ? src.hardware : [])
+        .filter(h => h && typeof h.description === 'string')
+        .map(h => ({ description: h.description, levels: names(h.bodyIndices) }));
+      const qualitative = { ...src, hardware, otherIncidental: Array.isArray(src.otherIncidental) ? src.otherIncidental.slice() : [] };
+      if ('opll' in src) qualitative.opll = withLevels(src.opll);
+      if ('ankylosis' in src) qualitative.ankylosis = withLevels(src.ankylosis);
+      const fixed = new Set(hardware.flatMap(h => h.levels));
+      if (qualitative.ankylosis && qualitative.ankylosis.present === true) for (const n of qualitative.ankylosis.levels) fixed.add(n);
+      const order = PipelineCore.regionConfig('C').labelOrder;
+      return { qualitative, fixedLevels: sortBy(order)([...fixed]) };
+    }
+    const CBONE = ['normal', 'diminished', 'osteoporotic'];
+    // 兩張模式：布林取 OR；欄位缺漏（不是 true／false）時不得被併成「false＝正常」，維持 undefined 讓 qualitativeClean 擋下
+    function mergeQualitativeCervical(list) {
+      const qs = (list || []).filter(Boolean);
+      if (qs.length <= 1) return qs[0] ? JSON.parse(JSON.stringify(qs[0])) : {};
+      const order = PipelineCore.regionConfig('C').labelOrder, sort = sortBy(order);
+      const tri = vals => (vals.some(v => v === true) ? true : vals.every(v => v === false) ? false : undefined);
+      const flag = key => tri(qs.map(q => q[key]));
+      const bone = (() => {
+        const vals = qs.map(q => q.boneDensity), valid = vals.filter(v => CBONE.includes(v));
+        if (!valid.length) return undefined;
+        const worst = valid.reduce((a, b) => (CBONE.indexOf(b) > CBONE.indexOf(a) ? b : a));
+        return worst === 'normal' && valid.length < vals.length ? undefined : worst;
+      })();
+      const listed = key => {
+        const objs = qs.map(q => q[key]);
+        if (!objs.some(o => o && typeof o === 'object')) return undefined;
+        return { present: tri(objs.map(o => (o && typeof o === 'object' ? o.present : undefined))),
+          levels: sort([...new Set(objs.flatMap(o => (o && Array.isArray(o.levels) ? o.levels : [])))]) };
+      };
+      const { hardware, incidental } = mergeHardwareIncidental(qs, sort);
+      const aa = qs.map(q => q.atlantoaxialNormal), rp = qs.map(q => q.retropharyngealWidened);
+      const out = {
+        boneDensity: bone, spondylosis: flag('spondylosis'), uncovertebral: flag('uncovertebral'),
+        facetArthrosis: flag('facetArthrosis'), aorticCalcification: flag('aorticCalcification'), dish: flag('dish'),
+        opll: listed('opll'), ankylosis: listed('ankylosis'), hardware, otherIncidental: incidental,
+        atlantoaxialNormal: aa.includes(false) ? false : aa.includes(true) ? true : 'unclear',
+        retropharyngealWidened: rp.includes(true) ? true : rp.includes(false) ? false : 'unclear',
+      };
+      for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+      return out;
+    }
+
+    // 頸椎未評估清單。per：[{ role, levels, analysis, qualitative? }]（qualitative 為該張自己的，只用來指出哪一張的植入物沒有描述）；
+    // dyn：CervicalReport.cervicalDynamic 的結果；qualitative：合併後的
+    function uncheckedLinesCervical({ mode, per, dyn, qualitative }) {
+      const lines = [];
+      const j = a => a.join('、');
+      const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+      const dynamic = mode === 'dynamic';
+      const dirText = d => (d === 'retro' ? '後' : '前');
+      for (const { role, levels, analysis, qualitative: ownQ } of per || []) {
+        const who = ROLE_TEXT[role] || role;
+        const a = analysis || {};
+        const miss = missingLevels(levels, 'C');
+        if (miss.length) lines.push(`${who}：缺少 ${j(miss)}（整節未標出，未評估）`);
+        const manual = computeNeedsManual(levels, 'C');
+        if (manual.length) lines.push(`${who}：需人工補點 ${j(manual)}`);
+        const swapped = [...(a.reviewLevels || []), ...(a.reviewSegments || [])];
+        if (swapped.length) lines.push(`${who}：前後角點方向不合理（可能前後點對調）${j(swapped)}，未判讀`);
+        // 動態用 cervicalDynamic 的 per-view 基準（排除兩張融合節段後），不重算
+        const baseline = dynamic ? (dyn && dyn.narrowingByView && dyn.narrowingByView[role] ? dyn.narrowingByView[role].baseline : undefined)
+          : a.narrowingBaseline;
+        if (baseline === null) lines.push(`${who}：C2/3–C4/5 都量不到，未判讀椎間盤狹窄`);
+        const fixed = a.fixedSegments || [], seg = a.segments || {};
+        const noGeom = (a.existingSegments || []).filter(n => !fixed.includes(n) && !has(seg, n));
+        if (noGeom.length) lines.push(`${who}：未評估的椎間節段 ${j(noGeom)}`);
+        if (!dynamic) {
+          if (a.lordosis === null) lines.push(`${who}：無法量測 C2 到最下可見椎體的下終板，未評估曲度`);
+          for (const f of a.largeSlips || []) lines.push(`${who}：${f.segName} ${dirText(f.direction)}滑脫超過 25%，沒有核定句型，未寫入報告`);
+        }
+        const hw = ownQ && Array.isArray(ownQ.hardware) ? ownQ.hardware : [];
+        if (hw.some(h => !h || !String(h.description || '').trim())) lines.push(`${who}：植入物未提供描述，未寫入報告`);
+      }
+      if (dynamic && dyn) {
+        for (const f of dyn.largeSlips || []) {
+          const who = f.suffix ? ROLE_TEXT[f.suffix] : 'Flexion／Extension';
+          lines.push(`${who}：${f.segName} ${dirText(f.direction)}滑脫超過 25%，沒有核定句型，未寫入報告`);
+        }
+        for (const s of dyn.singleViewSlips || []) {
+          lines.push(`${s.segName}：滑脫只在 ${ROLE_TEXT[s.measuredIn]} 量得到；${ROLE_TEXT[s.unmeasuredIn]} 同節段無法量測`);
+        }
+        if ((dyn.unjudged || []).length) lines.push(`hypermobility 無法判讀的節段：${j(dyn.unjudged)}`);
+        const ext = (per || []).find(p => p.role === 'extension');
+        if (ext && ext.analysis && ext.analysis.lordosis === null) lines.push('曲度未評估（extension 影像的 C2 或最下可見節終板缺點）');
+      }
+      const q = qualitative || {};
+      if (q.atlantoaxialNormal === 'unclear') lines.push('C1-2（atlantoaxial）距離：模型判斷不清楚，未寫入報告');
+      if (q.retropharyngealWidened === 'unclear') lines.push('咽後／氣管後軟組織：模型判斷不清楚，未寫入報告');
+      if (q.facetArthrosis === true && q.uncovertebral !== true) lines.push('facet joint arthrosis（無 uncovertebral 肥厚）：沒有核定句型，未寫入報告');
+      if (q.opll && q.opll.present === true && !(q.opll.levels || []).length) lines.push('OPLL：模型未提供節段，未寫入報告');
+      if (q.ankylosis && q.ankylosis.present === true && !(q.ankylosis.levels || []).length) lines.push('ankylosis：模型未提供節段，未寫入報告');
+      return lines;
+    }
+
     // ---------- 報告與匯出 ----------
     // images：頁面的影像狀態 [{ role:'neutral'|'flexion'|'extension', bodies, labels, stage1 }]；
     // qualitative 取自 stage1.qualitative（第一階段原始，bodyIndices 版）
     const stage1Qual = im => (im && im.stage1 && im.stage1.qualitative) || null;
-    function composeReport({ mode, images }) {
+    function composeCervical({ mode, images }) {
+      const P = PipelineCore, CR = CervicalReport;
+      const analyses = [], quals = [], needsManual = [], per = [];
+      for (const im of images) {
+        const levels = P.toLevels(im.bodies, im.labels, 'C');
+        const manual = computeNeedsManual(levels, 'C');
+        const { qualitative, fixedLevels } = cervicalQualitativeToLevels(stage1Qual(im), im.labels);
+        const analysis = CR.analyzeCervical(levels, { mode: im.role, fixedLevels, needsManual: manual });
+        analyses.push(analysis);
+        quals.push(qualitative);
+        needsManual.push(manual);
+        per.push({ role: im.role, levels, analysis, qualitative });
+      }
+      const dynamic = mode === 'dynamic';
+      let dyn;
+      if (dynamic) {
+        const flex = analyses.find(a => a.mode === 'flexion') || analyses[0] || {};
+        const ext = analyses.find(a => a.mode === 'extension') || analyses[1] || {};
+        dyn = CR.cervicalDynamic(flex, ext);
+      }
+      const merged = mergeQualitativeCervical(quals);
+      const text = CR.buildCervicalReport({ mode: dynamic ? 'dynamic' : 'single', analyses, qualitative: merged, dyn });
+      return { text, analyses, needsManual, unchecked: uncheckedLinesCervical({ mode, per, dyn, qualitative: merged }) };
+    }
+    function composeReport({ mode, images, region = 'L' }) {
+      if (region === 'C') return composeCervical({ mode, images });
       const P = PipelineCore, R = ReportCore;
       const analyses = [], quals = [], needsManual = [], per = [];
       for (const im of images) {
@@ -2692,14 +2831,14 @@
     function otherServedModels(im) {
       return servedModels(im && im.calls).filter(m => !sameServedModel(m, im && im.model));
     }
-    function buildExport(im, exportDate) {
+    function buildExport(im, exportDate, region = 'L') {
       const P = PipelineCore;
-      const { qualitative } = qualitativeToLevels(stage1Qual(im), im.labels);
+      const { qualitative } = region === 'C' ? cervicalQualitativeToLevels(stage1Qual(im), im.labels) : qualitativeToLevels(stage1Qual(im), im.labels);
       const hw = qualitative.hardware || [];
-      const data = P.toV23Export(P.toLevels(im.bodies, im.labels), im.imageInfo, {
+      const data = P.toV23Export(P.toLevels(im.bodies, im.labels, region), im.imageInfo, {
         model: im.model, exportDate, physicianReviewed: Boolean(im.confirmed), reviewedAt: im.confirmed ? (im.confirmedAt || null) : null,
         hasImplant: hw.length > 0, implantNote: hw.map(h => h.description).join('; '),
-      });
+      }, region);
       data.annotationReview.servedModels = servedModels(im.calls);
       // pipeline-core 的 method 寫死 Claude；GPT 跑的改標 GPT two-stage
       if (modelProvider(im.model) === 'openai') data.annotationReview.method = 'GPT two-stage (' + im.model + ')';
@@ -2899,7 +3038,7 @@
       if (Number.isInteger(out.lowestVisibleLevel)) out.lowestVisibleLevel = sh(out.lowestVisibleLevel);
       const q = out.qualitative;
       if (q) {
-        for (const k of ['opll', 'ankylosis']) if (q[k] && Array.isArray(q[k].levels)) q[k].levels = q[k].levels.map(sh);
+        for (const key of ['opll', 'ankylosis']) if (q[key] && Array.isArray(q[key].levels)) q[key].levels = q[key].levels.map(sh);
         if (Array.isArray(q.vertebroplastyBodyIndices)) q.vertebroplastyBodyIndices = q.vertebroplastyBodyIndices.map(sh);
         if (Array.isArray(q.hardware)) q.hardware.forEach(hw => { if (Array.isArray(hw.bodyIndices)) hw.bodyIndices = hw.bodyIndices.map(sh); });
       }
@@ -2980,6 +3119,7 @@
       defaultMasksPx, normalizeRect, maskAt, fitsApi, renderSize, stage1Plan, stage2Plan, gridTicks, gridFontSize,
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
       stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
+      cervicalQualitativeToLevels, mergeQualitativeCervical, uncheckedLinesCervical,
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
       baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
