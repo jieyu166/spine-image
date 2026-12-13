@@ -1379,7 +1379,7 @@
       for (const k of secrets || []) {
         if (typeof k === 'string' && k.length >= 4) out = out.split(k).join('[已遮蔽]');
       }
-      out = out.replace(/\bsk-[A-Za-z0-9_\-*]*/g, '[已遮蔽]');
+      out = out.replace(/(?<![A-Za-z])sk-[A-Za-z0-9_\-*]*/g, '[已遮蔽]'); // 前面是字母不算（risk-free）
       return out.slice(0, 300);
     }
     const safeWord = (s, n = 40) => (typeof s === 'string' && /^[A-Za-z0-9_.\-]+$/.test(s) ? s.slice(0, n) : '');
@@ -2491,6 +2491,9 @@
       txt.textContent = `完成：第 1 階段 ${sec(c1 && c1.latencyMs)}、第 2 階段 ${sec(c2 && c2.latencyMs)}；`
         + `輸入 ${tin.toLocaleString()}／輸出 ${tout.toLocaleString()} tokens。`;
       txt.textContent += `（要求模型 ${im.model}）`;
+      // 同一模型但實際 id 不同（OpenAI 帶日期的 snapshot）：照實記錄，不算備援
+      const sameButDated = UiCore.servedModels(im.calls).filter(m => m !== im.model && UiCore.sameServedModel(m, im.model));
+      if (sameButDated.length) txt.textContent += `（實際回應 ${sameButDated.join('、')}）`;
       const served = UiCore.otherServedModels(im);
       if (served.length) txt.textContent += `（部分由備援模型 ${served.join('、')} 回應）`;
     } else if (im.status === 'failed') {

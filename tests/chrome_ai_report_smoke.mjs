@@ -967,7 +967,7 @@ try {
   await click('startBtn');
   const gDated = await waitDone(1);
   const gProg2 = await progressText();
-  check('G12 OpenAI 回 gpt-6.3-astra-2026-12-11：不判為備援模型', gDated.images[0].otherServedModels.length === 0 && !gProg2.includes('備援')
+  check('G12 OpenAI 回 gpt-6.3-astra-2026-12-11：不判為備援模型，進度區照實記錄實際回應的 id', gDated.images[0].otherServedModels.length === 0 && !gProg2.includes('備援') && gProg2.includes(`實際回應 ${GPT}-2026-12-11`)
     && gDated.images[0].calls.every(c => c.model === `${GPT}-2026-12-11`), { other: gDated.images[0].otherServedModels, gProg2 });
 
   // 錯誤回應讀不到（實測：CORS）：SDK 只拋 Connection error → 固定一句中文

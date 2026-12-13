@@ -498,6 +498,7 @@ test('redact：遮蔽 sk-ant-、sk-proj-、sk- 與半遮的 sk-xxxx****yyyy，�
   assert.match(s, /risk-free task-list/);
   assert.match(s, /\[已遮蔽\]\. e/);
   assert.equal(A.redact(`x ${OPENAI_KEY} y`, [OPENAI_KEY]), 'x [已遮蔽] y');
+  assert.equal(A.redact('key=sk-proj-abc_1 1sk-xyz'), 'key=[已遮蔽] 1[已遮蔽]');
 });
 
 test('callStage：Claude 模型仍走 Anthropic 串流路徑，不呼叫 responses', async () => {
