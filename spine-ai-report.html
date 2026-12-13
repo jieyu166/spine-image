@@ -1605,6 +1605,312 @@
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = CervicalRules;
 </script>
+<script id="cspine-report">
+  // 頸椎電報式報告組裝：純函式，無 DOM。依賴全域 PipelineCore（regionConfig、lowestCompleteLevel）、
+  // RulesCore（vertebraHeights、segmentGeometry）、CervicalRules。句型逐字照 spec §6.2／§6.3（醫師 2026-12-13 核定），
+  // 順序照 spec §6.1；沒有核定句型的所見不輸出句子，資料留在回傳物件給未涵蓋清單（Task 6）。
+  // 刻意重複（計畫 R6/R7）：rules-core／report-core 凍結，analyzeImage 的椎體／節段迴圈與 dynamicFindings 的
+  // 滑脫合併無法共用，在此依頸椎規則重寫一份；okPt／corners 這兩個小 helper 同理。
+  const CervicalReport = (function () {
+    'use strict';
+    const PC = PipelineCore, R = RulesCore, CRL = CervicalRules;
+    const CFG = PC.regionConfig('C');
+    const ORDER = CFG.labelOrder;               // C2 … T2
+    const LEVELS = CFG.reportLevels;            // C2 … T1
+    const SEG_ORDER = CRL.C_RULES.segOrder;     // C2/3 … C7/T1
+    const BODY_LEVELS = CRL.C_RULES.collapseLevels; // C3 … C7
+    const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const okPt = p => Boolean(p) && Number.isFinite(p.x) && Number.isFinite(p.y);
+    const corners = (v, ends) => ends.every(e => v && v[e] && okPt(v[e].a) && okPt(v[e].p));
+    const noCorners = v => !v || !Object.keys(v).some(e => v[e] && (okPt(v[e].a) || okPt(v[e].p)));
+    const segIdx = n => SEG_ORDER.indexOf(n);
+    const sentence = s => { s = String(s).trim(); return /[.!?]$/.test(s) ? s : s + '.'; };
+    const arr = x => (Array.isArray(x) ? x : []);
+
+    // ---------- 節段寫法 ----------
+    // 依 C labelOrder 排序去重、分連續段：段內 C4/5/6，跨字母保留字母（C6/7/T1），段之間 ', '
+    function bodyChain(names) {
+      const idx = Array.from(new Set(arr(names))).map(n => ORDER.indexOf(n)).filter(i => i >= 0).sort((a, b) => a - b);
+      const runs = [];
+      for (const i of idx) {
+        const run = runs[runs.length - 1];
+        if (run && i === run[run.length - 1] + 1) run.push(i); else runs.push([i]);
+      }
+      return runs.map(run => run.map((i, k) => {
+        const n = ORDER[i];
+        return k > 0 && n[0] === ORDER[run[k - 1]][0] ? n.slice(1) : n;
+      }).join('/')).join(', ');
+    }
+
+    // 'C3/4' → ['C3','C4']；'C7/T1' → ['C7','T1']
+    function segBodies(seg) {
+      const [up, lo] = String(seg).split('/');
+      return [up, /^[A-Z]/.test(lo || '') ? lo : up[0] + lo];
+    }
+
+    // R5：只合併共用椎體的相鄰節段成一組，再對每組呼叫 bodyChain（不是先取全部椎體聯集）
+    function segmentChain(segNames) {
+      const segs = Array.from(new Set(arr(segNames))).filter(n => segIdx(n) >= 0).sort((a, b) => segIdx(a) - segIdx(b));
+      const groups = [];
+      for (const s of segs) {
+        const g = groups[groups.length - 1];
+        if (g && segBodies(g[g.length - 1])[1] === segBodies(s)[0]) g.push(s); else groups.push([s]);
+      }
+      return groups.map(g => bodyChain([].concat(...g.map(segBodies)))).join(', ');
+    }
+
+    // ---------- 單張分析 ----------
+    function analyzeCervical(levels, opts) {
+      const o = opts || {};
+      const mode = o.mode || 'neutral';
+      const lv = levels || {};
+      const fixed = new Set(arr(o.fixedLevels));
+      const manual = new Set(arr(o.needsManual));
+      const exists = n => hasOwn(lv, n);
+      const out = { mode, collapses: [], listheses: [], largeSlips: [], segments: {}, existingSegments: [],
+        fixedSegments: [], narrowing: [], narrowingBaseline: null, lordosis: null, belowNote: null,
+        reviewLevels: [], reviewSegments: [], needsManual: Array.from(manual) };
+
+      // 椎體：collapse（C3–C7）；四角都在但幾何為 null（角點對調等）→ reviewLevels
+      for (const n of BODY_LEVELS) {
+        if (!exists(n) || manual.has(n)) continue;
+        const h = R.vertebraHeights(lv[n]);
+        if (h && h.Ha > 0 && h.Hp > 0) {
+          const f = CRL.cervicalCollapse(n, lv[n]);
+          if (f) out.collapses.push(f);
+        } else if (corners(lv[n], ['sup', 'inf'])) out.reviewLevels.push(n);
+      }
+
+      // R9／R12：*Below 由醫師核對後的角點推得；T1 上終板兩角都有 → 不寫（C7 為必要節，由 needsManual 處理）
+      const t1Visible = exists('T1') && corners(lv.T1, ['sup']);
+      const lowest = PC.lowestCompleteLevel(lv);
+      out.belowNote = t1Visible ? null : lowest;
+      // R11：lowestCompleteLevel 以下、角點全為 null 的節（只被模型列出、看不到終板）不構成節段。
+      // T1 可見時 C7 為必要節（R12），不套用。
+      const lowIdx = lowest === null ? -1 : LEVELS.indexOf(lowest);
+      const invisible = n => !t1Visible && lowIdx >= 0 && LEVELS.indexOf(n) > lowIdx && noCorners(lv[n]);
+
+      for (let i = 0; i < LEVELS.length - 1; i++) {
+        const up = LEVELS[i], lo = LEVELS[i + 1];
+        if (!exists(up) || !exists(lo) || invisible(up) || invisible(lo)) continue;
+        const name = CRL.cervicalSegmentName(up, lo);
+        out.existingSegments.push(name);
+        const isFixed = fixed.has(up) && fixed.has(lo);
+        if (isFixed) out.fixedSegments.push(name);
+        if (manual.has(up) || manual.has(lo)) continue;
+        const g = R.segmentGeometry(lv[up], lv[lo]);
+        if (!g) {
+          if (corners(lv[up], ['inf']) && corners(lv[lo], ['sup'])) out.reviewSegments.push(name);
+          continue;
+        }
+        out.segments[name] = g;
+        if (isFixed) continue; // 融合節段不判滑脫
+        const f = CRL.cervicalListhesis(name, g);
+        if (f) (f.wording === null ? out.largeSlips : out.listheses).push(f);
+      }
+
+      const nr = CRL.cervicalNarrowing(out.segments, out.fixedSegments);
+      out.narrowing = nr.narrowed;
+      out.narrowingBaseline = nr.baseline;
+
+      // R3：flexion 永遠不量曲度；下端取 C3–C7 中下終板兩角都有、且不在 needsManual 的最下面一節
+      if ((mode === 'neutral' || mode === 'extension') && exists('C2') && !manual.has('C2')) {
+        let lowerLabel = null;
+        for (let i = BODY_LEVELS.length - 1; i >= 0 && lowerLabel === null; i--) {
+          const n = BODY_LEVELS[i];
+          if (exists(n) && !manual.has(n) && corners(lv[n], ['inf'])) lowerLabel = n;
+        }
+        if (lowerLabel) out.lordosis = CRL.cervicalLordosis(lv, lowerLabel);
+      }
+      return out;
+    }
+
+    // ---------- 兩張（flexion＋extension）----------
+    function cervicalDynamic(flexA, extA) {
+      const fx = flexA || {}, ex = extA || {};
+      const fs = fx.segments || {}, es = ex.segments || {};
+      const fixed = new Set([].concat(arr(fx.fixedSegments), arr(ex.fixedSegments)));
+      const find = (a, n) => arr(a.listheses).concat(arr(a.largeSlips)).find(f => f.segName === n);
+      const listheses = [], largeSlips = [], singleViewSlips = [];
+      // wording 為 null（超過 Grade I 上限）的不寫句子，進 largeSlips 給未涵蓋清單
+      const push = (f, suffix) => {
+        const e = { segName: f.segName, direction: f.direction, wording: f.wording, suffix, percent: f.percent };
+        (f.wording === null || f.wording === undefined ? largeSlips : listheses).push(e);
+      };
+      for (const n of SEG_ORDER) {
+        if (!fs[n] && !es[n]) continue;
+        const a = find(fx, n), b = find(ex, n);
+        if (!(fs[n] && es[n])) {
+          // 只有一張量得到幾何：照報（帶量得到那張的後綴），並列給醫師核對
+          const f = fs[n] ? a : b;
+          if (f) {
+            const view = fs[n] ? 'flexion' : 'extension';
+            push(f, view);
+            singleViewSlips.push({ segName: n, measuredIn: view, unmeasuredIn: view === 'flexion' ? 'extension' : 'flexion' });
+          }
+          continue;
+        }
+        if (a && b && a.direction === b.direction) push(Math.abs(a.percent) >= Math.abs(b.percent) ? a : b, '');
+        else if (a && b) { push(a, 'flexion'); push(b, 'extension'); }
+        else if (a || b) push(a || b, a ? 'flexion' : 'extension');
+      }
+      // R13：任一張固定 → fused；兩張都有幾何 → 節段角變化量；其餘 null
+      const existing = new Set([].concat(arr(fx.existingSegments), arr(ex.existingSegments)));
+      const changes = {};
+      for (const n of SEG_ORDER) {
+        if (!existing.has(n)) continue;
+        if (fixed.has(n)) changes[n] = 'fused';
+        else if (fs[n] && es[n] && Number.isFinite(fs[n].angleDeg) && Number.isFinite(es[n].angleDeg)) {
+          changes[n] = Math.abs(fs[n].angleDeg - es[n].angleDeg);
+        } else changes[n] = null;
+      }
+      const hm = CRL.cervicalHypermobility(changes);
+      return { listheses, largeSlips, hypermobility: hm.positives, judged: hm.judged, unjudged: hm.unjudged,
+        allMeasurable: hm.unjudged.length === 0 && hm.judged.length > 0, singleViewSlips, changes };
+    }
+
+    // ---------- 報告 ----------
+    const SUFFIX_ORDER = ['', 'flexion', 'extension'];
+    function slipLines(entries) {
+      const groups = new Map();
+      for (const f of entries) {
+        if (!f || (f.direction !== 'antero' && f.direction !== 'retro')) continue;
+        const suffix = f.suffix || '';
+        const key = f.direction + '|' + suffix;
+        if (!groups.has(key)) groups.set(key, { direction: f.direction, suffix, segs: [] });
+        groups.get(key).segs.push(f.segName);
+      }
+      const top = g => Math.min(...g.segs.map(segIdx));
+      return Array.from(groups.values()).sort((a, b) => top(a) - top(b)
+        || (a.direction === b.direction ? 0 : a.direction === 'antero' ? -1 : 1)
+        || SUFFIX_ORDER.indexOf(a.suffix) - SUFFIX_ORDER.indexOf(b.suffix))
+        .map(g => {
+          const during = g.suffix ? ` during ${g.suffix}` : '';
+          return g.direction === 'antero'
+            ? `Grade I spondylolisthesis of ${segmentChain(g.segs)}${during}.`
+            : `Mild retrolisthesis of ${segmentChain(g.segs)}${during}.`;
+        });
+    }
+
+    const emptyArr = x => Array.isArray(x) && x.length === 0;
+    // (a) 完整評估：fail closed，缺欄位一律視為未完整
+    function fullyEvaluatedImage(a) {
+      if (!a || !emptyArr(a.needsManual) || !emptyArr(a.reviewLevels) || !emptyArr(a.reviewSegments)) return false;
+      if (a.narrowingBaseline === null || a.narrowingBaseline === undefined) return false;
+      if (!Array.isArray(a.existingSegments) || !a.segments) return false;
+      const fixed = new Set(arr(a.fixedSegments));
+      return a.existingSegments.every(n => fixed.has(n) || Boolean(a.segments[n]));
+    }
+    // (b) 任何一處來源有所見就算有所見
+    function imageHasFinding(a) {
+      return !emptyArr(a.listheses) || !emptyArr(a.largeSlips) || !emptyArr(a.collapses)
+        || !emptyArr(a.narrowing) || arr(a.fixedSegments).length > 0; // 固定節段意味 hardware／ankylosis
+    }
+    function qualitativeClean(q) {
+      return q.boneDensity === 'normal' && q.spondylosis === false && q.uncovertebral === false
+        && q.facetArthrosis === false && q.aorticCalcification === false && q.dish !== true
+        && emptyArr(q.hardware || []) && !(q.opll && q.opll.present === true)
+        && !(q.ankylosis && q.ankylosis.present === true)
+        && !arr(q.otherIncidental).some(s => s && String(s).trim())
+        && q.atlantoaxialNormal !== false && q.retropharyngealWidened !== true;
+    }
+    function unremarkable({ dynamic, analyses, q, dyn, curveA }) {
+      if (!analyses.length || !analyses.every(fullyEvaluatedImage)) return false;
+      if (analyses.some(imageHasFinding)) return false;
+      if (!curveA || !curveA.lordosis || curveA.lordosis.finding) return false;
+      if (dynamic) {
+        if (!dyn || dyn.allMeasurable !== true) return false;
+        if (!emptyArr(dyn.hypermobility) || !emptyArr(dyn.listheses) || !emptyArr(dyn.largeSlips)) return false;
+      }
+      return qualitativeClean(q);
+    }
+
+    function buildCervicalReport(input) {
+      const inp = input || {};
+      const dynamic = inp.mode === 'dynamic';
+      const analyses = arr(inp.analyses).filter(Boolean);
+      const q = inp.qualitative || {};
+      const lines = [];
+      let dyn = null, slips, narrowSet = new Set(), curveA;
+      if (dynamic) {
+        const flex = analyses.find(a => a.mode === 'flexion');
+        const ext = analyses.find(a => a.mode === 'extension');
+        dyn = inp.dyn || cervicalDynamic(flex || analyses[0], ext || analyses[1]);
+        // 1. hypermobility
+        for (const h of arr(dyn.hypermobility)) lines.push(`Mild ${h.segName} hypermobility, angle change about ${h.deg} degree.`);
+        if (dyn.allMeasurable && !arr(dyn.hypermobility).length) lines.push('No obvious hypermobility.');
+        slips = arr(dyn.listheses);
+        // R3：動態曲度只用 extension 那張（依 mode 取，不依陣列位置）；兩張都要在
+        curveA = flex && ext ? ext : null;
+      } else {
+        const a = analyses[0] || {};
+        slips = arr(a.listheses).map(f => Object.assign({}, f, { suffix: '' }));
+        curveA = analyses.length === 1 ? analyses[0] : null;
+      }
+      for (const a of (dynamic ? analyses : analyses.slice(0, 1))) for (const n of arr(a.narrowing)) narrowSet.add(n);
+
+      // 2. 重要陽性：滑脫 → collapse → 術後 → OPLL → ankylosis → DISH
+      for (const l of slipLines(slips)) lines.push(l);
+      const col = {};
+      for (const a of (dynamic ? analyses : analyses.slice(0, 1))) for (const f of arr(a.collapses)) {
+        if (!f || BODY_LEVELS.indexOf(f.level) < 0) continue;
+        if (!col[f.level] || (f.kind === 'mild' && col[f.level].kind !== 'mild')) col[f.level] = f;
+      }
+      for (const n of BODY_LEVELS) {
+        if (!col[n]) continue;
+        lines.push(col[n].kind === 'mild' ? `Mild ${n} collapse.` : `Suspect mild ${n} collapse.`);
+      }
+      for (const h of arr(q.hardware)) {
+        if (!h || !h.description || !String(h.description).trim()) continue;
+        const d = String(h.description).trim().replace(/[.!?]+$/, '');
+        const where = bodyChain(h.levels);
+        lines.push(where ? `Status post ${d} of ${where}.` : `Status post ${d}.`);
+      }
+      if (q.opll && q.opll.present === true && bodyChain(q.opll.levels)) {
+        lines.push(`Suspect ossification of posterior longitudinal ligament (OPLL) at ${bodyChain(q.opll.levels)} level.`);
+      }
+      if (q.ankylosis && q.ankylosis.present === true && bodyChain(q.ankylosis.levels)) {
+        lines.push(`${bodyChain(q.ankylosis.levels)} ankylosis/fusion suspected.`);
+      }
+      if (q.dish === true) lines.push('Suspect diffuse idiopathic skeletal hyperostosis (DISH).');
+      if (unremarkable({ dynamic, analyses, q, dyn, curveA })) lines.push('Unremarkable bony structure.');
+
+      // 3. 骨密度
+      if (q.boneDensity === 'diminished') lines.push('Generalized diminished bone density.');
+      else if (q.boneDensity === 'osteoporotic') lines.push('Osteoporotic change of visible bony structures.');
+      // 4. 狹窄（動態取兩張聯集）
+      const narrow = SEG_ORDER.filter(n => narrowSet.has(n));
+      if (narrow.length) lines.push(`Degenerative disc disease with ${segmentChain(narrow)} disc space narrowing.`);
+      // 5. 曲度（單張用該張；動態只用 extension）
+      const finding = curveA && curveA.lordosis ? curveA.lordosis.finding : null;
+      if (finding === 'loss') lines.push('Loss of lordosis of spine.');
+      else if (finding === 'reversal') lines.push('Reversal of lordosis of spine.');
+      // 6–7. spondylosis、uncovertebral／facet（只有 facet 沒有核定句型，不輸出）
+      if (q.spondylosis === true) lines.push('Spondylosis of spine.');
+      if (q.uncovertebral === true) {
+        lines.push(q.facetArthrosis === true
+          ? 'Uncovertebral joint hypertrophy and facet joint arthrosis of cervical spine.'
+          : 'Uncovertebral joint hypertrophy of cervical spine.');
+      }
+      // 8. *Below：各張非 null belowNote 中最高的一節
+      const notes = analyses.map(a => a.belowNote).filter(n => ORDER.indexOf(n) >= 0)
+        .sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
+      if (notes.length) lines.push(`*Below ${notes[0]} couldn't be evaluated at lateral view.`);
+      // 9–10. 'unclear' 不輸出
+      if (q.atlantoaxialNormal === true) lines.push('The atlantoaxial distance is within normal limit.');
+      else if (q.atlantoaxialNormal === false) lines.push('Suspect widening of the atlantoaxial distance.');
+      if (q.retropharyngealWidened === false) lines.push('No widening of retropharyngeal and retrotracheal space.');
+      else if (q.retropharyngealWidened === true) lines.push('Suspect widening of retropharyngeal and retrotracheal space.');
+      // 11. 附帶所見（沒有空行）
+      if (q.aorticCalcification === true) lines.push('Intimal calcification of aorta.');
+      for (const s of arr(q.otherIncidental)) if (s && String(s).trim()) lines.push(sentence(s));
+      return lines.join('\n');
+    }
+
+    return { bodyChain, segmentChain, analyzeCervical, cervicalDynamic, buildCervicalReport };
+  })();
+  if (typeof module !== 'undefined' && module.exports) module.exports = CervicalReport;
+</script>
 <!-- 瀏覽器端 API 呼叫：依模型 id 分流到 Anthropic SDK 或 OpenAI SDK（node 測試：tests/spine_ai_api_client.test.js）。
      API Key 只經過 createClient 交給 SDK，不寫入任何儲存、log 或錯誤訊息。
      兩條路徑的 callStage 都回傳 { json, usage, model, stopReason, latencyMs }，錯誤都交給 classifyError，
