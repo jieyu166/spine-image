@@ -639,5 +639,161 @@
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = PipelineCore;
 </script>
+<script id="rules-core">
+  // 判讀規則引擎：只用角點的純函式，無 DOM。公式見 spine.md 第 71–74 行。
+  // 解剖方向由點位語意決定（AS/PS/AI/PI），不依賴影像左右；y 向下也成立。
+  const RulesCore = (function () {
+    'use strict';
+    const RULES = {
+      fracture: { possible: 0.8, definite: 0.75 },
+      listhesisMinPercent: 5,
+      meyerding: [25, 50, 75, 100],
+      retroWording: [[25, 'Mild'], [50, 'Moderate'], [Infinity, 'Severe']],
+      narrowing: { neighborRatio: 0.6, tolerance: 0.10 },
+      wedgeAngle: { 'L1/2': 8, 'L2/3': 14, 'L3/4': 18, default: 20 },
+      hypermobilityDeg: 12,
+      lordosis: { loss: 20, hyper: 45 },
+    };
+    const EPS = 1e-9;
+    const ok = p => p && Number.isFinite(p.x) && Number.isFinite(p.y);
+    const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y });
+    const add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y });
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const dot = (a, b) => a.x * b.x + a.y * b.y;
+    const norm = a => Math.hypot(a.x, a.y);
+    const unit = a => { const n = norm(a); return n > EPS ? { x: a.x / n, y: a.y / n } : null; };
+    const perp = a => ({ x: -a.y, y: a.x });
+    // 取與 ref 同向的垂直向量；ref 與軸平行（無法判斷）時回 null
+    function perpToward(axis, ref) {
+      const n = perp(axis), d = dot(n, ref);
+      if (!Number.isFinite(d) || Math.abs(d) <= EPS) return null;
+      return d > 0 ? n : { x: -n.x, y: -n.y };
+    }
+    const allOk = (...ps) => ps.every(ok);
+
+    function vertebraHeights(v) {
+      if (!v || !v.sup || !v.inf) return null;
+      const AS = v.sup.a, PS = v.sup.p, AI = v.inf.a, PI = v.inf.p;
+      if (!allOk(AS, PS, AI, PI)) return null;
+      const u1 = unit(sub(AS, PS)), u2 = unit(sub(AI, PI));
+      if (!u1 || !u2) return null;
+      const e = unit(add(u1, u2));
+      if (!e) return null;
+      const n = perpToward(e, sub(mid(AS, PS), mid(AI, PI)));
+      if (!n) return null;
+      return { Ha: dot(sub(AS, AI), n), Hp: dot(sub(PS, PI), n) };
+    }
+
+    function fractureFinding(level, v) {
+      const h = vertebraHeights(v);
+      if (!h || !(h.Ha > 0) || !(h.Hp > 0)) return null;
+      const ratio = h.Ha / h.Hp;
+      if (ratio < RULES.fracture.definite) return { level, kind: 'definite', ratio };
+      if (ratio < RULES.fracture.possible) return { level, kind: 'possible', ratio };
+      return null;
+    }
+
+    function segmentName(upper, lower) {
+      if (lower === 'S1') return 'L5/S1';
+      if (upper === 'T12') return 'T12/L1';
+      return upper + '/' + String(lower).replace(/^L/, '');
+    }
+
+    // upper 用下終板（inf）、lower 用上終板（sup）
+    function segmentGeometry(upper, lower) {
+      if (!upper || !lower || !upper.inf || !lower.sup) return null;
+      const UAI = upper.inf.a, UPI = upper.inf.p, LAS = lower.sup.a, LPS = lower.sup.p;
+      if (!allOk(UAI, UPI, LAS, LPS)) return null;
+      const eL = unit(sub(LAS, LPS)), eU = unit(sub(UAI, UPI));
+      const W = norm(sub(LAS, LPS));
+      if (!eL || !eU || !(W > EPS)) return null;
+      const slipPercent = 100 * dot(sub(UPI, LPS), eL) / W;
+      const gap = sub(mid(UAI, UPI), mid(LAS, LPS));
+      const nL = perpToward(eL, gap);
+      if (!nL) return null;
+      const angleDeg = Math.atan2(dot(eU, nL), dot(eU, eL)) * 180 / Math.PI;
+      const eD = unit(add(eU, eL));
+      if (!eD) return null;
+      const nD = perpToward(eD, gap);
+      if (!nD) return null;
+      const discA = dot(sub(UAI, LAS), nD);
+      const discP = dot(sub(UPI, LPS), nD);
+      return { slipPercent, angleDeg, discA, discP, discMean: (discA + discP) / 2 };
+    }
+
+    function listhesisFinding(segName, geom) {
+      if (!geom || !Number.isFinite(geom.slipPercent)) return null;
+      const percent = geom.slipPercent, abs = Math.abs(percent);
+      if (abs <= RULES.listhesisMinPercent) return null;
+      if (percent > 0) {
+        let grade = RULES.meyerding.findIndex(t => abs <= t) + 1;
+        if (grade === 0) grade = RULES.meyerding.length + 1;
+        return { segName, direction: 'antero', percent, grade };
+      }
+      const grade = RULES.retroWording.find(([t]) => abs <= t)[1];
+      return { segName, direction: 'retro', percent, grade };
+    }
+
+    const SEG_ORDER = ['T12/L1', 'L1/2', 'L2/3', 'L3/4', 'L4/5', 'L5/S1'];
+
+    function narrowingFindings(segs) {
+      const names = SEG_ORDER.filter(n => segs && segs[n]);
+      const mean = n => (segs[n] && Number.isFinite(segs[n].discMean)) ? segs[n].discMean : null;
+      const hit = new Set();
+      // ① 終板重疊，或遠小於相鄰節段平均（L5/S1 不判也不當鄰居；需 >= 3 節）
+      for (const n of names) {
+        const g = segs[n];
+        if (g.discA <= 0 || g.discP <= 0) hit.add(n);
+      }
+      if (names.length >= 3) {
+        for (const n of names) {
+          if (n === 'L5/S1' || mean(n) === null) continue;
+          const i = SEG_ORDER.indexOf(n);
+          const nb = [SEG_ORDER[i - 1], SEG_ORDER[i + 1]]
+            .filter(x => x && x !== 'L5/S1' && mean(x) !== null && mean(x) > 0).map(mean);
+          if (!nb.length) continue;
+          const avg = nb.reduce((s, x) => s + x, 0) / nb.length;
+          if (mean(n) < RULES.narrowing.neighborRatio * avg) hit.add(n);
+        }
+      }
+      // ② L1/2→L4/5 逐節比較：下方 < 上方 × 0.9，永遠用上方實測值
+      const chain = ['L1/2', 'L2/3', 'L3/4', 'L4/5'];
+      const k = 1 - RULES.narrowing.tolerance;
+      for (let i = 1; i < chain.length; i++) {
+        const up = mean(chain[i - 1]), lo = mean(chain[i]);
+        if (up !== null && lo !== null && lo < up * k) hit.add(chain[i]);
+      }
+      // ③ L4/5 < max(L1/2..L3/4) × 0.9
+      const l45 = mean('L4/5');
+      const above = chain.slice(0, 3).map(mean).filter(x => x !== null);
+      if (l45 !== null && above.length && l45 < Math.max(...above) * k) hit.add('L4/5');
+      return SEG_ORDER.filter(n => hit.has(n));
+    }
+
+    function wedgeAngleFinding(segName, geom) {
+      if (!geom || !Number.isFinite(geom.angleDeg)) return null;
+      const thr = RULES.wedgeAngle[segName] ?? RULES.wedgeAngle.default;
+      return geom.angleDeg > thr ? { segName, deg: Math.round(geom.angleDeg) } : null;
+    }
+
+    // T12 下終板到 L5 下終板的 Cobb 角（前開為正）
+    function lordosisFinding(levels) {
+      const t = levels && levels.T12 && levels.T12.inf, l = levels && levels.L5 && levels.L5.inf;
+      if (!t || !l || !allOk(t.a, t.p, l.a, l.p)) return null;
+      const eT = unit(sub(t.a, t.p)), eL = unit(sub(l.a, l.p));
+      if (!eT || !eL) return null;
+      const n = perpToward(eL, sub(mid(t.a, t.p), mid(l.a, l.p)));
+      if (!n) return null;
+      const deg = Math.atan2(dot(eT, n), dot(eT, eL)) * 180 / Math.PI;
+      if (deg < RULES.lordosis.loss) return 'loss';
+      if (deg > RULES.lordosis.hyper) return 'hyper';
+      return null;
+    }
+
+    return { RULES, vertebraHeights, fractureFinding, segmentGeometry, listhesisFinding,
+             narrowingFindings, wedgeAngleFinding, lordosisFinding, segmentName };
+  })();
+  if (typeof module !== 'undefined' && module.exports) module.exports = RulesCore;
+</script>
 </body>
 </html>
