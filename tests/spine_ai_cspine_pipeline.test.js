@@ -390,6 +390,34 @@ test('cervical prompt 內容', () => {
   assert.equal(PROMPTS.cervical.stage2.schema, undefined);
 });
 
+test('cervical prompt：編號防呆、保守預設與中性開場（審查 round 1）', () => {
+  const s1 = PROMPTS.cervical.stage1.system, s2 = PROMPTS.cervical.stage2.system;
+  // 系統性錯誤：C2–C3 融合被讀成一節、dens 看不到時把 C3 當 C2
+  assert.match(s1, /C2-C3 block/);
+  assert.match(s1, /must be listed as two bodies/);
+  assert.match(s1, /If the dens is not visible[^.]*numberingConfidence "low"/);
+  assert.match(s1, /do not assume the topmost body is C2/);
+  assert.match(s1, /Fused vertebrae[^.]*one body at a time[^.]*"fused_or_absent"/);
+  assert.match(s1, /secondary cross-check only; never let it override a dens-confirmed C2/);
+  assert.match(s1, /0 unless you listed a body above C2/);
+  assert.match(s1, /visible contiguously from C2/);
+  // 定性：保守預設、主動脈弓不在視野、頸動脈鈣化、ankylosis 與 discBelow 一致
+  assert.match(s1, /true only when the finding is clearly visible; otherwise false/);
+  assert.match(s1, /false when the arch is not in the field/);
+  assert.match(s1, /Carotid calcification[^.]*otherIncidental/i);
+  assert.match(s1, /ankylosis\.levels must match the bodies whose discBelow is "fused_or_absent"/);
+  // regionCheck 中性開場與腰椎線索
+  assert.match(s1, /submitted as a lateral cervical spine view; it may be another region/);
+  assert.doesNotMatch(s1, /reading one lateral cervical spine radiograph/);
+  assert.match(s1, /"lumbar" \(large rectangular bodies, no dens, sacrum or iliac wings/);
+  assert.match(PROMPTS.cervical.stage1.user, /^Image 1 is the whole radiograph, submitted as a lateral cervical spine view \(it may be another region\)/);
+  const props = PROMPTS.cervical.stage1.schema.properties;
+  assert.match(props.suggestedC2Index.description, /0 unless a body above C2 was listed/);
+  assert.match(props.lowestVisibleLevel.description, /visible contiguously from C2/);
+  // stage 2：bottom crop 有看到就要標
+  assert.match(s2, /In the bottom crop mark the inferior corners of the lowest body when visible; null only if hidden\./);
+});
+
 test('cervical anchorCrops', () => {
   const a = PROMPTS.cervical.anchorCrops;
   assert.deepEqual(Object.keys(a).sort(), ['cervicothoracic', 'craniocervical']);
@@ -408,6 +436,9 @@ test('cervical schema 可被 toStrictSchema 轉換（R4）', () => {
   assert.equal(typeof ApiClient.toStrictSchema, 'function');
   assert.doesNotThrow(() => ApiClient.toStrictSchema(PROMPTS.cervical.stage1.schema));
   assert.doesNotThrow(() => ApiClient.toStrictSchema(PROMPTS.stage2.schema));
-  assert.equal(PipelineCore, C);
-  assert.equal(typeof C.validateStage1Cervical, 'function');
+  // 輸入本身已是 strict 形式：轉換後內容不變（沒有任何欄位被改成可為 null、沒有補 required）
+  assert.deepEqual(plain(ApiClient.toStrictSchema(PROMPTS.cervical.stage1.schema)), PROMPTS.cervical.stage1.schema);
+  assert.deepEqual(plain(ApiClient.toStrictSchema(PROMPTS.stage2.schema)), PROMPTS.stage2.schema);
+  // 載入 api-client 後，PipelineCore 仍可用
+  assert.equal(typeof PipelineCore.validateStage1Cervical, 'function');
 });
