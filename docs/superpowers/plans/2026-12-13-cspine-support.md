@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **反目標：腰椎輸出不得改變。** 現有測試檔（`tests/spine_ai_{pipeline_core,rules_core,report_core,ui_core,api_client}.test.js`、`tests/chrome_ai_report_smoke.mjs`、`tests/fixtures/ai_report_mock.json`、`tests/fixtures/stage2_crop_cases.json`、`tests/test_{score_corners,html_blocks,llm_eval_imaging}.py`）一行都不改。`rules-core` 與 `report-core` 兩個區塊不改。
+- **反目標：腰椎輸出不得改變。** 現有測試檔（`tests/spine_ai_{pipeline_core,rules_core,report_core,ui_core,api_client}.test.js`、`tests/chrome_ai_report_smoke.mjs`、`tests/fixtures/ai_report_mock.json`、`tests/fixtures/stage2_crop_cases.json`、`tests/test_{score_corners,html_blocks,llm_eval_imaging}.py`）一行都不改（GPT 合併後 main 上的版本為準）。`rules-core` 與 `report-core` 兩個區塊不改。
 - 回歸指令 **R**（每個動到共用區塊的 task 都要跑，全部通過才 commit）：
   ```bash
   for f in tests/spine_ai_*.test.js; do node --test "$f" || exit 1; done   # 逐檔跑；node --test tests/ 會失敗
@@ -22,8 +22,8 @@
 - 既有函式的簽章只能加尾端參數，預設值是腰椎（`region = 'L'`、`opts = {}`）。`validateStage1` 的回傳不得加欄位（現有測試用 `deepEqual` 比對 `{ok, errors}`）。
 - 頸椎報告句型逐字照 spec §5.4、§6.2、§6.3，不寫表頭。數字只有 hypermobility 的整數角度，不輸出 mm 或 %。樣本中沒有、醫師也沒核定的寫法一律不輸出句子，改列「未涵蓋」清單。
 - 頸椎門檻（spec §8 醫師核定）：曲度 `< 10°` → loss、`≤ −10°` → reversal；滑脫 `≥ 10%`；狹窄 `< 0.75 ×`（C2/3–C4/5 中最高節）；collapse `< 0.8` suspect、`< 0.75` mild；hypermobility 與相鄰節段變化量差 `> 11°`。比較門檻前先四捨五入到 1e-6（同 `dynamicFindings`）。
-- 頸椎 schema 必須能被未來的 `toStrictSchema` 轉換。repo 與 Astra 分支都還沒有這個函式，所以本計畫自訂允許的關鍵字：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`anyOf`、`$ref`、`$defs`、`description`。每個 object 都要有 `additionalProperties: false`，而且 `required` 列出全部 properties。禁止 `allOf`、`oneOf`、`not`、`if`／`then`／`else`、`minItems`、`maxItems`、`minimum`、`maximum`、`pattern`、`format`。
-- 不動 `MODELS` 與 `api-client` 區塊：GPT-6.3 Astra 在另一個分支，還沒合併。開工前先看 `git log main..feat/ai-report-gpt-astra`；若 Astra 已經合併進 main，先問醫師要不要 rebase，不要自行 rebase。
+- 頸椎 schema 必須能被 `ApiClient.toStrictSchema` 轉換（GPT-6.3 Astra 已於 2026-12-13 合併進 main，本分支已 rebase 到其上）。Task 2 要加一個測試：頸椎 stage1／stage2 schema 經 `ApiClient.toStrictSchema` 轉換不拋錯。允許的關鍵字：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`anyOf`、`$ref`、`$defs`、`description`。每個 object 都要有 `additionalProperties: false`，而且 `required` 列出全部 properties。禁止 `allOf`、`oneOf`、`not`、`if`／`then`／`else`、`minItems`、`maxItems`、`minimum`、`maximum`、`pattern`、`format`。
+- 不動 `MODELS` 與 `api-client` 區塊的既有行為（GPT 選項已合併）。部位設定要讓 Claude 與 GPT 兩條路徑都能用頸椎的提示詞與 schema；api_client 測試一行都不改。
 - 送出的每一張影像都從塗黑後的畫布裁切，包括頸椎的兩張錨點圖與 bottom crop。座標一律用原圖像素。
 - 個資：影像代號用 `caseCNN`，對照表放在 gitignore 的 `Images/cspine_aliases.json`。程式、測試、文件、commit 不得出現檔名或病歷號。`llm_eval/runs/` 已經 gitignore。
 - 付費 API 呼叫只在醫師於對話中明確核准費用後才執行（Task 8）。agent 不得把真實 API Key 輸入網頁。
