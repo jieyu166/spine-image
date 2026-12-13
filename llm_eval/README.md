@@ -71,3 +71,21 @@ python -m pytest tests/test_score_corners.py tests/test_html_blocks.py tests/tes
 r1：第一階段在 xhigh 下有 5/11（case03、05、07、10、11）用完 `max_tokens=16000`，這幾張無效，所以 r1 不能當成對 prompt 的判定，也不算一輪調整（R13）；這次嘗試花了 3.92 美元。成功的 6 張中：case08 由 shift −1 改正為 0，case06（排除）仍是 −1，case01、02、04、09 維持 0。
 
 v1 失敗型態：5/11 把 L5 當成 S1（shift −1），1/11 反方向錯一節。case03 的第一階段 bbox 偏前約 200 px，裁切圖沒有涵蓋後壁，所有後角都是 null。
+
+## 頸椎（region C）離線評估
+
+`run_two_stage.py --region C` 與 `score_corners.py --region C` 使用 `PROMPTS.cervical`：第 1 階段送全景加 craniocervical、cervicothoracic 兩張錨點圖，錨點為 `suggestedC2Index`；第 2 階段在最後多一張 `bottom` crop（最下一節的下終板）。第 2 階段 schema 與腰椎共用。計分只取 C2 下終板（AI／PI）、C3–C7 四角、T1 上終板（AS／PS）；`--group hospital|nhanes` 依對照表的 `groups` 篩選。
+
+```
+# 免費：錨點 crop 是否涵蓋 GT（不呼叫 API）
+python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --check-anchor-crops
+# 免費：估計 token 與費用，並存下實際會送出的影像
+python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --dry-run --save-images llm_eval/runs/dry_c
+# 付費（需醫師核准）
+python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --out llm_eval/runs/<日期>_c_opus
+python llm_eval/score_corners.py --region C --gt-dir Images --pred-dir llm_eval/runs/<run> --aliases Images/cspine_aliases.json --group hospital
+```
+
+免費檢查結果（20 張，院內 11、NHANES 9）：錨點覆蓋 craniocervical 20/20、cervicothoracic 20/20；dry-run 估計每張約 19,580 input tokens，20 張 input 約 1.57 美元（不含 output，以 claude-opus-5-5 定價；output 另計）。
+
+頸椎離線評估：待醫師核准費用，尚未執行

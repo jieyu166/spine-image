@@ -55,10 +55,11 @@ def _clip_box(ax, ay, bx, by, img_w, img_h):
     ]
 
 
-def stage2_crop_boxes(bodies, img_w, img_h):
+def stage2_crop_boxes(bodies, img_w, img_h, bottom=False):
     """Same as PipelineCore.stage2CropBoxes: a 'top' box on body 0's superior endplate,
     then one junction box per adjacent pair; x is padded by 50% of the (union) width on each
-    side and y by 50% of the body heights (R17). Arithmetic mirrors the JS expression by expression."""
+    side and y by 50% of the body heights (R17). bottom=True (cervical) appends a 'bottom' box on the
+    last body's inferior endplate, symmetric to 'top'. Arithmetic mirrors the JS expression by expression."""
     out = []
     if not bodies:
         return out
@@ -83,6 +84,16 @@ def stage2_crop_boxes(bodies, img_w, img_h):
             # span min..max of the two edges before extending (R7) -> both endplates covered
             "box": _clip_box(x0 - 0.5 * w, min(u[3], l[1]) - 0.5 * (u[3] - u[1]),
                              x1 + 0.5 * w, max(u[3], l[1]) + 0.5 * (l[3] - l[1]), img_w, img_h),
+        })
+    if bottom:
+        last = bodies[-1]
+        bx0, by0, bx1, by1 = last["bbox"]
+        bw, bh = bx1 - bx0, by1 - by0
+        out.append({
+            "key": "bottom",
+            "upperIndex": last["index"],
+            "lowerIndex": None,
+            "box": _clip_box(bx0 - 0.5 * bw, by1 - 0.5 * bh, bx1 + 0.5 * bw, by1 + 0.5 * bh, img_w, img_h),
         })
     return out
 
