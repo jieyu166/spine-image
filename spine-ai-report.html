@@ -2658,17 +2658,18 @@
         for (const i of Array.isArray(arr) ? arr : []) { const n = name(i); if (n && !out.includes(n)) out.push(n); }
         return out;
       };
-      const withLevels = o => (o && typeof o === 'object' ? { ...o, levels: names(o.levels) } : o);
+      const order = PipelineCore.regionConfig('C').labelOrder, sort = sortBy(order);
+      const withLevels = o => (o && typeof o === 'object' ? { ...o, levels: sort(names(o.levels)) } : o);
+      // description 不是字串也保留（以 '' 代替）：節段仍進 fixedLevels，並由未涵蓋清單列出「植入物未提供描述」
       const hardware = (Array.isArray(src.hardware) ? src.hardware : [])
-        .filter(h => h && typeof h.description === 'string')
-        .map(h => ({ description: h.description, levels: names(h.bodyIndices) }));
+        .filter(h => h && typeof h === 'object')
+        .map(h => ({ description: typeof h.description === 'string' ? h.description : '', levels: sort(names(h.bodyIndices)) }));
       const qualitative = { ...src, hardware, otherIncidental: Array.isArray(src.otherIncidental) ? src.otherIncidental.slice() : [] };
       if ('opll' in src) qualitative.opll = withLevels(src.opll);
       if ('ankylosis' in src) qualitative.ankylosis = withLevels(src.ankylosis);
       const fixed = new Set(hardware.flatMap(h => h.levels));
       if (qualitative.ankylosis && qualitative.ankylosis.present === true) for (const n of qualitative.ankylosis.levels) fixed.add(n);
-      const order = PipelineCore.regionConfig('C').labelOrder;
-      return { qualitative, fixedLevels: sortBy(order)([...fixed]) };
+      return { qualitative, fixedLevels: sort([...fixed]) };
     }
     const CBONE = ['normal', 'diminished', 'osteoporotic'];
     // 兩張模式：布林取 OR；欄位缺漏（不是 true／false）時不得被併成「false＝正常」，維持 undefined 讓 qualitativeClean 擋下
@@ -2837,7 +2838,8 @@
       const hw = qualitative.hardware || [];
       const data = P.toV23Export(P.toLevels(im.bodies, im.labels, region), im.imageInfo, {
         model: im.model, exportDate, physicianReviewed: Boolean(im.confirmed), reviewedAt: im.confirmed ? (im.confirmedAt || null) : null,
-        hasImplant: hw.length > 0, implantNote: hw.map(h => h.description).join('; '),
+        hasImplant: hw.length > 0,
+        implantNote: hw.map(h => h.description).filter(d => region !== 'C' || String(d || '').trim()).join('; '),
       }, region);
       data.annotationReview.servedModels = servedModels(im.calls);
       // pipeline-core 的 method 寫死 Claude；GPT 跑的改標 GPT two-stage

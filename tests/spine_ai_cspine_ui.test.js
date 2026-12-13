@@ -366,3 +366,40 @@ test('uncheckedLinesCervical：定性欄位與 hardware 無描述', () => {
   assert.ok(!ok.some(l => l.includes('facet joint')), ok.join('\n'));
   deepEqual(U.uncheckedLinesCervical({ mode: 'single', per: [perOf('neutral')], dyn: null, qualitative: cq() }), []);
 });
+
+// ---------- Task 6 review polish ----------
+test('cervicalQualitativeToLevels：description 非字串仍保留，levels 依 labelOrder 排序', () => {
+  const r = U.cervicalQualitativeToLevels(normalQ({
+    hardware: [{ bodyIndices: [3, 2] }, { description: 5, bodyIndices: [4] }],
+    opll: { present: true, levels: [4, 1] }, ankylosis: { present: true, levels: [5, 3] },
+  }), LAB);
+  deepEqual(r.qualitative.hardware, [{ description: '', levels: ['C4', 'C5'] }, { description: '', levels: ['C6'] }]);
+  deepEqual(r.qualitative.opll.levels, ['C3', 'C6']);
+  deepEqual(r.qualitative.ankylosis.levels, ['C5', 'C7']);
+  deepEqual(r.fixedLevels, ['C4', 'C5', 'C6', 'C7']);
+});
+
+test('buildExport（頸椎）：implantNote 略過空白描述', () => {
+  const q = normalQ({ hardware: [{ description: 'cage', bodyIndices: [2] }, { description: '  ', bodyIndices: [3] }, { bodyIndices: [4] }] });
+  assert.equal(U.buildExport(cIm('neutral', 15, q), '2026-12-14', 'C').caseFlags.implantNote, 'cage');
+  const blank = U.buildExport(cIm('neutral', 15, normalQ({ hardware: [{ description: '', bodyIndices: [2] }] })), '2026-12-14', 'C');
+  assert.equal(blank.caseFlags.hasImplant, true);
+  assert.equal(blank.caseFlags.implantNote, '');
+});
+
+test('composeReport（頸椎）：植入物無描述 → 報告不提、未涵蓋清單列出', () => {
+  const q = normalQ({ hardware: [{ description: '', bodyIndices: [2, 3] }] });
+  const r = U.composeReport({ mode: 'single', images: [cIm('neutral', 15, q)], region: 'C' });
+  assert.doesNotMatch(r.text, /Status post/);
+  has(r.unchecked, '側照：植入物未提供描述，未寫入報告');
+});
+
+test('uncheckedLinesCervical：動態大滑脫 suffix 為空 → Flexion／Extension', () => {
+  const seg = { slipPercent: 0, angleDeg: 0, discMean: 10 };
+  const mk = role => cAnalysis(role, { existingSegments: ['C2/3'], segments: { 'C2/3': seg } });
+  const per = [{ role: 'flexion', levels: cLevels(), analysis: mk('flexion') }, { role: 'extension', levels: cLevels(), analysis: mk('extension') }];
+  const dyn = { ...plain(CR_.cervicalDynamic(mk('flexion'), mk('extension'))),
+    largeSlips: [{ segName: 'C4/5', direction: 'retro', wording: null, suffix: '' }] };
+  has(U.uncheckedLinesCervical({ mode: 'dynamic', per, dyn, qualitative: cq() }),
+    'Flexion／Extension：C4/5 後滑脫超過 25%，沒有核定句型，未寫入報告');
+});
