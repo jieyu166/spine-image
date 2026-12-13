@@ -281,3 +281,89 @@ test('完整字串：術後 lateral 順序', () => {
     'Pelvic phleboliths.',
   ].join('\n'));
 });
+
+// ---------- I3：前後角點對調不得成為所見，改列需人工核對 ----------
+
+test('I3：S1 上終板前後對調（case10 型）→ 不報 Grade 5／163 度，L5/S1 列入 reviewSegments', () => {
+  const lv = makeLevels({ shift: { L5: -2 } }); // 修正前：slip 105%（Grade 5）、wedge angle 180 度
+  lv.S1.sup = { a: lv.S1.sup.p, p: lv.S1.sup.a };
+  const a = analyze(lv);
+  assert.deepEqual(plain(a.listheses), []);
+  assert.deepEqual(plain(a.wedgeAngles), []);
+  assert.ok(!('L5/S1' in a.segments));
+  assert.deepEqual(plain(a.reviewSegments), ['L5/S1']);
+  const r = single(a, Q);
+  assert.ok(!/Grade 5|Grade 4|wedge angle|degree/.test(r), r);
+});
+
+test('I3：椎體上下終板軸向相反 → 不判骨折、不算已評估、列入 reviewLevels，也不印 No definite', () => {
+  const lv = makeLevels();
+  lv.L3.sup = { a: pt(W, lv.L3.sup.a.y + 3), p: pt(0, lv.L3.sup.p.y) };
+  const a = analyze(lv);
+  assert.deepEqual(plain(a.fractures), []);
+  assert.ok(!a.evaluatedLevels.includes('L3'));
+  assert.deepEqual(plain(a.reviewLevels), ['L3']);
+  assert.deepEqual(plain(a.reviewSegments), ['L2/3']); // L3 上終板與 L2 下終板反向；L3/4 用的是 L3 下終板，正常
+  assert.ok(!single(a, Q).includes('No definite compression fracture.'));
+  // 正常點位：清單為空
+  const ok = analyze(makeLevels());
+  assert.deepEqual(plain(ok.reviewLevels), []);
+  assert.deepEqual(plain(ok.reviewSegments), []);
+  assert.equal(ok.lordosisUnevaluable, false);
+});
+
+test('I3：T12 下終板前後對調 → 不印 lordosis，標記 lordosisUnevaluable', () => {
+  const lv = makeLevels({ rotate: { L1: 40 } });
+  const a0 = analyze(lv);
+  const sw = makeLevels({ rotate: { L1: 40 } });
+  sw.T12.inf = { a: sw.T12.inf.p, p: sw.T12.inf.a };
+  const a = analyze(sw);
+  assert.equal(a.lordosis, null);
+  assert.equal(a.lordosisUnevaluable, true);
+  assert.ok(a.reviewSegments.includes('T12/L1'));
+  assert.ok(!/lordosis/i.test(single(a, Q)));
+  assert.notEqual(a0.lordosisUnevaluable, true);
+});
+
+// ---------- I2：同一節段兩張方向相反 ----------
+
+test('I2：flexion 前滑、extension 後滑 → 兩行各帶後綴；同方向仍為一行無後綴', () => {
+  const flex = dynA(makeLevels({ shift: { L3: 4 } }), 'flexion');
+  const ext = dynA(makeLevels({ shift: { L3: -4 } }), 'extension');
+  const d = C.dynamicFindings(flex, ext);
+  assert.deepEqual(plain(d.listheses.map(l => l.text)), [
+    'Grade 1 spondylolisthesis of L3 on L4, during flexion.',
+    'Mild retrolisthesis of L3 on L4, during extension.',
+  ]);
+  const r = C.buildReport({ mode: 'dynamic', analyses: [flex, ext], qualitative: Q }).split('\n');
+  const i = r.indexOf('Grade 1 spondylolisthesis of L3 on L4, during flexion.');
+  assert.ok(i > 0 && r[i + 1] === 'Mild retrolisthesis of L3 on L4, during extension.', r.join('\n'));
+  // 反過來：flexion 後滑、extension 前滑
+  const d2 = C.dynamicFindings(dynA(makeLevels({ shift: { L3: -4 } }), 'flexion'), dynA(makeLevels({ shift: { L3: 4 } }), 'extension'));
+  assert.deepEqual(plain(d2.listheses.map(l => l.text)), [
+    'Mild retrolisthesis of L3 on L4, during flexion.',
+    'Grade 1 spondylolisthesis of L3 on L4, during extension.',
+  ]);
+  // 同方向（兩張都前滑）：一行、無後綴、取較大者
+  const same = C.dynamicFindings(flex, dynA(makeLevels({ shift: { L3: 12 } }), 'extension'));
+  assert.deepEqual(plain(same.listheses.map(l => l.text)), ['Grade 2 spondylolisthesis of L3 on L4.']);
+});
+
+// ---------- I4(c)：只有一張量得到 ----------
+
+test('I4c：flexion 量到滑脫、extension 同節段無法量測 → 照報（flexion 後綴）並列入 singleViewSlips', () => {
+  const flex = dynA(makeLevels({ shift: { L3: 4 } }), 'flexion');
+  const lv = makeLevels(); lv.L4.sup.a = null;
+  const ext = dynA(lv, 'extension', { needsManual: ['L4'] });
+  const d = C.dynamicFindings(flex, ext);
+  assert.deepEqual(plain(d.listheses.map(l => l.text)), ['Grade 1 spondylolisthesis of L3 on L4, during flexion.']);
+  assert.deepEqual(plain(d.singleViewSlips), [{ segName: 'L3/4', measuredIn: 'flexion', unmeasuredIn: 'extension' }]);
+  const r = C.buildReport({ mode: 'dynamic', analyses: [flex, ext], qualitative: Q });
+  assert.ok(r.includes('Grade 1 spondylolisthesis of L3 on L4, during flexion.'), r);
+  // 反向：只有 extension 量得到
+  const d2 = C.dynamicFindings(dynA(lv, 'flexion', { needsManual: ['L4'] }), dynA(makeLevels({ shift: { L3: -4 } }), 'extension'));
+  assert.deepEqual(plain(d2.listheses.map(l => l.text)), ['Mild retrolisthesis of L3 on L4, during extension.']);
+  assert.deepEqual(plain(d2.singleViewSlips), [{ segName: 'L3/4', measuredIn: 'extension', unmeasuredIn: 'flexion' }]);
+  // 兩張都量得到：singleViewSlips 為空
+  assert.deepEqual(plain(C.dynamicFindings(flex, dynA(makeLevels(), 'extension')).singleViewSlips), []);
+});

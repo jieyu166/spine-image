@@ -723,10 +723,22 @@
     }
     const allOk = (...ps) => ps.every(ok);
 
+    // I3：兩條終板軸（各自 P→A）夾角超過 maxDeg（預設 60 度）或反向（dot <= 0）→ 視為前後角點對調，
+    // 不計算幾何；呼叫端把該椎體／節段列為需人工核對，絕不寫成報告所見
+    const OPPOSED_MAX_DEG = 60;
+    function axesOpposed(a1, p1, a2, p2, maxDeg = OPPOSED_MAX_DEG) {
+      if (!allOk(a1, p1, a2, p2)) return false;
+      const u1 = unit(sub(a1, p1)), u2 = unit(sub(a2, p2));
+      if (!u1 || !u2) return false;
+      const c = dot(u1, u2);
+      return !(c > 0) || c < Math.cos(maxDeg * Math.PI / 180);
+    }
+
     function vertebraHeights(v) {
       if (!v || !v.sup || !v.inf) return null;
       const AS = v.sup.a, PS = v.sup.p, AI = v.inf.a, PI = v.inf.p;
       if (!allOk(AS, PS, AI, PI)) return null;
+      if (axesOpposed(AS, PS, AI, PI)) return null;
       const u1 = unit(sub(AS, PS)), u2 = unit(sub(AI, PI));
       if (!u1 || !u2) return null;
       const e = unit(add(u1, u2));
@@ -756,6 +768,7 @@
       if (!upper || !lower || !upper.inf || !lower.sup) return null;
       const UAI = upper.inf.a, UPI = upper.inf.p, LAS = lower.sup.a, LPS = lower.sup.p;
       if (!allOk(UAI, UPI, LAS, LPS)) return null;
+      if (axesOpposed(UAI, UPI, LAS, LPS)) return null;
       const eL = unit(sub(LAS, LPS)), eU = unit(sub(UAI, UPI));
       const W = norm(sub(LAS, LPS));
       if (!eL || !eU || !(W > EPS)) return null;
@@ -832,6 +845,8 @@
     function lordosisFinding(levels) {
       const t = levels && levels.T12 && levels.T12.inf, l = levels && levels.L5 && levels.L5.inf;
       if (!t || !l || !allOk(t.a, t.p, l.a, l.p)) return null;
+      // T12–L5 前凸可合理超過 60 度，所以這裡只擋反向（> 90 度）
+      if (axesOpposed(t.a, t.p, l.a, l.p, 90)) return null;
       const eT = unit(sub(t.a, t.p)), eL = unit(sub(l.a, l.p));
       if (!eT || !eL) return null;
       const n = perpToward(eL, sub(mid(t.a, t.p), mid(l.a, l.p)));
@@ -842,7 +857,7 @@
       return null;
     }
 
-    return { RULES, vertebraHeights, fractureFinding, segmentGeometry, listhesisFinding,
+    return { RULES, OPPOSED_MAX_DEG, axesOpposed, vertebraHeights, fractureFinding, segmentGeometry, listhesisFinding,
              narrowingFindings, wedgeAngleFinding, lordosisFinding, segmentName };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = RulesCore;
@@ -870,6 +885,7 @@
       return a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
     }
     const sentence = s => { s = String(s).trim(); return /[.!?]$/.test(s) ? s : s + '.'; };
+    const okPt = p => Boolean(p) && Number.isFinite(p.x) && Number.isFinite(p.y);
 
     function analyzeImage(levels, opts) {
       const o = opts || {};
@@ -877,13 +893,20 @@
       const fixed = new Set(o.instrumentedLevels || []);
       const manual = new Set(o.needsManual || []);
       const exists = n => Object.prototype.hasOwnProperty.call(lv, n);
+      // reviewLevels／reviewSegments（I3）：四個角點都在，但前後方向不合理（可能前後點對調）或高度 <= 0，
+      // 不判讀、不算已評估，由頁面列給醫師人工核對
       const out = { mode: o.mode || 'neutral', fractures: [], listheses: [], narrowing: [], wedgeAngles: [],
-        lordosis: null, segments: {}, existingSegments: [], fixedSegments: [], evaluatedLevels: [], needsManual: Array.from(manual) };
+        lordosis: null, segments: {}, existingSegments: [], fixedSegments: [], evaluatedLevels: [], needsManual: Array.from(manual),
+        reviewLevels: [], reviewSegments: [], lordosisUnevaluable: false };
+      const corners = (v, ends) => ends.every(e => v && v[e] && okPt(v[e].a) && okPt(v[e].p));
       for (const n of VERTS) {
         if (!exists(n) || manual.has(n)) continue;
-        const f = R.fractureFinding(n, lv[n]);
-        if (f) out.fractures.push(f);
-        if (R.vertebraHeights(lv[n])) out.evaluatedLevels.push(n);
+        const h = R.vertebraHeights(lv[n]);
+        if (h && h.Ha > 0 && h.Hp > 0) {
+          const f = R.fractureFinding(n, lv[n]);
+          if (f) out.fractures.push(f);
+          out.evaluatedLevels.push(n);
+        } else if (corners(lv[n], ['sup', 'inf'])) out.reviewLevels.push(n);
       }
       for (let i = 0; i < ALL.length - 1; i++) {
         const up = ALL[i], lo = ALL[i + 1];
@@ -894,7 +917,10 @@
         if (isFixed) out.fixedSegments.push(name);
         if (manual.has(up) || manual.has(lo)) continue;
         const g = R.segmentGeometry(lv[up], lv[lo]);
-        if (!g) continue;
+        if (!g) {
+          if (corners(lv[up], ['inf']) && corners(lv[lo], ['sup'])) out.reviewSegments.push(name);
+          continue;
+        }
         out.segments[name] = g;
         if (!isFixed) {
           const f = R.listhesisFinding(name, g);
@@ -904,7 +930,11 @@
         if (w) out.wedgeAngles.push(w);
       }
       out.narrowing = R.narrowingFindings(out.segments);
-      if (exists('T12') && exists('L5') && !manual.has('T12') && !manual.has('L5')) out.lordosis = R.lordosisFinding(lv);
+      if (exists('T12') && exists('L5') && !manual.has('T12') && !manual.has('L5')) {
+        out.lordosis = R.lordosisFinding(lv);
+        const t = lv.T12.inf, l = lv.L5.inf;
+        out.lordosisUnevaluable = Boolean(t && l && R.axesOpposed(t.a, t.p, l.a, l.p, 90));
+      }
       return out;
     }
 
@@ -918,15 +948,29 @@
       const fixed = new Set([].concat(fx.fixedSegments || [], ex.fixedSegments || []));
       const both = n => fs[n] && es[n];
       const find = (a, n) => (a.listheses || []).find(f => f.segName === n);
-      const listheses = [], hypermobility = [];
+      const listheses = [], hypermobility = [], singleViewSlips = [];
+      const during = (f, view) => ({ segName: f.segName, text: listhesisText(f) + `, during ${view}.` });
       for (const n of SEG_ORDER) {
-        if (!both(n)) continue;
+        if (!fs[n] && !es[n]) continue;
         const a = find(fx, n), b = find(ex, n);
-        if (a && b) {
+        if (!both(n)) {
+          // I4(c)：只有一張量得到幾何，另一張同節段無法量測：照報（帶量得到那張的後綴），並列給醫師核對
+          const f = fs[n] ? a : b;
+          if (f) {
+            const view = fs[n] ? 'flexion' : 'extension';
+            listheses.push(during(f, view));
+            singleViewSlips.push({ segName: n, measuredIn: view, unmeasuredIn: view === 'flexion' ? 'extension' : 'flexion' });
+          }
+          continue;
+        }
+        if (a && b && a.direction === b.direction) {
           const f = Math.abs(a.percent) >= Math.abs(b.percent) ? a : b;
           listheses.push({ segName: n, text: listhesisText(f) + '.' });
+        } else if (a && b) {
+          // I2：兩張方向相反（例如 flexion 前滑、extension 後滑）→ 各一行、各帶後綴
+          listheses.push(during(a, 'flexion'), during(b, 'extension'));
         } else if (a || b) {
-          listheses.push({ segName: n, text: listhesisText(a || b) + `, during ${a ? 'flexion' : 'extension'}.` });
+          listheses.push(during(a || b, a ? 'flexion' : 'extension'));
         }
         if (!fixed.has(n)) {
           const diff = Math.round(Math.abs(fs[n].angleDeg - es[n].angleDeg) * 1e6) / 1e6;
@@ -935,7 +979,7 @@
       }
       const existing = SEG_ORDER.filter(n => (fx.existingSegments || []).includes(n) || (ex.existingSegments || []).includes(n));
       const allMeasurable = existing.length > 0 && existing.every(both);
-      return { listheses, hypermobility, allMeasurable };
+      return { listheses, hypermobility, allMeasurable, singleViewSlips };
     }
 
     function postopLines(q) {

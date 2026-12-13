@@ -156,3 +156,59 @@ test('lordosisFinding', () => {
   assert.equal(R.lordosisFinding(lordosisLevels(50)), 'hyper');
   assert.equal(R.lordosisFinding({}), null);
 });
+
+// ---------- I3：前後角點對調（相鄰終板軸向相反）----------
+
+const swapSup = v => ({ ...v, sup: { a: v.sup.p, p: v.sup.a } });
+
+test('axesOpposed：同向不算；夾角 > 60 度或反向算對調', () => {
+  const a = pt(0, 0), p = pt(40, 0);
+  assert.equal(R.axesOpposed(a, p, pt(0, 10), pt(40, 10)), false);
+  const at = (deg) => pt(40 - 40 * Math.cos(deg * Math.PI / 180), 10 - 40 * Math.sin(deg * Math.PI / 180));
+  assert.equal(R.axesOpposed(a, p, at(59), pt(40, 10)), false);
+  assert.equal(R.axesOpposed(a, p, at(61), pt(40, 10)), true);
+  assert.equal(R.axesOpposed(a, p, pt(40, 10), pt(0, 10)), true); // 前後對調 = 180 度
+  assert.equal(R.axesOpposed(a, p, pt(20, 0), pt(20, 50)), true); // 90 度：dot = 0
+  // 指定 maxDeg（lordosis 用 90 度：只擋 dot <= 0）
+  assert.equal(R.axesOpposed(a, p, at(70), pt(40, 10), 90), false);
+  assert.equal(R.axesOpposed(a, p, pt(40, 10), pt(0, 10), 90), true);
+});
+
+test('segmentGeometry：下節上終板前後對調（case10 型）→ null，不再算出 Grade 5 與 163 度', () => {
+  // 修正前：這組點算出 slip 105%（Grade 5）與 wedge angle 163 度
+  const { U, L } = segmentPair(-2, 17, 10);
+  const g0 = R.segmentGeometry(U, L);
+  near(g0.angleDeg, 17);
+  assert.equal(R.listhesisFinding('L5/S1', g0), null); // 正常方向：後滑 5%，視為誤差
+  const g = R.segmentGeometry(U, swapSup(L));
+  assert.equal(g, null);
+  assert.equal(R.listhesisFinding('L5/S1', g), null);
+  assert.equal(R.wedgeAngleFinding('L5/S1', g), null);
+  // 上節下終板對調同樣不算
+  const swapInf = v => ({ ...v, inf: { a: v.inf.p, p: v.inf.a } });
+  assert.equal(R.segmentGeometry(swapInf(U), L), null);
+  // 夾角 45 度（未超過 60）仍正常計算
+  const w = segmentPair(0, 45, 10);
+  near(R.segmentGeometry(w.U, w.L).angleDeg, 45);
+});
+
+test('vertebraHeights／fractureFinding：上下終板軸向相反 → null（不判骨折）', () => {
+  const v = body(0, 0, 30, 30);
+  assert.ok(R.vertebraHeights(v));
+  assert.equal(R.vertebraHeights(swapSup(v)), null);
+  // 近乎相反（對調後略傾斜）：修正前算出 Ha < 0 卻仍算「已評估」
+  const near180 = body(0, 0, 30, 30); near180.sup = { a: pt(40, 3), p: pt(0, 0) };
+  assert.equal(R.vertebraHeights(near180), null);
+  assert.equal(R.fractureFinding('L3', near180), null);
+  // 上終板傾斜 50 度仍可計算
+  const t = body(0, 0, 30, 30);
+  t.sup.a = pt(40 - 40 * Math.cos(50 * Math.PI / 180), -40 * Math.sin(50 * Math.PI / 180));
+  assert.ok(R.vertebraHeights(t));
+});
+
+test('lordosisFinding：T12 下終板前後對調 → null（不印 Hyperlordosis）', () => {
+  const lv = lordosisLevels(30);
+  const sw = { ...lv, T12: { inf: { a: lv.T12.inf.p, p: lv.T12.inf.a } } };
+  assert.equal(R.lordosisFinding(sw), null);
+  assert.equal(R.lordosisFinding(lordosisLevels(50)), 'hyper');
+});
