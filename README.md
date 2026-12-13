@@ -256,6 +256,9 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #    成本與表現（claude-opus-5-5，11 張調整集；關卡數字以排除 case04、case06 後的 9 張子集量測）：每張約 54 秒、約 0.19 美元；
 #    節段命名 5/9 正確、角點誤差中位數 19.5 px、角點 coverage 78.7%、104/216（約 48%）的角點誤差 ≤ 25 px。關卡未達標，醫師於 2026-12-13 接受此做法，
 #    所以輸出一律是「草稿」，節段命名與每個角點都要人工看過。第二階段裁切範圍於最後一次評估後加寬，尚未重新量測。
+#    限制：本機以 9 張影像比對「AI 角點」與「醫師角點」各自套用同一套規則所產生的報告，只有部分報告行一致：
+#    兩者相同 13 行、只出現在 AI 角點報告 13 行、只出現在醫師角點報告 40 行。這次比對的節段命名是用已知答案校正過的，
+#    而且是在最新一次裁切範圍調整之前跑的（實際使用時節段命名也可能出錯）。所以報告只是草稿，每一行所見都必須由醫師自行核對。
 #    首次在醫院電腦使用前：先開 ai-report-probe.html 一次，確認顯示 401（代表該電腦連得到 API；用假 key，不會產生費用）。
 #    驗證：node --test tests/spine_ai_api_client.test.js tests/spine_ai_pipeline_core.test.js tests/spine_ai_report_core.test.js tests/spine_ai_rules_core.test.js tests/spine_ai_ui_core.test.js
 #          CDP_PORT=9242 node tests/chrome_ai_report_smoke.mjs <chrome.exe> <暫存資料夾>        （mock Claude，真滑鼠操作的端到端）
