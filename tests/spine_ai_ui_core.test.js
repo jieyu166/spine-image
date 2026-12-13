@@ -1,0 +1,574 @@
+'use strict';
+
+// spine-ai-report.html 的 ui-core（頁面用的純函式：影像規劃、請求內容、needsManual、報告組裝）測試。
+// 期望值來自 llm_eval/run_two_stage.py 與 llm_eval/imaging.py（Python 參考實作）。
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const { extractScriptById } = require('./html_script_harness');
+
+const pagePath = path.join(__dirname, '..', 'spine-ai-report.html');
+const ctx = { module: { exports: {} } };
+vm.createContext(ctx);
+for (const id of ['pipeline-core', 'rules-core', 'report-core']) vm.runInContext(extractScriptById(pagePath, id), ctx);
+const P = vm.runInContext('PipelineCore', ctx);
+vm.runInContext(extractScriptById(pagePath, 'ui-core'), ctx);
+const U = ctx.module.exports;
+const prompts = JSON.parse(extractScriptById(pagePath, 'pipeline-prompts'));
+const plain = v => JSON.parse(JSON.stringify(v));
+const pt = (x, y) => ({ x, y });
+
+// ---------- 遮罩 ----------
+
+test('defaultMasksPx：相對座標轉原圖整數像素（起點 floor、終點 ceil，同 imaging.apply_masks）', () => {
+  assert.deepEqual(plain(U.defaultMasksPx(prompts.maskDefaults, 1240, 3408)), [
+    { x0: 0, y0: 0, x1: 372, y1: 205 },     // 0.06*3408 = 204.48 → ceil 205
+    { x0: 0, y0: 3237, x1: 372, y1: 3408 }, // 0.95*3408 = 3237.6 → floor 3237
+  ]);
+  assert.deepEqual(plain(U.defaultMasksPx([{ x0: 0.5, y0: 0.5, x1: 0.5, y1: 0.9 }], 100, 100)), []);
+});
+
+test('normalizeRect：任意拖曳方向 → 正規化、裁在影像內的整數框', () => {
+  assert.deepEqual(plain(U.normalizeRect(50.6, 80.2, 10.4, 20.9, 100, 100)), { x0: 10, y0: 20, x1: 51, y1: 81 });
+  assert.deepEqual(plain(U.normalizeRect(-5, -5, 500, 500, 100, 60)), { x0: 0, y0: 0, x1: 100, y1: 60 });
+  assert.equal(U.maskAt([{ x0: 0, y0: 0, x1: 10, y1: 10 }, { x0: 5, y0: 5, x1: 20, y1: 20 }], 7, 7), 1);
+  assert.equal(U.maskAt([{ x0: 0, y0: 0, x1: 10, y1: 10 }], 30, 30), -1);
+});
+
+// ---------- 影像規劃（尺寸、縮放、格線）----------
+
+test('stage1Plan：全景＋兩張錨點，box／zoom／輸出尺寸與 run_two_stage.stage1_images 相同', () => {
+  const cases = [
+    [1240, 3408, [['panorama', [0, 0, 1240, 3408], 0.755645161, [937, 2575], 200, false],
+      ['lumbosacral', [0, 1874, 1240, 3408], 1, [1240, 1534], 100, true],
+      ['thoracolumbar', [0, 0, 1240, 1534], 1, [1240, 1534], 100, true]]],
+    [1744, 3408, [['panorama', [0, 0, 1744, 3408], 0.755733945, [1318, 2575], 200, false],
+      ['lumbosacral', [0, 1874, 1744, 3408], 1, [1744, 1534], 100, true],
+      ['thoracolumbar', [0, 0, 1744, 1534], 1, [1744, 1534], 100, true]]],
+    [800, 600, [['panorama', [0, 0, 800, 600], 1, [800, 600], 200, false],
+      ['lumbosacral', [0, 330, 800, 600], 1, [800, 270], 100, true],
+      ['thoracolumbar', [0, 0, 800, 270], 1, [800, 270], 100, true]]],
+  ];
+  for (const [W, H, want] of cases) {
+    const plan = U.stage1Plan(W, H, prompts.anchorCrops);
+    assert.equal(plan.length, 3);
+    plan.forEach((p, i) => {
+      const [name, box, zoom, size, step, stretch] = want[i];
+      assert.equal(p.name, name);
+      assert.deepEqual(plain(p.box), box);
+      assert.ok(Math.abs(p.zoom - zoom) < 1e-8, `${W}x${H} ${name} zoom ${p.zoom}`);
+      assert.deepEqual([p.outW, p.outH], size);
+      assert.equal(p.step, step);
+      assert.equal(p.stretch, stretch);
+      assert.ok(U.fitsApi(p.outW, p.outH));
+    });
+  }
+});
+
+test('stage2Plan：每個 crop 的 zoom 與輸出尺寸同 run_two_stage.stage2_images', () => {
+  const bodies = [];
+  for (let i = 0; i < 8; i++) bodies.push({ index: i, bbox: [400, 100 + i * 120, 600, 200 + i * 120] });
+  const boxes = P.stage2CropBoxes(bodies, 1240, 3408);
+  const plan = U.stage2Plan(boxes);
+  assert.equal(plan.length, boxes.length);
+  assert.deepEqual(plain(plan.slice(0, 3).map(p => [p.name, p.box, p.zoom, p.outW, p.outH, p.step, p.stretch])), [
+    ['crop_top', [300, 50, 700, 150], 2, 800, 200, 25, true],
+    ['crop_0-1', [300, 150, 700, 270], 2, 800, 240, 25, true],
+    ['crop_1-2', [300, 270, 700, 390], 2, 800, 240, 25, true],
+  ]);
+  assert.equal(plan[1].crop.key, '0-1');
+});
+
+test('stage2Plan：大 crop 受 1400 長邊與 API 上限夾住；寬或高為 0 時拋錯', () => {
+  const [p] = U.stage2Plan([{ key: 'top', upperIndex: null, lowerIndex: 0, box: [0, 0, 1000, 2800] }]);
+  assert.ok(p.zoom <= 0.5 + 1e-12);
+  assert.ok(U.fitsApi(p.outW, p.outH));
+  assert.throws(() => U.stage2Plan([{ key: '0-1', upperIndex: 0, lowerIndex: 1, box: [10, 10, 10, 50] }]), /0-1/);
+});
+
+test('renderSize／gridTicks／gridFontSize 同 imaging.render_grid', () => {
+  assert.deepEqual(plain(U.renderSize([0, 0, 1240, 3408], 2575 / 3408)), [936, 2575]);
+  assert.deepEqual(plain(U.renderSize([10, 10, 20, 20], 0.01)), [1, 1]);
+  assert.deepEqual(plain(U.gridTicks(0, 1240, 200)), [200, 400, 600, 800, 1000, 1200]);
+  assert.deepEqual(plain(U.gridTicks(300, 400, 25)), [325, 350, 375]); // 起點剛好在格線上不畫
+  assert.deepEqual(plain(U.gridTicks(310, 360, 25)), [325, 350]);
+  assert.equal(U.gridFontSize(25, 2, 2), 15);     // round(15.0)
+  assert.equal(U.gridFontSize(200, 0.7556, 0.7556), 22); // 上限 22
+  assert.equal(U.gridFontSize(25, 1, 1), 11);     // round(7.5)=8 → 下限 11
+  assert.equal(U.gridFontSize(50, 1, 1), 15);     // round(15.0)
+  assert.equal(U.gridFontSize(25, 1.7, 1.7), 13); // round(12.75)
+});
+
+test('fitsApi 與 Python fits_api 相同', () => {
+  assert.equal(U.fitsApi(1240, 3408), false);
+  assert.equal(U.fitsApi(937, 2575), true);
+  assert.equal(U.fitsApi(2576, 100), true);
+  assert.equal(U.fitsApi(2577, 100), false);
+});
+
+// ---------- contrast stretch ----------
+
+test('luma：PIL convert("L") 的 ITU-R 601 整數公式', () => {
+  assert.equal(U.luma(100, 100, 100), 100);
+  assert.equal(U.luma(255, 255, 255), 255);
+  assert.equal(U.luma(255, 0, 0), 76);
+  assert.equal(U.luma(0, 255, 0), 150);
+  assert.equal(U.luma(0, 0, 255), 29);
+});
+
+test('stretchLut：與 numpy 版 contrast_stretch 逐值相同（> 0 像素算百分位、不足 1% 用全部、平坦回 null）', () => {
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'contrast_stretch_cases.json'), 'utf8'));
+  for (const c of fx.cases) {
+    const lut = U.stretchLut(c.hist);
+    if (c.flat) { assert.equal(lut, null, c.name); continue; }
+    for (const [k, v] of Object.entries(c.lut)) assert.equal(lut[Number(k)], v, `${c.name} gray ${k}`);
+  }
+});
+
+test('percentileFromHist：numpy 線性內插', () => {
+  const hist = new Array(256).fill(0);
+  hist[10] = 1; hist[20] = 1; hist[30] = 1; hist[40] = 1;
+  assert.equal(U.percentileFromHist(hist, 0, 50), 25);
+  assert.ok(Math.abs(U.percentileFromHist(hist, 0, 1) - 10.3) < 1e-9);
+  assert.ok(Math.abs(U.percentileFromHist(hist, 0, 99) - 39.7) < 1e-9);
+  assert.equal(U.percentileFromHist(hist, 15, 50), 30); // 只看 >= 15 的值：20,30,40
+});
+
+// ---------- 請求內容 ----------
+
+test('imageBlock：base64 PNG + oversized_image error', () => {
+  assert.deepEqual(plain(U.imageBlock('QUJD')), { type: 'image',
+    source: { type: 'base64', media_type: 'image/png', data: 'QUJD' }, transformations: { oversized_image: 'error' } });
+});
+
+test('stage2CropText 與 run_two_stage.crop_text 逐字相同', () => {
+  assert.equal(U.stage2CropText({ key: 'top', upperIndex: null, lowerIndex: 0, box: [300, 50, 700, 150] }, 'left'),
+    'Crop top: superior endplate of body 0. Original-image pixel range x 300-700, y 50-150. Anterior is on the left side of the image.');
+  assert.equal(U.stage2CropText({ key: '0-1', upperIndex: 0, lowerIndex: 1, box: [300, 150, 700, 270] }, 'right'),
+    'Crop 0-1: inferior endplate of body 0 and superior endplate of body 1. Original-image pixel range x 300-700, y 150-270. Anterior is on the right side of the image.');
+});
+
+test('buildStage1Content：全景 → 腰薦 → 胸腰，最後是 user 文字', () => {
+  const c = plain(U.buildStage1Content(['P', 'L', 'T'], prompts.stage1.user));
+  assert.deepEqual(c.map(b => b.type), ['image', 'image', 'image', 'text']);
+  assert.deepEqual(c.slice(0, 3).map(b => b.source.data), ['P', 'L', 'T']);
+  assert.equal(c[3].text, prompts.stage1.user);
+  assert.throws(() => U.buildStage1Content(['P', 'L'], 'x'));
+});
+
+test('buildStage2Content：user 文字在前，每張 crop 先文字後影像；anterior 只有 right／left', () => {
+  const crops = [{ key: 'top', upperIndex: null, lowerIndex: 0, box: [1, 2, 3, 4] },
+    { key: '0-1', upperIndex: 0, lowerIndex: 1, box: [5, 6, 7, 8] }];
+  const c = plain(U.buildStage2Content(prompts.stage2.user, crops.map((crop, i) => ({ crop, b64: 'B' + i })), 'right'));
+  assert.deepEqual(c.map(b => b.type), ['text', 'text', 'image', 'text', 'image']);
+  assert.equal(c[0].text, prompts.stage2.user);
+  assert.match(c[1].text, /^Crop top: .* Anterior is on the right side/);
+  assert.equal(c[2].source.data, 'B0');
+  assert.match(c[3].text, /^Crop 0-1: /);
+  const c2 = plain(U.buildStage2Content('u', [{ crop: crops[0], b64: 'x' }], 'weird'));
+  assert.match(c2[1].text, /left side/);
+});
+
+test('stageParams：effort／system／schema 來自 prompts，max_tokens 第 1 階段 32000、第 2 階段 16000', () => {
+  const s1 = U.stageParams(prompts, 'stage1', 'claude-sonnet-5-5', ['c']);
+  assert.equal(s1.model, 'claude-sonnet-5-5');
+  assert.equal(s1.effort, prompts.effort.stage1);
+  assert.equal(s1.system, prompts.stage1.system);
+  assert.equal(s1.schema, prompts.stage1.schema);
+  assert.equal(s1.maxTokens, 32000);
+  assert.equal(U.stageParams(prompts, 'stage2', 'claude-opus-5-5', []).maxTokens, 16000);
+  assert.equal(U.DEFAULT_MODEL, 'claude-opus-5-5');
+  assert.deepEqual(plain(U.MODELS.map(m => m.id)), ['claude-opus-5-5', 'claude-sonnet-5-5']);
+});
+
+// ---------- 椎體、命名、needsManual、報告 ----------
+
+// 10 節矩形椎體，前方朝左；index 7 = S1（T11..S2）
+function makeBodies(n = 10) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const y = 100 + i * 70;
+    out.push({ index: i, bbox: [400, y, 440, y + 50],
+      sup: { a: pt(400, y), p: pt(440, y) }, inf: { a: pt(400, y + 50), p: pt(440, y + 50) }, uncertain: [] });
+  }
+  return out;
+}
+const QUAL = { spondylosis: true, facetArthrosis: 'none', baastrup: false, boneDensity: 'normal',
+  degenerativeEndplateChange: false, hardware: [{ description: 'interbody cage', bodyIndices: [5, 6] }],
+  vertebroplastyBodyIndices: [3], aorticCalcification: false, otherIncidental: [] };
+
+test('requiredCorners：T12 只要下終板、S1 只要上終板、L1–L5 四角', () => {
+  assert.deepEqual(plain(U.requiredCorners('T12')), [['inf', 'a'], ['inf', 'p']]);
+  assert.deepEqual(plain(U.requiredCorners('S1')), [['sup', 'a'], ['sup', 'p']]);
+  assert.equal(U.requiredCorners('L3').length, 4);
+  assert.deepEqual(plain(U.requiredCorners('T11')), []);
+});
+
+test('computeNeedsManual：必要角點有 null 的節段名（依 T12→S1 排序）', () => {
+  const b = makeBodies();
+  const labels = P.assignLabels(b.length, 7, 'S1');
+  b[4].sup.p = null;            // L3
+  b[7].inf.a = null;            // S1 下終板不需要
+  b[1].sup.a = null;            // T12 上終板不需要
+  b[0].inf.a = null;            // T11 不在報告範圍
+  b[6].inf.p = null;            // L5
+  assert.deepEqual(plain(U.computeNeedsManual(P.toLevels(b, labels))), ['L3', 'L5']);
+  b[1].inf.p = null;
+  b[7].sup.a = null;
+  assert.deepEqual(plain(U.computeNeedsManual(P.toLevels(b, labels))), ['T12', 'L3', 'L5', 'S1']);
+});
+
+test('qualitativeToLevels：bodyIndices → 節段名；null 名稱與超出範圍的 index 丟掉；instrumentedLevels 為 hardware 聯集', () => {
+  const labels = P.assignLabels(10, 7, 'S1');
+  const { qualitative, instrumentedLevels } = U.qualitativeToLevels(QUAL, labels);
+  assert.deepEqual(plain(qualitative.hardware), [{ description: 'interbody cage', levels: ['L4', 'L5'] }]);
+  assert.deepEqual(plain(qualitative.vertebroplastyLevels), ['L2']);
+  assert.equal(qualitative.spondylosis, true);
+  assert.ok(!('vertebroplastyBodyIndices' in qualitative));
+  assert.deepEqual(plain(instrumentedLevels), ['L4', 'L5']);
+  // 改名後跟著平移
+  const shifted = U.qualitativeToLevels(QUAL, P.assignLabels(10, 6, 'S1'));
+  assert.deepEqual(plain(shifted.qualitative.hardware[0].levels), ['L5', 'S1']);
+  // 超出 LABEL_ORDER（null）與不存在的 index
+  const odd = U.qualitativeToLevels({ ...QUAL, hardware: [{ description: 'x', bodyIndices: [0, 42, -1] }],
+    vertebroplastyBodyIndices: [99] }, P.assignLabels(10, 9, 'L4'));
+  assert.deepEqual(plain(odd.qualitative.hardware), [{ description: 'x', levels: [] }]);
+  assert.deepEqual(plain(odd.qualitative.vertebroplastyLevels), []);
+  assert.deepEqual(plain(U.qualitativeToLevels(null, labels).qualitative.hardware), []);
+});
+
+test('mergeQualitative：布林取 OR、骨密度取較嚴重、facet 取較廣、清單聯集去重', () => {
+  const a = { spondylosis: false, facetArthrosis: 'lowerLumbar', baastrup: false, boneDensity: 'diminished',
+    degenerativeEndplateChange: true, hardware: [{ description: 'interbody cage', levels: ['L4', 'L5'] }],
+    vertebroplastyLevels: ['L2'], aorticCalcification: false, otherIncidental: ['Cholelithiasis'] };
+  const b = { spondylosis: true, facetArthrosis: 'none', baastrup: true, boneDensity: 'osteopenic',
+    degenerativeEndplateChange: false, hardware: [{ description: 'Interbody cage', levels: ['L5', 'S1'] }],
+    vertebroplastyLevels: ['L2', 'L3'], aorticCalcification: true, otherIncidental: ['cholelithiasis.', 'Renal stone'] };
+  const m = plain(U.mergeQualitative([a, b]));
+  assert.equal(m.spondylosis, true);
+  assert.equal(m.baastrup, true);
+  assert.equal(m.degenerativeEndplateChange, true);
+  assert.equal(m.aorticCalcification, true);
+  assert.equal(m.boneDensity, 'osteopenic');
+  assert.equal(m.facetArthrosis, 'lowerLumbar');
+  assert.deepEqual(m.hardware, [{ description: 'interbody cage', levels: ['L4', 'L5', 'S1'] }]);
+  assert.deepEqual(m.vertebroplastyLevels, ['L2', 'L3']);
+  assert.deepEqual(m.otherIncidental, ['Cholelithiasis', 'Renal stone']);
+  assert.equal(U.mergeQualitative([{ ...a, facetArthrosis: 'lumbar' }, b]).facetArthrosis, 'lumbar');
+  assert.deepEqual(plain(U.mergeQualitative([a])), plain(a));
+});
+
+test('composeReport（單張）：無缺點時有 No definite compression fracture；缺點時沒有且回報 needsManual', () => {
+  const b = makeBodies();
+  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(b.length, 7, 'S1'), stage1: { qualitative: QUAL } };
+  const r = U.composeReport({ mode: 'single', images: [img] });
+  const lines = r.text.split('\n');
+  assert.equal(lines[0], 'L-S Spine (Lat.):');
+  assert.ok(lines.includes('No definite compression fracture.'));
+  assert.ok(lines.includes('Status post L2 vertebroplasty.'));
+  assert.ok(lines.includes('Status post L4-L5 interbody cage.'));
+  assert.ok(lines.includes('Spondylosis of spine.'));
+  assert.deepEqual(plain(r.needsManual), [[]]);
+  b[3].sup.a = null; // L2
+  const r2 = U.composeReport({ mode: 'single', images: [img] });
+  assert.ok(!r2.text.includes('No definite compression fracture.'));
+  assert.deepEqual(plain(r2.needsManual), [['L2']]);
+});
+
+test('composeReport：改名只改 labels，點位不動，報告跟著換節段名', () => {
+  const b = makeBodies();
+  const before = JSON.stringify(b);
+  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(b.length, 6, 'S1'), stage1: { qualitative: QUAL } };
+  const r = U.composeReport({ mode: 'single', images: [img] });
+  assert.ok(r.text.includes('Status post L3 vertebroplasty.'));
+  assert.ok(r.text.includes('Status post L5-S1 interbody cage.'));
+  assert.equal(JSON.stringify(b), before);
+});
+
+test('composeReport（兩張）：dynamic 標題、qualitative 合併', () => {
+  const f = { role: 'flexion', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: { ...QUAL, aorticCalcification: true } } };
+  const e = { role: 'extension', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: QUAL } };
+  const r = U.composeReport({ mode: 'dynamic', images: [f, e] });
+  const lines = r.text.split('\n');
+  assert.equal(lines[0], 'L-S Spine (Flex.+Ext.):');
+  assert.ok(lines.includes('No obvious hypermobility.'));
+  assert.ok(lines.includes('Intimal calcification of aorta.'));
+  assert.deepEqual(plain(r.analyses.map(a => a.mode)), ['flexion', 'extension']);
+});
+
+test('allConfirmed：每張都已完成且已確認節數', () => {
+  assert.equal(U.allConfirmed([]), false);
+  assert.equal(U.allConfirmed([{ status: 'done', confirmed: true }]), true);
+  assert.equal(U.allConfirmed([{ status: 'done', confirmed: true }, { status: 'done', confirmed: false }]), false);
+  assert.equal(U.allConfirmed([{ status: 'failed', confirmed: true }]), false);
+});
+
+test('buildExport：v2.3 帶 imageInfo、醫師確認時間、hardware 註記，點位不含中點', () => {
+  const b = makeBodies();
+  const info = { filename: 'x.png', width: 1240, height: 3408, size: 1, lastModified: 2, sha256: 'a', pixelSha256: 'b', pixelHashMethod: 'r-channel-v1' };
+  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: QUAL },
+    imageInfo: info, confirmed: true, confirmedAt: '2026-12-13T00:00:00.000Z' };
+  img.model = 'claude-opus-5-5';
+  img.calls = [{ stage: 'stage1', model: 'claude-opus-5-5' }, { stage: 'stage2', model: 'claude-opus-5-5' }];
+  const d = plain(U.buildExport(img, '2026-12-13T01:00:00.000Z'));
+  assert.equal(d.version, '2.3');
+  assert.deepEqual(d.imageInfo, info);
+  assert.equal(d.annotationReview.physicianReviewed, true);
+  assert.equal(d.annotationReview.reviewedAt, '2026-12-13T00:00:00.000Z');
+  assert.equal(d.annotationReview.method, 'Claude two-stage (claude-opus-5-5)');
+  assert.equal(d.caseFlags.hasImplant, true);
+  assert.equal(d.caseFlags.implantNote, 'interbody cage');
+  assert.deepEqual(d.vertebrae.map(v => v.name), ['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1']);
+  assert.ok(d.vertebrae.every(v => v.hasMiddlePoints === false));
+  assert.equal(d.exportDate, '2026-12-13T01:00:00.000Z');
+  assert.deepEqual(d.annotationReview.servedModels, ['claude-opus-5-5']);
+});
+
+test('buildExport：method 取該張影像自己的 im.model；servedModels 記錄實際回應的模型（含備援）', () => {
+  const img = { role: 'flexion', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: QUAL },
+    imageInfo: null, confirmed: true, confirmedAt: 't', model: 'claude-sonnet-5-5',
+    calls: [{ stage: 'stage1', model: 'claude-sonnet-5-5' }, { stage: 'stage2', model: 'claude-sonnet-5' }] };
+  const d = plain(U.buildExport(img, 'now'));
+  assert.equal(d.annotationReview.method, 'Claude two-stage (claude-sonnet-5-5)');
+  assert.deepEqual(d.annotationReview.servedModels, ['claude-sonnet-5-5', 'claude-sonnet-5']);
+});
+
+test('otherServedModels：只列出與該張要求模型不同的實際回應模型', () => {
+  assert.deepEqual(plain(U.otherServedModels({ model: 'claude-opus-5-5',
+    calls: [{ model: 'claude-opus-5-5' }, { model: 'claude-opus-5' }, { model: 'claude-opus-5' }, { model: null }] })), ['claude-opus-5']);
+  assert.deepEqual(plain(U.otherServedModels({ model: 'claude-sonnet-5-5', calls: [{ model: 'claude-sonnet-5-5' }] })), []);
+  assert.deepEqual(plain(U.otherServedModels({ calls: [] })), []);
+  assert.deepEqual(plain(U.servedModels([{ model: 'a' }, { model: 'b' }, { model: 'a' }, {}])), ['a', 'b']);
+});
+
+// ---------- R21a：遮罩覆蓋 ----------
+
+test('maskCoverage：預設區域被完整覆蓋才算 complete（多個遮罩拼起來也可以）', () => {
+  const W = 1000, H = 2000, defs = prompts.maskDefaults;
+  const dflt = U.defaultMasksPx(defs, W, H);
+  assert.deepEqual(plain(U.maskCoverage(dflt, defs, W, H)), { complete: true, uncovered: [] });
+  // 刪掉左下
+  assert.deepEqual(plain(U.maskCoverage([dflt[0]], defs, W, H)), { complete: false, uncovered: [1] });
+  // 縮小左上
+  const shrunk = [{ ...dflt[0], x1: dflt[0].x1 - 1 }, dflt[1]];
+  assert.deepEqual(plain(U.maskCoverage(shrunk, defs, W, H)), { complete: false, uncovered: [0] });
+  // 兩塊拼起來覆蓋左上、再加更大的一塊蓋住左下
+  const a = dflt[0];
+  const pieces = [{ x0: 0, y0: 0, x1: 150, y1: a.y1 }, { x0: 150, y0: 0, x1: a.x1, y1: a.y1 }, { x0: 0, y0: 1500, x1: 1000, y1: 2000 }];
+  assert.deepEqual(plain(U.maskCoverage(pieces, defs, W, H)), { complete: true, uncovered: [] });
+  // 拼起來中間留一條縫
+  const gap = [{ x0: 0, y0: 0, x1: 150, y1: a.y1 }, { x0: 151, y0: 0, x1: a.x1, y1: a.y1 }, dflt[1]];
+  assert.deepEqual(plain(U.maskCoverage(gap, defs, W, H)), { complete: false, uncovered: [0] });
+  assert.deepEqual(plain(U.maskCoverage([], defs, W, H)), { complete: false, uncovered: [0, 1] });
+  assert.equal(U.MASK_CONFIRM_TEXT, '遮罩未完整覆蓋預設的病歷號／日期區域，仍要送出嗎？');
+});
+
+// ---------- R21b：醫師改過的報告不可被默默清掉 ----------
+
+test('reportView：未確認且沒改過 → 清空唯讀；確認後產生報告', () => {
+  assert.deepEqual(plain(U.reportView({ ready: false, dirty: false, currentText: 'x', generatedText: null })),
+    { text: '', readOnly: true, dirty: false, carried: false, notice: 'none', showRegen: false, showKeep: false, copyEnabled: false, exportEnabled: false });
+  assert.deepEqual(plain(U.reportView({ ready: true, dirty: false, currentText: '', generatedText: 'R' })),
+    { text: 'R', readOnly: false, dirty: false, carried: false, notice: 'none', showRegen: false, showKeep: false, copyEnabled: true, exportEnabled: true });
+});
+
+test('reportView：已確認且醫師改過、與重算結果不同 → 保留文字並提示可重新產生', () => {
+  assert.deepEqual(plain(U.reportView({ ready: true, dirty: true, currentText: 'edited', generatedText: 'R2' })),
+    { text: 'edited', readOnly: false, dirty: true, carried: false, notice: 'changed', showRegen: true, showKeep: false, copyEnabled: true, exportEnabled: true });
+  // 改過但剛好與重算結果相同 → 不再算手動修改
+  assert.equal(U.reportView({ ready: true, dirty: true, currentText: 'R2', generatedText: 'R2' }).dirty, false);
+});
+
+test('reportView：閘門關閉（取消確認、改名、重試）時醫師改過的報告保留，標示可能過時，仍不可複製匯出', () => {
+  const v = plain(U.reportView({ ready: false, dirty: true, currentText: 'edited', generatedText: null }));
+  assert.deepEqual(v, { text: 'edited', readOnly: false, dirty: true, carried: false, notice: 'outdated', showRegen: false, showKeep: false, copyEnabled: false, exportEnabled: false });
+  // 重新確認後：仍保留手動文字，提示可重新產生
+  const v2 = plain(U.reportView({ ready: true, dirty: v.dirty, currentText: v.text, generatedText: 'R3' }));
+  assert.equal(v2.text, 'edited');
+  assert.equal(v2.showRegen, true);
+  // 醫師把文字清空：視為沒有需要保留的內容
+  assert.equal(U.reportView({ ready: false, dirty: true, currentText: '  \n', generatedText: null }).dirty, false);
+});
+
+// ---------- C1：換影像／換模式／整批重跑時，上一份手動修改的報告 ----------
+
+test('studyChangeReport：沒有手動修改 → 不詢問', () => {
+  let asked = 0;
+  const ask = () => { asked++; return true; };
+  assert.deepEqual(plain(U.studyChangeReport({ dirty: false, carried: false, currentText: 'R' }, ask)),
+    { asked: false, discard: false, dirty: false, carried: false });
+  // dirty 但文字是空的：沒有東西要保留
+  assert.deepEqual(plain(U.studyChangeReport({ dirty: true, carried: false, currentText: ' \n' }, ask)),
+    { asked: false, discard: true, dirty: false, carried: false });
+  assert.equal(asked, 0);
+});
+
+test('studyChangeReport：有手動修改 → confirm；確定＝清除，取消＝保留但標成上一份（carried）', () => {
+  const msgs = [];
+  const yes = U.studyChangeReport({ dirty: true, carried: false, currentText: 'edited A' }, m => { msgs.push(m); return true; });
+  assert.deepEqual(plain(yes), { asked: true, discard: true, dirty: false, carried: false });
+  assert.equal(msgs[0], U.REPORT_DISCARD_TEXT);
+  assert.ok(/清除上一份手動修改的報告/.test(U.REPORT_DISCARD_TEXT));
+  const no = U.studyChangeReport({ dirty: true, carried: false, currentText: 'edited A' }, () => false);
+  assert.deepEqual(plain(no), { asked: true, discard: false, dirty: true, carried: true });
+  // 已經是 carried 的再換一次影像：再問一次
+  let n = 0;
+  U.studyChangeReport({ dirty: true, carried: true, currentText: 'edited A' }, () => { n++; return false; });
+  assert.equal(n, 1);
+});
+
+test('reportView：carried（上一份檢查的手動報告）→ 不論是否確認都不可複製匯出；確認後可重新產生或明確保留', () => {
+  const before = plain(U.reportView({ ready: false, dirty: true, carried: true, currentText: 'edited A', generatedText: null }));
+  assert.deepEqual(before, { text: 'edited A', readOnly: false, dirty: true, carried: true, notice: 'carried', showRegen: false, showKeep: false, copyEnabled: false, exportEnabled: false });
+  const after = plain(U.reportView({ ready: true, dirty: true, carried: true, currentText: 'edited A', generatedText: 'R(B)' }));
+  assert.deepEqual(after, { text: 'edited A', readOnly: false, dirty: true, carried: true, notice: 'carried', showRegen: true, showKeep: true, copyEnabled: false, exportEnabled: false });
+  // 醫師繼續打字：仍是 carried
+  assert.equal(U.reportView({ ready: true, dirty: true, carried: true, currentText: 'edited A + more', generatedText: 'R(B)' }).copyEnabled, false);
+  // 按「保留為本次報告」（carried=false）→ 一般的手動修改狀態，可複製
+  const kept = plain(U.reportView({ ready: true, dirty: true, carried: false, currentText: 'edited A', generatedText: 'R(B)' }));
+  assert.equal(kept.notice, 'changed');
+  assert.equal(kept.copyEnabled, true);
+  // 按「重新產生報告」（dirty=false、carried=false）→ 本次檢查的報告
+  const regen = plain(U.reportView({ ready: true, dirty: false, carried: false, currentText: 'edited A', generatedText: 'R(B)' }));
+  assert.equal(regen.text, 'R(B)');
+  assert.equal(regen.copyEnabled, true);
+  // 文字清空不解除 carried；再復原（Ctrl+Z）回上一份文字仍不可複製
+  const emptied = plain(U.reportView({ ready: true, dirty: true, carried: true, currentText: '', generatedText: 'R(B)' }));
+  assert.equal(emptied.carried, true);
+  assert.equal(emptied.copyEnabled, false);
+  const undone = plain(U.reportView({ ready: true, dirty: emptied.dirty, carried: emptied.carried, currentText: 'edited A', generatedText: 'R(B)' }));
+  assert.equal(undone.carried, true);
+  assert.equal(undone.copyEnabled, false);
+  assert.equal(U.reportView({ ready: false, dirty: true, carried: true, currentText: '', generatedText: null }).carried, true);
+  // 文字剛好等於本次產生的報告 → 不再算 carried
+  assert.equal(U.reportView({ ready: true, dirty: true, carried: true, currentText: 'R(B)', generatedText: 'R(B)' }).copyEnabled, true);
+});
+
+test('baseName：去掉副檔名與路徑', () => {
+  assert.equal(U.baseName('C:\\a\\b\\img01.PNG'), 'img01');
+  assert.equal(U.baseName('scan.v2.jpg'), 'scan.v2');
+  assert.equal(U.baseName(''), 'spine');
+  assert.equal(U.baseName(null), 'spine');
+});
+
+// ---------- 點選 ----------
+
+test('nearestCorner：最近的角點（含 null 略過）且在距離內', () => {
+  const b = makeBodies(3);
+  b[1].sup.a = null;
+  assert.deepEqual(plain(U.nearestCorner(b, 441, 172, 5)), { pos: 1, end: 'sup', side: 'p', dist: Math.hypot(1, 2) });
+  assert.equal(U.nearestCorner(b, 401, 171, 2), null); // sup.a 是 null，其他點太遠
+  assert.equal(U.nearestCorner(b, 1000, 1000, 5), null);
+});
+
+test('bodyAt：點在 bbox 內時回傳該節（重疊時取中心最近）', () => {
+  const b = makeBodies(3);
+  assert.equal(U.bodyAt(b, 420, 190), 1);
+  assert.equal(U.bodyAt(b, 10, 10), -1);
+  b[2].bbox = [400, 160, 440, 260]; // 與第 1 節重疊
+  assert.equal(U.bodyAt(b, 420, 215), 2);
+  assert.equal(U.bodyAt(b, 420, 180), 1);
+});
+
+// ---------- I4：缺節段、需人工、方向不合理、未評估：報告旁的清單 ----------
+
+test('missingLevels：L1–L5 與 S1 中整節不存在的節段', () => {
+  const b = makeBodies();
+  assert.deepEqual(plain(U.missingLevels(P.toLevels(b, P.assignLabels(b.length, 7, 'S1')))), []);
+  // 只有 7 節、最下面那節叫 L5 → 缺 S1
+  assert.deepEqual(plain(U.missingLevels(P.toLevels(b.slice(0, 7), P.assignLabels(7, 6, 'L5')))), ['S1']);
+  assert.deepEqual(plain(U.missingLevels(P.toLevels(b.slice(0, 4), P.assignLabels(4, 3, 'L2')))), ['L3', 'L4', 'L5', 'S1']);
+  assert.deepEqual(plain(U.missingLevels(null)), ['L1', 'L2', 'L3', 'L4', 'L5', 'S1']);
+});
+
+test('composeReport：全部齊全時 unchecked 為空，gate 為 ok', () => {
+  const b = makeBodies();
+  const r = U.composeReport({ mode: 'single', images: [{ role: 'neutral', bodies: b, labels: P.assignLabels(b.length, 7, 'S1'), stage1: { qualitative: QUAL } }] });
+  assert.deepEqual(plain(r.unchecked), []);
+  assert.equal(U.reportGateClass(true, r.unchecked), 'ok');
+  assert.equal(U.reportGateClass(false, r.unchecked), 'warn');
+});
+
+test('composeReport：缺 S1、需人工 L4 → unchecked 列出（含未評估節段），gate 不是 ok', () => {
+  const b = makeBodies(8);
+  b[6].inf.p = null; // index 6 = L4（index 7 叫 L5）
+  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(8, 7, 'L5'), stage1: { qualitative: QUAL } };
+  const r = U.composeReport({ mode: 'single', images: [img] });
+  const t = r.unchecked.join('\n');
+  assert.ok(/缺少 S1/.test(t), t);
+  assert.ok(/需人工補點 L4/.test(t), t);
+  assert.ok(/未評估的椎體 L4/.test(t), t);
+  assert.ok(/未評估的椎間節段 L3\/4、L4\/5、L5\/S1/.test(t), t); // 需人工的 L4 相鄰節段都不判
+  assert.equal(U.reportGateClass(true, r.unchecked), 'warn');
+  assert.ok(!r.text.includes('No definite compression fracture.')); // R19 維持
+});
+
+test('composeReport：前後角點對調的節段列在 unchecked，報告沒有該節段所見', () => {
+  const b = makeBodies();
+  const labels = P.assignLabels(b.length, 7, 'S1');
+  b[7].sup = { a: b[7].sup.p, p: { x: b[7].sup.a.x, y: b[7].sup.a.y + 2 } }; // S1 上終板前後對調
+  b[6].inf.p.x += 2; // L5 往後一點：修正前會算出 > 100% 前滑
+  const r = U.composeReport({ mode: 'single', images: [{ role: 'neutral', bodies: b, labels, stage1: { qualitative: QUAL } }] });
+  assert.ok(/前後角點方向不合理.*L5\/S1/.test(r.unchecked.join('\n')), r.unchecked.join('\n'));
+  assert.ok(!/L5 on S1|L5\/S1 wedge/.test(r.text), r.text);
+});
+
+test('composeReport（兩張）：滑脫只在 flexion 量得到 → 報告帶 flexion 後綴，unchecked 說明 extension 無法量測', () => {
+  const f = makeBodies(), e = makeBodies();
+  for (let i = 0; i <= 4; i++) for (const end of ['sup', 'inf']) for (const s of ['a', 'p']) f[i][end][s].x -= 6; // L3（index 4）以上前滑 6 px（15%）
+  e[5].sup.a = null; // extension 的 L4 缺點
+  const labels = P.assignLabels(10, 7, 'S1');
+  const r = U.composeReport({ mode: 'dynamic', images: [
+    { role: 'flexion', bodies: f, labels, stage1: { qualitative: QUAL } },
+    { role: 'extension', bodies: e, labels, stage1: { qualitative: QUAL } }] });
+  assert.ok(r.text.includes('Grade 1 spondylolisthesis of L3 on L4, during flexion.'), r.text);
+  const t = r.unchecked.join('\n');
+  assert.ok(/L3\/4：滑脫只在 Flexion 量得到；Extension 同節段無法量測/.test(t), t);
+  assert.ok(/Extension：需人工補點 L4/.test(t), t);
+});
+
+// ---------- I1：startRun 的防呆（純函式部分）----------
+
+test('runStartCheck：執行中 → noop（第二次點擊不做事）；影像不齊 → 錯誤；齊全 → ok', () => {
+  assert.deepEqual(plain(U.runStartCheck({ running: true, mode: 'single', count: 1 })), { action: 'noop' });
+  assert.deepEqual(plain(U.runStartCheck({ running: true, mode: 'dynamic', count: 0 })), { action: 'noop' });
+  assert.equal(U.runStartCheck({ running: false, mode: 'single', count: 0 }).action, 'error');
+  assert.match(U.runStartCheck({ running: false, mode: 'dynamic', count: 1 }).userMessage, /flexion 與 extension/);
+  assert.deepEqual(plain(U.runStartCheck({ running: false, mode: 'dynamic', count: 2 })), { action: 'ok' });
+  assert.deepEqual(plain(U.runStartCheck({ running: false, mode: 'single', count: 1 })), { action: 'ok' });
+});
+
+test('maskCheck／needsMaskReconfirm：makeClient 之後重新檢查遮罩，有新的缺口或遮罩變動才再問', () => {
+  const W = 1240, H = 3408;
+  const full = U.defaultMasksPx(prompts.maskDefaults, W, H);
+  const list = [{ masks: full, W, H }];
+  const ok = U.maskCheck(list, [0], prompts.maskDefaults);
+  assert.deepEqual(plain(ok.uncovered), []);
+  // 等待期間沒變 → 不問
+  assert.equal(U.needsMaskReconfirm(ok, U.maskCheck(list, [0], prompts.maskDefaults)), false);
+  // 等待期間刪掉一塊遮罩 → 要問
+  const deleted = [{ masks: full.slice(0, 1), W, H }];
+  const after = U.maskCheck(deleted, [0], prompts.maskDefaults);
+  assert.deepEqual(plain(after.uncovered), [0]);
+  assert.equal(U.needsMaskReconfirm(ok, after), true);
+  // 一開始就不完整且醫師已確認，等待期間沒變 → 不再問
+  assert.equal(U.needsMaskReconfirm(after, U.maskCheck(deleted, [0], prompts.maskDefaults)), false);
+  // 一開始不完整、醫師已確認，等待期間又縮小 → 再問
+  const shrunk = [{ masks: [{ ...full[0], x1: 10 }], W, H }];
+  assert.equal(U.needsMaskReconfirm(after, U.maskCheck(shrunk, [0], prompts.maskDefaults)), true);
+  // 等待期間補好遮罩 → 不問
+  assert.equal(U.needsMaskReconfirm(after, ok), false);
+});
+
+test('stage2ResultFields：寫入新的第 2 階段結果時一律清除節數確認', () => {
+  const b = makeBodies(9);
+  const f = plain(U.stage2ResultFields({ suggestedS1Index: 6 }, { bodies: b, needsManual: [3] }));
+  assert.equal(f.confirmed, false);
+  assert.equal(f.confirmedAt, null);
+  assert.deepEqual(f.rejected, [3]);
+  assert.equal(f.labels[6], 'S1');
+  assert.equal(f.bodies.length, 9);
+  assert.equal(f.status, 'done');
+});

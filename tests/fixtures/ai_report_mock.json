@@ -1,0 +1,69 @@
+{
+  "_comment": "合成影像與 mock Claude 回應的幾何參數（tests/chrome_ai_report_smoke.mjs 使用）。座標為原圖像素，前方在左。",
+  "image": {
+    "width": 1000,
+    "height": 1980,
+    "background": 90,
+    "bodyFill": 235
+  },
+  "body": {
+    "xAnterior": 330,
+    "xPosterior": 470,
+    "top0": 130,
+    "pitch": 210,
+    "height": 150
+  },
+  "textBlocks": [
+    {
+      "x": 20,
+      "y": 20,
+      "w": 200,
+      "h": 90,
+      "note": "左上燒入文字（遮罩 x<300,y<119 內；不與 stage-2 crop 重疊）"
+    },
+    {
+      "x": 265,
+      "y": 20,
+      "w": 30,
+      "h": 90,
+      "note": "左上燒入文字，延伸進 crop（第一節上終板 crop x≥260,y≥55）"
+    },
+    {
+      "x": 20,
+      "y": 1882,
+      "w": 200,
+      "h": 78,
+      "note": "左下燒入文字（遮罩 y≥1881 內）"
+    },
+    {
+      "x": 265,
+      "y": 1882,
+      "w": 30,
+      "h": 78,
+      "note": "左下燒入文字，延伸進最後一個 crop（y≤1885）"
+    }
+  ],
+  "single": {
+    "bodyCount": 9,
+    "suggestedS1Index": 6,
+    "note": "第 7 節（index 6）其實是短小的 L5，index 7 才是真 S1，index 8 是 S2",
+    "hardwareBodyIndices": [
+      4,
+      5
+    ],
+    "tiltBody": null
+  },
+  "flexion": {
+    "bodyCount": 8,
+    "suggestedS1Index": 5,
+    "hardwareBodyIndices": [],
+    "tiltBody": null
+  },
+  "extension": {
+    "bodyCount": 8,
+    "suggestedS1Index": 5,
+    "hardwareBodyIndices": [],
+    "tiltBody": 3,
+    "tiltDeg": 16
+  }
+}

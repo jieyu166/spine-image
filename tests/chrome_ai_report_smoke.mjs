@@ -1,0 +1,557 @@
+// AI 報告頁端到端 smoke：真實 Chrome（CDP）、file:// 開 spine-ai-report.html，mock Claude（不連網、不需 API Key）。
+//
+//   A. 單張：合成影像（灰底＋9 個白色梯形椎體＋燒入文字）→ 開始標註 → 確認節數 → 報告第一行 L-S Spine (Lat.):
+//      → 把 mock 標成 S1 的第 7 節改名為 L5（點位不動、名稱下移、第 8 節成為 S1、報告重新產生且不同）
+//      → 拖動角點後報告更新 → 匯出 v2.3 JSON（版本、無中點、像素雜湊＝塗黑前、method 含模型）
+//      → 同時檢查實際送出的影像：燒入文字區在全景／錨點中已塗黑。
+//      → 一節缺角點時複製鈕旁列出未評估節段、閘門不為綠色（I4）；換影像時手動修改的報告要詢問（確定清除／取消保留但不能複製，C1）；
+//      連點開始鈕只送出一次（I1）。
+//   B. 兩張：flexion＋extension，一節角度差 ≥ 12° → hypermobility；兩張都確認後才有報告，第一行 L-S Spine (Flex.+Ext.):
+//
+// 用法：node tests/chrome_ai_report_smoke.mjs <chrome.exe> <work-dir>      （CDP_PORT 可指定埠，預設 9242）
+// 結果寫到 <work-dir>/ai_report_smoke_result.json。
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
+
+const [chromePath, workDir] = process.argv.slice(2);
+if (!chromePath || !workDir) throw new Error('Usage: node chrome_ai_report_smoke.mjs <chrome.exe> <work-dir>');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const spec = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'fixtures', 'ai_report_mock.json'), 'utf8'));
+const cdpPort = Number(process.env.CDP_PORT || 9242);   // 9305–9404 在這台 Windows 被保留
+fs.mkdirSync(workDir, { recursive: true });
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function poll(fn, timeoutMs, what) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  while (Date.now() < deadline) {
+    try { const r = await fn(); if (r) return r; } catch (e) { if (e && e.fatal) throw e; lastError = e; }
+    await delay(200);
+  }
+  throw lastError || new Error(`Timed out waiting for ${what}`);
+}
+
+// ---------- 頁面內的 helper（序列化後注入）----------
+function pageHelpers(S) {
+  const B = S.body;
+  const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
+  // 一節椎體的四角；tiltBody 的上終板繞中點傾斜 tiltDeg
+  function corners(v, i) {
+    const t = B.top0 + B.pitch * i, h = B.height;
+    const c = { AS: { x: B.xAnterior, y: t }, PS: { x: B.xPosterior, y: t },
+                AI: { x: B.xAnterior, y: t + h }, PI: { x: B.xPosterior, y: t + h } };
+    if (v.tiltBody === i) {
+      const dy = ((B.xPosterior - B.xAnterior) / 2) * Math.tan(v.tiltDeg * Math.PI / 180);
+      c.AS.y = t + dy; c.PS.y = t - dy;
+    }
+    return c;
+  }
+  function bbox(c) {
+    const xs = Object.values(c).map(p => p.x), ys = Object.values(c).map(p => p.y);
+    return [Math.floor(Math.min(...xs)), clampInt(Math.min(...ys) - 1, 0, S.image.height),
+            Math.ceil(Math.max(...xs)), clampInt(Math.max(...ys) + 1, 0, S.image.height)];
+  }
+  async function makeFile(v, name) {
+    const c = document.createElement('canvas');
+    c.width = S.image.width; c.height = S.image.height;
+    const g = c.getContext('2d');
+    g.fillStyle = `rgb(${S.image.background},${S.image.background},${S.image.background})`;
+    g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = `rgb(${S.image.bodyFill},${S.image.bodyFill},${S.image.bodyFill})`;
+    for (let i = 0; i < v.bodyCount; i++) {
+      const k = corners(v, i);
+      g.beginPath();
+      g.moveTo(k.AS.x, k.AS.y); g.lineTo(k.PS.x, k.PS.y); g.lineTo(k.PI.x, k.PI.y); g.lineTo(k.AI.x, k.AI.y);
+      g.closePath(); g.fill();
+    }
+    g.fillStyle = 'rgb(255,255,255)';   // 燒入「文字」
+    for (const t of S.textBlocks) g.fillRect(t.x, t.y, t.w, t.h);
+    const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+    return new File([blob], name, { type: 'image/png', lastModified: 1700000000000 });
+  }
+  // 與頁面相同的像素雜湊定義（r-channel-v1），在塗黑前的原檔上算
+  async function pixelHash(file) {
+    const bmp = await createImageBitmap(file, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    const pre = new TextEncoder().encode(`${c.height}x${c.width}:`);
+    const buf = new Uint8Array(pre.length + c.width * c.height); buf.set(pre);
+    for (let i = 0, j = 0; i < c.width * c.height; i++, j += 4) buf[pre.length + i] = d[j];
+    const dig = await crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(dig), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  // 影像區塊 → 區域內「灰階且非 0」像素數（格線是彩色，黑底標籤方塊是 0，所以塗黑區應為 0）
+  async function grayNonZero(block, region) {
+    const bin = atob(block.source.data), u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const bmp = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0);
+    const [x0, y0, x1, y1] = region.map(Math.round);
+    const w = Math.max(1, Math.min(c.width, x1) - x0), h = Math.max(1, Math.min(c.height, y1) - y0);
+    const d = g.getImageData(x0, y0, w, h).data;
+    let gray = 0, white = 0, total = w * h;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] === d[i + 1] && d[i + 1] === d[i + 2] && d[i] > 0) gray++;
+      if (Math.min(d[i], d[i + 1], d[i + 2]) > 200) white++;
+    }
+    return { width: bmp.width, height: bmp.height, gray, white, total };
+  }
+  return { corners, bbox, makeFile, pixelHash, grayNonZero };
+}
+
+// 注入：mock Claude，記錄每次請求與影像像素檢查
+function installMock(S, variantsKey, servedSuffix) {
+  const H = pageHelpers(S);
+  const variants = variantsKey.map(k => ({ ...S[k] }));
+  window.__H = H;
+  window.__variants = variants;
+  window.__calls = [];
+  window.__pixel = [];
+  window.__pixel2 = [];
+  const msg = (req, obj) => ({ content: [{ type: 'text', text: JSON.stringify(obj) }], stop_reason: 'end_turn',
+    usage: { input_tokens: 1000, output_tokens: 500 }, model: req.model + (servedSuffix || '') });
+  window.__SPINE_AI_MOCK__ = {
+    async respond(req, meta) {
+      const v = variants[meta.imageIndex];
+      const content = req.messages[0].content;
+      const imgs = content.filter(b => b.type === 'image');
+      window.__calls.push({ stage: meta.stage, imageIndex: meta.imageIndex, role: meta.role, model: req.model,
+        max_tokens: req.max_tokens, blocks: content.map(b => b.type), nImages: imgs.length });
+      const bodies = [];
+      for (let i = 0; i < v.bodyCount; i++) bodies.push({ i, c: H.corners(v, i) });
+      if (meta.stage === 'stage1') {
+        // 實際送出的影像：燒入文字區必須已塗黑（全景、兩張錨點都檢查）
+        const W = S.image.width, Hh = S.image.height;
+        const tops = S.textBlocks.filter(t => t.y < Hh / 2), bots = S.textBlocks.filter(t => t.y >= Hh / 2);
+        const rect = (b, s, y0) => [b.x * s, (b.y - y0) * s, (b.x + b.w) * s, (b.y - y0 + b.h) * s];
+        const probe = i => H.grayNonZero(imgs[i], [0, 0, 1, 1]);
+        const [pan, lumbo, thor] = [await probe(0), await probe(1), await probe(2)];
+        const sc = pan.width / W, sc1 = lumbo.width / W, sc2 = thor.width / W;
+        const lumboY0 = Math.floor(0.55 * Hh);
+        const sum = async (i, blocks, s, y0) => {
+          let gray = 0, total = 0;
+          for (const t of blocks) { const r = await H.grayNonZero(imgs[i], rect(t, s, y0)); gray += r.gray; total += r.total; }
+          return { gray, total };
+        };
+        window.__pixel.push({
+          imageIndex: meta.imageIndex,
+          sizes: [pan, lumbo, thor].map(p => [p.width, p.height]),
+          panoramaTop: await sum(0, tops, sc, 0),
+          panoramaBottom: await sum(0, bots, sc, 0),
+          lumbosacralBottom: await sum(1, bots, sc1, lumboY0),
+          thoracolumbarTop: await sum(2, tops, sc2, 0),
+          // 對照：未遮罩區域（椎體所在）必須還有內容
+          panoramaBodies: await H.grayNonZero(imgs[0], [330 * sc, 300 * sc, 470 * sc, 450 * sc]),
+        });
+        const hw = v.hardwareBodyIndices && v.hardwareBodyIndices.length
+          ? [{ description: 'interbody cage', bodyIndices: v.hardwareBodyIndices }] : [];
+        return msg(req, {
+          bodies: bodies.map(b => ({ index: b.i, bbox: H.bbox(b.c), discBelow: 'normal', ribAttached: 'no', shapeNote: 'mock' })),
+          suggestedS1Index: v.suggestedS1Index, numberingConfidence: 'high',
+          numberingEvidence: 'mock evidence', alternativeHypothesis: 'mock alt: 第 7 節其實是 L5',
+          anteriorDirection: 'left',
+          qualitative: { spondylosis: true, facetArthrosis: 'none', baastrup: false, boneDensity: 'normal',
+            degenerativeEndplateChange: false, hardware: hw, vertebroplastyBodyIndices: [], aorticCalcification: false,
+            otherIncidental: [] },
+        });
+      }
+      // 第 2 階段：每張 crop 與燒入文字區的交集（原圖座標）換算到 crop 像素，必須已塗黑
+      {
+        const checks = [];
+        for (let k = 0; k < content.length; k++) {
+          if (content[k].type !== 'image' || content[k - 1]?.type !== 'text') continue;
+          const m = /Crop (\S+):.*x (\d+)-(\d+), y (\d+)-(\d+)\./.exec(content[k - 1].text);
+          if (!m) continue;
+          const [x0, x1, y0, y1] = [m[2], m[3], m[4], m[5]].map(Number);
+          for (const [bi, t] of S.textBlocks.entries()) {
+            const ix0 = Math.max(t.x, x0), ix1 = Math.min(t.x + t.w, x1), iy0 = Math.max(t.y, y0), iy1 = Math.min(t.y + t.h, y1);
+            if (ix1 <= ix0 || iy1 <= iy0) continue;
+            const probe = await H.grayNonZero(content[k], [0, 0, 1, 1]);
+            const sx = probe.width / (x1 - x0), sy = probe.height / (y1 - y0);
+            const r = await H.grayNonZero(content[k], [(ix0 - x0) * sx, (iy0 - y0) * sy, (ix1 - x0) * sx, (iy1 - y0) * sy]);
+            checks.push({ imageIndex: meta.imageIndex, crop: m[1], block: bi, overlapImgPx: [ix1 - ix0, iy1 - iy0], gray: r.gray, total: r.total });
+          }
+        }
+        window.__pixel2.push(...checks);
+      }
+      const last = v.bodyCount - 1;
+      return msg(req, { bodies: bodies.map(b => ({ index: b.i,
+        superior: { anterior: { ...b.c.AS }, posterior: { ...b.c.PS } },
+        inferior: b.i === last ? { anterior: null, posterior: null } : { anterior: { ...b.c.AI }, posterior: { ...b.c.PI } },
+        uncertain: [] })) });
+    },
+  };
+  return true;
+}
+
+const results = [];
+let failed = 0;
+function check(name, cond, detail) {
+  const ok = Boolean(cond);
+  if (!ok) failed++;
+  results.push({ name, ok, detail: ok ? undefined : detail });
+  process.stdout.write(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  ' + JSON.stringify(detail)}\n`);
+}
+
+const outPath = path.join(workDir, 'ai_report_smoke_result.json');
+const extra = {};
+const writeResults = status => {
+  try {
+    fs.writeFileSync(outPath, JSON.stringify({ status, passed: results.filter(r => r.ok).length, total: results.length, results, ...extra }, null, 2));
+  } catch { /* 忽略 */ }
+};
+const WATCHDOG_MS = Number(process.env.SMOKE_WATCHDOG_MS || 180000);
+const CALL_TIMEOUT_MS = 30000;
+
+const chrome = spawn(chromePath, ['--headless=new', `--remote-debugging-port=${cdpPort}`, '--window-size=1400,1000',
+  `--user-data-dir=${path.join(workDir, 'chrome-profile-ai-report-smoke')}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+
+let socket;
+let exitCode = 0;
+// 全域看門狗：整個 smoke 超過時限就殺掉 Chrome、寫出部分結果、以 2 離開
+setTimeout(() => {
+  process.stdout.write(`\nWATCHDOG ${WATCHDOG_MS} ms 逾時，終止\n`);
+  try { chrome.kill(); } catch { /* 忽略 */ }
+  writeResults('watchdog');
+  process.exit(2);
+}, WATCHDOG_MS).unref();
+try {
+  const target = await poll(async () => (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()).find(t => t.type === 'page'), 20000, 'chrome');
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
+  let nextId = 0;
+  const pending = new Map();
+  const dialogs = [];
+  const consoleProblems = [];
+  extra.dialogs = dialogs; extra.consoleProblems = consoleProblems;
+  socket.addEventListener('message', event => {
+    const m = JSON.parse(event.data);
+    if (m.method === 'Page.javascriptDialogOpening') {
+      dialogs.push({ type: m.params.type, message: m.params.message });
+      send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+      return;
+    }
+    if (m.method === 'Runtime.exceptionThrown') consoleProblems.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
+    if (m.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(m.params.type)) {
+      consoleProblems.push(m.params.type + ': ' + m.params.args.map(a => a.value ?? a.description).join(' '));
+    }
+    if (!m.id || !pending.has(m.id)) return;
+    const { resolve, reject } = pending.get(m.id);
+    pending.delete(m.id);
+    m.error ? reject(new Error(m.error.message)) : resolve(m.result);
+  });
+  const rejectAll = reason => { for (const [id, p] of pending) { pending.delete(id); p.reject(new Error(reason)); } };
+  socket.addEventListener('close', () => rejectAll('CDP socket closed'));
+  socket.addEventListener('error', () => rejectAll('CDP socket error'));
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++nextId;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP ${method} 逾時 ${CALL_TIMEOUT_MS} ms`)); }, CALL_TIMEOUT_MS);
+    pending.set(id, { resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async expression => {
+    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  };
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 2600, deviceScaleFactor: 1, mobile: false });
+
+  const pageUrl = pathToFileURL(path.join(root, 'spine-ai-report.html')).href;
+  const open = async query => {
+    await send('Page.navigate', { url: pageUrl + (query || '') });
+    await poll(() => evaluate("document.readyState === 'complete' && !!window.SpineAiApp"), 20000, 'page');
+    // 攔截匯出：不真的下載，只收 Blob 與檔名
+    await evaluate(`window.__exports = [];
+      { const o = URL.createObjectURL.bind(URL); URL.createObjectURL = b => { window.__lastBlob = b; return o(b); }; }
+      HTMLAnchorElement.prototype.click = function () { if (this.download) window.__exports.push({ name: this.download, blob: window.__lastBlob }); };
+      true`);
+  };
+  const snap = () => evaluate('window.SpineAiApp.snapshot()');
+  const waitDone = async n => poll(async () => {
+    const s = await snap();
+    if (s.globalError) throw Object.assign(new Error('頁面錯誤：' + JSON.stringify(s.globalError)), { fatal: true });
+    const bad = s.images.find(i => i.status === 'failed');
+    if (bad) throw Object.assign(new Error('標註失敗：' + JSON.stringify(bad.error)), { fatal: true });
+    return !s.running && s.images.length === n && s.images.every(i => i.status === 'done') ? s : null;
+  }, 60000, 'annotation done');
+  const setFile = (inputId, varIdx, name) => evaluate(`(async () => {
+    const f = await window.__H.makeFile(window.__variants[${varIdx}], ${JSON.stringify(name)});
+    window.__origHash = window.__origHash || {}; window.__origHash[${varIdx}] = await window.__H.pixelHash(f);
+    const dt = new DataTransfer(); dt.items.add(f);
+    const el = document.getElementById(${JSON.stringify(inputId)}); el.files = dt.files;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true; })()`);
+  const click = id => evaluate(`(() => { const e = document.getElementById(${JSON.stringify(id)}); if (!e || e.disabled) throw new Error('button ${id} missing/disabled'); e.click(); return true; })()`);
+  const clipPoint = p => p && { x: p.x, y: p.y };
+  const bodyPts = b => JSON.stringify({ sup: b.sup, inf: b.inf });
+
+  const inject = (keys, suffix = '') => evaluate(`${pageHelpers.toString()}\n${installMock.toString()}\ninstallMock(${JSON.stringify(spec)}, ${JSON.stringify(keys)}, ${JSON.stringify(suffix)});`);
+  // 真實滑鼠：影像座標 → canvas 的 CSS 座標（getBoundingClientRect＋頁面的 pan／zoom）→ CDP Input.dispatchMouseEvent
+  const toScreen = async pts => evaluate(`(() => {
+    const c = document.getElementById('viewer'); c.scrollIntoView({ block: 'center' });
+    const r = c.getBoundingClientRect(), S = window.SpineAiApp.snapshot(), v = S.images[S.active].view;
+    return { zoom: v.zoom, vw: innerWidth, vh: innerHeight,
+      pts: ${JSON.stringify(pts)}.map(p => ({ x: r.left + v.panX + p.x * v.zoom, y: r.top + v.panY + p.y * v.zoom })) };
+  })()`).then(r => {
+    for (const p of r.pts) if (!(p.x >= 0 && p.y >= 0 && p.x < r.vw && p.y < r.vh)) throw Object.assign(new Error('目標點在視窗外 ' + JSON.stringify({ p, vw: r.vw, vh: r.vh })), { fatal: true });
+    return r;
+  });
+  const mouse = (type, x, y, buttons) => send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'left', buttons: buttons || 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
+  const mouseClickImg = async pt => {
+    const { pts } = await toScreen([pt]);
+    await mouse('mouseMoved', pts[0].x, pts[0].y, 0);
+    await mouse('mousePressed', pts[0].x, pts[0].y, 1);
+    await mouse('mouseReleased', pts[0].x, pts[0].y, 0);
+  };
+  const mouseDragImg = async (from, to) => {
+    const { pts } = await toScreen([from, to]);
+    const [a, b] = pts;
+    await mouse('mouseMoved', a.x, a.y, 0);
+    await mouse('mousePressed', a.x, a.y, 1);
+    for (let k = 1; k <= 5; k++) await mouse('mouseMoved', a.x + (b.x - a.x) * k / 5, a.y + (b.y - a.y) * k / 5, 1);
+    await mouse('mouseReleased', b.x, b.y, 0);
+  };
+  const firstLine = t => String(t || '').split('\n')[0].trim();
+  const lastExport = async () => JSON.parse(await evaluate(`window.__exports.at(-1).blob.text()`));
+  const B = spec.body;
+  const pt = (i, which) => ({ x: which.endsWith('A') ? B.xAnterior : B.xPosterior,
+    y: B.top0 + B.pitch * i + (which.startsWith('I') ? B.height : 0) });
+
+  // ================= A. 單張 =================
+  await open('');
+  await inject(['single']);
+  await setFile('fileNeutral', 0, 'case_synth.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'image loaded');
+  const origHash = await evaluate('window.__origHash[0]');
+  const s0 = await snap();
+  check('A1 載入後 imageInfo.pixelSha256 等於塗黑前原檔的雜湊', s0.images[0].imageInfo.pixelSha256 === origHash, { page: s0.images[0].imageInfo.pixelSha256, origHash });
+  check('A2 預設遮罩已帶入（2 塊）', s0.images[0].masks.length === 2, s0.images[0].masks);
+  await click('startBtn');
+  const sDone = await waitDone(1);
+  const calls = await evaluate('window.__calls');
+  check('A3 兩階段各呼叫一次，模型為預設 claude-opus-5-5',
+    calls.length === 2 && calls[0].stage === 'stage1' && calls[1].stage === 'stage2' && calls.every(c => c.model === 'claude-opus-5-5'), calls);
+  check('A4 max_tokens：第 1 階段 32000、第 2 階段 16000', calls[0].max_tokens === 32000 && calls[1].max_tokens === 16000, calls);
+  check('A5 第 1 階段請求為 3 張影像在前、文字在後', JSON.stringify(calls[0].blocks) === JSON.stringify(['image', 'image', 'image', 'text']), calls[0].blocks);
+  check('A6 第 2 階段 9 張 crop 影像（1 個頂端＋8 個接面）', calls[1].nImages === 9, calls[1]);
+  const px = (await evaluate('window.__pixel'))[0];
+  check('A7 全景左上燒入文字區已塗黑（無非 0 灰階像素）', px.panoramaTop.gray === 0 && px.panoramaTop.total > 100, px.panoramaTop);
+  check('A8 全景左下燒入文字區已塗黑', px.panoramaBottom.gray === 0 && px.panoramaBottom.total > 100, px.panoramaBottom);
+  check('A9 腰薦錨點左下燒入文字區已塗黑', px.lumbosacralBottom.gray === 0 && px.lumbosacralBottom.total > 100, px.lumbosacralBottom);
+  check('A10 胸腰錨點左上燒入文字區已塗黑', px.thoracolumbarTop.gray === 0 && px.thoracolumbarTop.total > 100, px.thoracolumbarTop);
+  check('A11 對照：未遮罩的椎體區域仍有灰階內容', px.panoramaBodies.gray > 0, px.panoramaBodies);
+  check('A12 未確認節數前報告為空、複製與匯出停用', sDone.reportText === '' && !sDone.copyEnabled && !sDone.exportEnabled, { r: sDone.reportText, c: sDone.copyEnabled, e: sDone.exportEnabled });
+  check('A13 初始命名：第 7 節（index 6）被 mock 標成 S1',
+    JSON.stringify(sDone.images[0].labels) === JSON.stringify(['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1', 'S2', null]), sDone.images[0].labels);
+  const maskConfirm = d => d.type === 'confirm' && d.message.includes('遮罩未完整覆蓋');
+  check('A14 沒有出現遮罩覆蓋確認對話框', !dialogs.some(maskConfirm), dialogs);
+
+  const px2 = await evaluate('window.__pixel2');
+  const topHit = px2.filter(c => c.block === 1), botHit = px2.filter(c => c.block === 3);
+  check('A14b 第 2 階段 crop 與燒入文字區有實際重疊（頂端與底端都有，檢查才有意義）', topHit.length > 0 && botHit.length > 0 && px2.every(c => c.total > 0), px2);
+  check('A14c 第 2 階段所有重疊區域的燒入文字已塗黑（無非 0 灰階像素）', px2.length > 0 && px2.every(c => c.gray === 0), px2.filter(c => c.gray !== 0));
+  await click('confirmBtn');
+  const sConf = await snap();
+  const reportBefore = sConf.reportText;
+  check('A15 按「節數已確認」後報告第一行為 L-S Spine (Lat.):', firstLine(reportBefore) === 'L-S Spine (Lat.):', reportBefore);
+  check('A16 確認後複製與匯出啟用', sConf.copyEnabled && sConf.exportEnabled, sConf);
+  check('A17 改名前報告含 hardware 行 L4-L5（依 mock 的 S1 位置）', reportBefore.includes('Status post L4-L5 interbody cage.'), reportBefore);
+
+  // 醫師把第 7 節改名為 L5
+  const bodiesBefore = sConf.images[0].bodies.map(bodyPts);
+  await mouseClickImg({ x: (B.xAnterior + B.xPosterior) / 2, y: B.top0 + B.pitch * 6 + B.height / 2 });
+  const sSel = await snap();
+  const selText = await evaluate(`[...document.querySelectorAll('#sidePanel h3, h3')].map(h => h.textContent).join('|')`);
+  check('A17b 真實點擊 canvas 選到第 7 節（index 6）', sSel.images[0].selected === 6 && /由上數第 7 節/.test(selText), { selected: sSel.images[0].selected, selText });
+  await evaluate(`(() => { const s = document.getElementById('labelSelect'); s.value = 'L5'; return s.value; })()`);
+  await click('applyLabelBtn');
+  const sRel = await snap();
+  const im = sRel.images[0];
+  check('A18 改名後所有點座標完全不變', JSON.stringify(im.bodies.map(bodyPts)) === JSON.stringify(bodiesBefore), 'bodies changed');
+  check('A19 改名後名稱整體下移一節：index 6=L5、7=S1、8=S2',
+    JSON.stringify(im.labels) === JSON.stringify(['T11', 'T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1', 'S2']), im.labels);
+  const s1b = im.bodies[7];
+  check('A20 第 8 節（index 7）成為 S1 且上終板兩個角點齊全且為原座標',
+    JSON.stringify(s1b.sup.a) === JSON.stringify(pt(7, 'SA')) && JSON.stringify(s1b.sup.p) === JSON.stringify(pt(7, 'SP')), s1b.sup);
+  check('A21 改名後 needsManual 為空', im.needsManual.length === 0, im.needsManual);
+  check('A22 改名清除節數確認，報告與匯出關閉', im.confirmed === false && sRel.reportText === '' && !sRel.exportEnabled, { c: im.confirmed, r: sRel.reportText });
+  await click('confirmBtn');
+  const sRe = await snap();
+  check('A23 重新確認後報告重新產生且內容改變，hardware 行移到 L3-L4',
+    sRe.reportText !== reportBefore && firstLine(sRe.reportText) === 'L-S Spine (Lat.):' && sRe.reportText.includes('Status post L3-L4 interbody cage.'), sRe.reportText);
+
+  // 真實拖曳：L2 下終板前角（index 3 的 inf.a）往上拖 60 影像像素 → 角點移動、報告更新
+  const dragFrom = pt(3, 'IA'), dragDelta = { x: 0, y: -60 };
+  await mouseDragImg(dragFrom, { x: dragFrom.x + dragDelta.x, y: dragFrom.y + dragDelta.y });
+  const sMouse = await snap();
+  const moved = sMouse.images[0].bodies[3].inf.a;
+  check('A23b 真實拖曳後角點約移動拖曳量（容差 3 影像像素）',
+    Math.abs(moved.x - (dragFrom.x + dragDelta.x)) <= 3 && Math.abs(moved.y - (dragFrom.y + dragDelta.y)) <= 3, { moved, expected: { x: dragFrom.x, y: dragFrom.y - 60 } });
+  check('A23c 拖曳後報告已更新（出現 L2 compression fracture）', sMouse.reportText !== sRe.reportText && /L2 compression fracture/.test(sMouse.reportText), sMouse.reportText);
+  check('A23d 其他角點沒被動到', JSON.stringify(sMouse.images[0].bodies.filter((_, i) => i !== 3).map(bodyPts)) === JSON.stringify(sRe.images[0].bodies.filter((_, i) => i !== 3).map(bodyPts)), 'others changed');
+  // 精確值檢查：setCorner（L3 上終板前角往下 60 px）→ 報告再更新
+  const dragged = { x: B.xAnterior, y: B.top0 + B.pitch * 4 + 60 };
+  await evaluate(`window.SpineAiApp.setCorner(0, 4, 'sup', 'a', ${JSON.stringify(dragged)}); true`);
+  const sDrag = await snap();
+  check('A24 拖動角點後報告自動更新並出現 L3 compression fracture',
+    sDrag.reportText !== sMouse.reportText && /L3 compression fracture/.test(sDrag.reportText), sDrag.reportText);
+  check('A25 拖動角點不取消節數確認', sDrag.images[0].confirmed === true && sDrag.exportEnabled, sDrag.images[0].confirmed);
+  check('A25b 所有節段都評估到：報告閘門為綠色、未評估清單隱藏',
+    /\bok\b/.test(sDrag.reportGateClass) && sDrag.unchecked.length === 0 && !sDrag.uncheckedVisible, { gate: sDrag.reportGateClass, unchecked: sDrag.unchecked });
+
+  // 匯出 v2.3
+  await click('exportBtn');
+  const exp = await lastExport();
+  const names = (await evaluate('window.__exports.map(e => e.name)'));
+  check('A26 匯出檔名為 <主檔名>.json', names.length === 1 && names[0] === 'case_synth.json', names);
+  check('A27 匯出 version === "2.3"', exp.version === '2.3', exp.version);
+  check('A28 所有椎體 hasMiddlePoints === false', exp.vertebrae.length > 0 && exp.vertebrae.every(v => v.hasMiddlePoints === false), exp.vertebrae.map(v => v.hasMiddlePoints));
+  check('A29 匯出椎體為 T12、L1–L5、S1', JSON.stringify(exp.vertebrae.map(v => v.name)) === JSON.stringify(['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1']), exp.vertebrae.map(v => v.name));
+  check('A30 imageInfo.pixelSha256 等於塗黑前的雜湊', exp.imageInfo.pixelSha256 === origHash && exp.imageInfo.pixelHashMethod === 'r-channel-v1', exp.imageInfo);
+  check('A31 annotationReview.method 含要求的模型、servedModels 為實際回應、physicianReviewed 為 true',
+    exp.annotationReview.method.includes('claude-opus-5-5') && JSON.stringify(exp.annotationReview.servedModels) === JSON.stringify(['claude-opus-5-5']) && exp.annotationReview.physicianReviewed === true && !!exp.annotationReview.reviewedAt, exp.annotationReview);
+  const vS1 = exp.vertebrae.find(v => v.name === 'S1'), vL3 = exp.vertebrae.find(v => v.name === 'L3');
+  check('A32 匯出的 S1 上終板為原座標、L3 上終板前角為拖動後座標',
+    JSON.stringify(vS1.points.anteriorSuperior) === JSON.stringify(pt(7, 'SA')) && JSON.stringify(vS1.points.posteriorSuperior) === JSON.stringify(pt(7, 'SP'))
+    && JSON.stringify(vL3.points.anteriorSuperior) === JSON.stringify(dragged), { vS1: vS1.points, vL3: vL3.points });
+  check('A33 匯出 JSON 不含影像資料（無 base64）', !JSON.stringify(exp).includes('iVBOR'), 'png in export');
+
+  // ---------- I4：需人工的節段要列在複製鈕旁，閘門不得為綠色 ----------
+  await evaluate(`window.SpineAiApp.setCorner(0, 5, 'inf', 'p', null); true`);   // index 5 = L4
+  const sGap = await snap();
+  check('A34 L4 缺角點：複製鈕旁清單列出 L4，閘門不是綠色',
+    sGap.uncheckedVisible && /需人工補點 L4/.test(sGap.uncheckedText) && /未評估的椎體 L4/.test(sGap.uncheckedText)
+    && !/\bok\b/.test(sGap.reportGateClass) && /warn/.test(sGap.reportGateClass), { gate: sGap.reportGateClass, text: sGap.uncheckedText });
+  check('A35 R19：L4 未評估時報告沒有 No definite compression fracture', !sGap.reportText.includes('No definite compression fracture.'), sGap.reportText);
+  await evaluate(`window.SpineAiApp.setCorner(0, 5, 'inf', 'p', ${JSON.stringify(pt(5, 'IP'))}); true`);
+  const sFill = await snap();
+  check('A36 補回角點後清單消失、閘門恢復綠色', !sFill.uncheckedVisible && /\bok\b/.test(sFill.reportGateClass), { gate: sFill.reportGateClass, text: sFill.uncheckedText });
+
+  // ---------- C1：手動修改的報告不得帶到下一份檢查 ----------
+  const typeReport = text => evaluate(`(() => { const t = document.getElementById('reportText'); t.value = ${JSON.stringify(text)};
+    t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await typeReport('EDITED REPORT OF STUDY A');
+  const sEdit = await snap();
+  check('C1a 醫師修改報告後為手動修改狀態、可複製', sEdit.reportDirty && sEdit.copyEnabled && sEdit.reportText === 'EDITED REPORT OF STUDY A', sEdit);
+  const discardBefore = dialogs.filter(d => d.type === 'confirm' && d.message.includes('清除上一份手動修改的報告')).length;
+  await setFile('fileNeutral', 0, 'case_next.png');   // CDP 自動按「確定」
+  await poll(async () => (await snap()).images[0]?.imageInfo?.filename === 'case_next.png', 20000, 'next image');
+  const sNext = await snap();
+  check('C1b 換影像時詢問是否清除上一份手動修改的報告（確定＝清除）',
+    dialogs.filter(d => d.type === 'confirm' && d.message.includes('清除上一份手動修改的報告')).length === discardBefore + 1
+    && sNext.reportText === '' && !sNext.reportDirty && !sNext.reportCarried && !sNext.copyEnabled, { dialogs, r: sNext.reportText });
+  // 第二份：跑完、確認、修改，換第三張影像時按「取消」（保留）
+  const callsBefore = (await evaluate('window.__calls')).length;
+  await evaluate(`(() => { const b = document.getElementById('startBtn'); b.click(); b.click(); return true; })()`);   // I1：連點兩下
+  await waitDone(1);
+  check('I1a 連點「開始標註」兩下只送出一次（第 1、2 階段各一次）', (await evaluate('window.__calls')).length === callsBefore + 2,
+    { before: callsBefore, after: (await evaluate('window.__calls')).length });
+  await click('confirmBtn');
+  await typeReport('EDITED REPORT OF STUDY B');
+  await evaluate(`window.__origConfirm = window.confirm; window.__confirms = [];
+    window.confirm = m => { window.__confirms.push(m); return false; }; true`);
+  await setFile('fileNeutral', 0, 'case_third.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.filename === 'case_third.png', 20000, 'third image');
+  const sKeep = await snap();
+  check('C1c 按「取消」：文字保留但標成上一份檢查，複製與匯出停用',
+    sKeep.reportText === 'EDITED REPORT OF STUDY B' && sKeep.reportCarried && !sKeep.copyEnabled && !sKeep.exportEnabled
+    && /上一份檢查/.test(sKeep.reportNotice), sKeep);
+  await click('startBtn');   // 整批重跑會再問一次；仍按「取消」
+  await waitDone(1);
+  await click('confirmBtn');
+  const sCarry = await snap();
+  check('C1d 新影像節數確認後，上一份的手動報告仍不可複製匯出，顯示「重新產生」與「保留為本次報告」',
+    sCarry.reportText === 'EDITED REPORT OF STUDY B' && sCarry.reportCarried && !sCarry.copyEnabled && !sCarry.exportEnabled
+    && sCarry.regenVisible && sCarry.keepVisible, sCarry);
+  check('C1e 換影像與整批重跑各詢問一次', JSON.stringify(await evaluate('window.__confirms.map(m => m.split("\\n")[0])'))
+    === JSON.stringify(['清除上一份手動修改的報告？', '清除上一份手動修改的報告？']), await evaluate('window.__confirms'));
+  await evaluate('window.confirm = window.__origConfirm; true');
+  await click('keepBtn');
+  const sKept = await snap();
+  check('C1f 按「保留為本次報告」後可複製，文字不變', sKept.copyEnabled && !sKept.reportCarried && sKept.reportText === 'EDITED REPORT OF STUDY B', sKept);
+  await click('regenBtn');
+  const sRegen = await snap();
+  check('C1g 按「重新產生報告」後為本次結果', firstLine(sRegen.reportText) === 'L-S Spine (Lat.):' && !sRegen.reportDirty && sRegen.copyEnabled, sRegen.reportText);
+
+  // ---------- I3：S1（mock 標在 index 6）上終板前後對調 → 不成為所見，列入清單與側欄 ----------
+  const sidePanelText = () => evaluate(`document.getElementById('sidePanel').textContent`);
+  await evaluate(`window.SpineAiApp.setCorner(0, 6, 'sup', 'a', ${JSON.stringify(pt(6, 'SP'))});
+    window.SpineAiApp.setCorner(0, 6, 'sup', 'p', ${JSON.stringify(pt(6, 'SA'))}); true`);
+  const sSwap = await snap();
+  check('I3a S1 前後角點對調：報告沒有 L5 on S1 與 L5/S1 wedge，清單與側欄列出 L5/S1，閘門不是綠色',
+    !/L5 on S1|L5\/S1 wedge/.test(sSwap.reportText) && /前後角點方向不合理.*L5\/S1/.test(sSwap.uncheckedText)
+    && /前後角點方向不合理.*L5\/S1/.test(await sidePanelText()) && !/\bok\b/.test(sSwap.reportGateClass),
+    { r: sSwap.reportText, u: sSwap.uncheckedText, gate: sSwap.reportGateClass });
+  await evaluate(`window.SpineAiApp.setCorner(0, 6, 'sup', 'a', ${JSON.stringify(pt(6, 'SA'))});
+    window.SpineAiApp.setCorner(0, 6, 'sup', 'p', ${JSON.stringify(pt(6, 'SP'))}); true`);
+
+  // ---------- I4a：最下面一節改叫 L5 → 沒有 S1：清單、側欄、匯出都要反映 ----------
+  await evaluate(`window.SpineAiApp.relabel(0, 8, 'L5'); window.SpineAiApp.setConfirmed(0, true); true`);
+  const sNoS1 = await snap();
+  check('I4a 缺 S1：複製鈕旁清單與側欄都列出缺少 S1，閘門不是綠色',
+    /缺少 S1/.test(sNoS1.uncheckedText) && /缺少節段（整節未標出）：S1/.test(await sidePanelText()) && !/\bok\b/.test(sNoS1.reportGateClass),
+    { u: sNoS1.uncheckedText, gate: sNoS1.reportGateClass });
+  await click('exportBtn');
+  const expNoS1 = await lastExport();
+  check('I4b 缺 S1 時匯出 annotationComplete === false', expNoS1.caseFlags.annotationComplete === false && !expNoS1.vertebrae.some(v => v.name === 'S1'), expNoS1.caseFlags);
+
+  // ================= B. 兩張 =================
+  await open('?dynamic');
+  await inject(['flexion', 'extension'].concat([]), '-20260101');
+  await click('modeDynamic');
+  const modelSet = await evaluate(`(() => { const m = document.getElementById('modelSelect'); m.value = 'claude-sonnet-5-5'; m.dispatchEvent(new Event('change', { bubbles: true })); return m.value; })()`);
+  await setFile('fileFlexion', 0, 'flex.png');
+  await setFile('fileExtension', 1, 'ext.png');
+  await poll(async () => { const s = await snap(); return s.images.length === 2 && s.images.every(i => i.imageInfo.pixelSha256); }, 20000, 'two images');
+  await click('startBtn');
+  const dDone = await waitDone(2);
+  const dCalls = await evaluate('window.__calls');
+  check('B1 兩張模式共 4 次呼叫（每張 stage1＋stage2）',
+    dCalls.length === 4 && dCalls.filter(c => c.stage === 'stage1').length === 2 && dCalls.filter(c => c.stage === 'stage2').length === 2
+    && new Set(dCalls.map(c => c.role)).size === 2, dCalls);
+  check('B2 兩張各自的 pixelSha256 與原檔相符',
+    dDone.images[0].imageInfo.pixelSha256 === (await evaluate('window.__origHash[0]')) && dDone.images[1].imageInfo.pixelSha256 === (await evaluate('window.__origHash[1]')), 'hash');
+  const tab = i => evaluate(`document.querySelectorAll('#imageTabs button')[${i}].click(); true`);
+  await tab(0);
+  await click('confirmBtn');
+  const d1 = await snap();
+  check('B3 只確認一張時報告仍為空、複製與匯出停用', d1.reportText === '' && !d1.copyEnabled && !d1.exportEnabled && d1.images[0].confirmed && !d1.images[1].confirmed, d1);
+  await tab(1);
+  await click('confirmBtn');
+  const d2 = await snap();
+  check('B4 兩張都確認後才出現報告，第一行為 L-S Spine (Flex.+Ext.):', firstLine(d2.reportText) === 'L-S Spine (Flex.+Ext.):', d2.reportText);
+  check('B4b 兩張都評估齊全：閘門為綠色、未評估清單隱藏', /\bok\b/.test(d2.reportGateClass) && d2.unchecked.length === 0 && !d2.uncheckedVisible, { gate: d2.reportGateClass, unchecked: d2.unchecked });
+  check('B5 差 16° 的 L3/4 出現 hypermobility 行', /L3\/4 hypermobility, with approximately 16-degree angular change\./.test(d2.reportText), d2.reportText);
+  check('B6 只有該節出現 hypermobility（其他節段不報）', (d2.reportText.match(/hypermobility, with approximately/g) || []).length === 1, d2.reportText);
+  check('B7 兩張模式匯出啟用，各一個 json', d2.exportEnabled && d2.copyEnabled, d2);
+  await click('exportBtn');
+  const dNames = await evaluate('window.__exports.map(e => e.name)');
+  const expB = await evaluate(`Promise.all(window.__exports.map(async e => JSON.parse(await e.blob.text())))`);
+  check('B9 UI 選了非預設的 claude-sonnet-5-5，所有請求的 req.model 都是它', modelSet === 'claude-sonnet-5-5' && dCalls.every(c => c.model === 'claude-sonnet-5-5'), { modelSet, models: dCalls.map(c => c.model) });
+  check('B10 兩份匯出 method 都含要求的 claude-sonnet-5-5（且不含預設的 opus）', expB.length === 2 && expB.every(e => e.annotationReview.method.includes('claude-sonnet-5-5') && !e.annotationReview.method.includes('opus')), expB.map(e => e.annotationReview));
+  check('B11 servedModels 反映 mock 回的實際模型（帶日期後綴），與 method 的要求模型不同',
+    expB.every(e => JSON.stringify(e.annotationReview.servedModels) === JSON.stringify(['claude-sonnet-5-5-20260101'])), expB.map(e => e.annotationReview.servedModels));
+  const px2d = await evaluate('window.__pixel2');
+  check('B12 兩張模式的第 2 階段 crop 重疊區也已塗黑', px2d.length > 0 && px2d.every(c => c.gray === 0), px2d.filter(c => c.gray !== 0));
+  check('B8 匯出兩個檔：flex.json、ext.json', JSON.stringify(dNames) === JSON.stringify(['flex.json', 'ext.json']), dNames);
+
+  check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
+  check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
+
+  Object.assign(extra, { dialogs, consoleProblems });
+  process.stdout.write(`\n${results.filter(r => r.ok).length}/${results.length} assertions passed\n`);
+  if (failed) exitCode = 1;
+} catch (e) {
+  process.stdout.write('ERROR ' + (e && e.stack || e) + '\n');
+  exitCode = 1;
+} finally {
+  writeResults(exitCode ? 'failed' : 'passed');
+  try { socket?.close(); } catch { /* 忽略 */ }
+  chrome.kill();
+}
+process.exit(exitCode);
