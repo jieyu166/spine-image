@@ -357,8 +357,11 @@
       return [lo, Math.max(roundHalfEven(lo / aspect), 1)];
     }
 
-    // 外框四捨五入方式：x0,y0 取 floor、x1,y1 取 ceil，再裁在影像內（Python 版照做即可逐值相同）
-    function clipBox(x0, y0, x1, y1, imgW, imgH) {
+    // 外框四捨五入方式：先以 min/max 正規化（傾斜椎體重疊時上下界可能顛倒），
+    // 再 x0,y0 取 floor、x1,y1 取 ceil，最後裁在影像內（Python imaging.py 照做即可逐值相同）
+    function clipBox(ax, ay, bx, by, imgW, imgH) {
+      const x0 = Math.min(ax, bx), x1 = Math.max(ax, bx);
+      const y0 = Math.min(ay, by), y1 = Math.max(ay, by);
       return [
         Math.max(0, Math.floor(x0)),
         Math.max(0, Math.floor(y0)),
@@ -440,8 +443,10 @@
 
     // stage1 提供每節 bbox 與 anteriorDirection（stage 2 回傳與 crop box 都沒有這兩項）
     function validateStage2(result, cropBoxes, stage1) {
-      const s1Bodies = stage1 && Array.isArray(stage1.bodies) ? stage1.bodies : [];
-      const anteriorLeft = !stage1 || stage1.anteriorDirection !== 'right';
+      if (!stage1) throw new Error('validateStage2 需要第三個參數 stage1（第一階段結果）');
+      if (!Array.isArray(stage1.bodies)) throw new Error('validateStage2：stage1.bodies 不是陣列');
+      const s1Bodies = stage1.bodies;
+      const anteriorLeft = stage1.anteriorDirection !== 'right';
       const byIndex = new Map();
       for (const b of (result && Array.isArray(result.bodies) ? result.bodies : [])) {
         if (b && Number.isInteger(b.index) && !byIndex.has(b.index)) byIndex.set(b.index, b);

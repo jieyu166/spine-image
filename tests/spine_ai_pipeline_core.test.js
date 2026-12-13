@@ -185,6 +185,26 @@ test('stage2CropBoxes：超出影像的範圍會被裁掉', () => {
   for (const b of boxes) assert.ok(b.box[2] <= 320 && b.box[3] <= 240);
 });
 
+test('stage2CropBoxes：傾斜重疊到 y 範圍顛倒時以 min/max 正規化（R5）', () => {
+  // 重疊 160 > 0.35 × (200 + 200)：上節下緣 -70 = 230，下節上緣 +70 = 210，未正規化會得到 y0 > y1
+  const tilted = [
+    { index: 0, bbox: [400, 100, 600, 300] },
+    { index: 1, bbox: [420, 140, 620, 340] },
+  ];
+  const boxes = plain(C.stage2CropBoxes(tilted, 1000, 1000));
+  assert.deepEqual(boxes[1].box, [356, 210, 664, 230]);
+  for (const b of boxes) assert.ok(b.box[0] <= b.box[2] && b.box[1] <= b.box[3], JSON.stringify(b));
+});
+
+// 與 Python（llm_eval/imaging.py::stage2_crop_boxes）共用的 parity fixture
+test('stage2CropBoxes 與 tests/fixtures/stage2_crop_cases.json 逐值相同', () => {
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'stage2_crop_cases.json'), 'utf8'));
+  assert.ok(fx.cases.length >= 4);
+  for (const c of fx.cases) {
+    assert.deepEqual(plain(C.stage2CropBoxes(c.bodies, c.imgW, c.imgH)), c.expected, c.name);
+  }
+});
+
 test('cropZoom 取 min(2, 上限 / 長邊)', () => {
   assert.equal(C.cropZoom([0, 0, 400, 300]), 2);
   assert.equal(C.cropZoom([0, 0, 1400, 100]), 1);
@@ -276,6 +296,13 @@ test('validateStage2：缺少的椎體全部為 null 並進 needsManual；最下
   assert.deepEqual(r.bodies[1].inf, { a: null, p: null });
   assert.deepEqual(r.bodies[2].inf, { a: null, p: null });
   assert.deepEqual(r.needsManual, [1]);
+});
+
+test('validateStage2：缺 stage1 或 stage1.bodies 時丟出明確錯誤（R5）', () => {
+  const boxes = C.stage2CropBoxes(threeBodies, 1000, 1000);
+  assert.throws(() => C.validateStage2(stage2Fixture(), boxes), /stage1/);
+  assert.throws(() => C.validateStage2(stage2Fixture(), boxes, null), /stage1/);
+  assert.throws(() => C.validateStage2(stage2Fixture(), boxes, { anteriorDirection: 'left' }), /stage1\.bodies/);
 });
 
 test('toV23Export：鍵名照 spinal-annotation-web.html buildExportData', () => {
