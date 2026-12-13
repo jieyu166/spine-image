@@ -1,0 +1,33 @@
+# llm_eval：Claude 脊椎角點評估
+
+用 Claude 標註腰椎側位 X 光的椎體角點，與醫師標註（GT）比對計分。
+
+## 檔案
+
+- `score_corners.py`：角點計分器（含 CLI）。
+- `grid.py`：CLAHE 加原圖座標格線，供人工檢視。
+- `requirements.txt`：相依套件。
+- `baseline_c/`、`runs/`：含病歷號的評估輸出，已列入 `.gitignore`，不進版控。
+
+## 使用
+
+```
+python llm_eval/score_corners.py --gt-dir Images/202611 --pred-dir llm_eval/baseline_c \
+    --aliases Images/case_aliases.json --exclude case04,case06
+```
+
+預測檔與輸出一律用 caseNN；計分器只在開啟 GT 時才透過對照表換成原檔名。
+
+## 計分規則
+
+- 角點代號 AS、PS、PI、AI；T12 只計 AI、PI，S1 只計 AS、PS，L1-L5 計四點。
+- shift：預測第 i 節對應 GT 第 i+shift 節，shift 取 -2..2 中位數誤差最小者（平手取 |shift| 小者）。
+- `level correct: k/n` 為最佳 shift 為 0 的影像數。
+- `@best` 為最佳 shift 下的誤差（像素，原圖座標）。
+
+## 基準（做法 C，盲標，排除 case04、case06）
+
+- level correct: 8/9
+- @best 角點誤差：中位數 17.4 px、P90 49.6 px（coverage 不適用，三點格式無 bodies）
+
+測試：`python -m pytest tests/test_score_corners.py -v`

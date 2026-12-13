@@ -73,3 +73,7 @@ cv_train_log.txt
 
 # 院內標註批次（含病人影像）
 annotation_batch_*/
+
+# 含病歷號的 AI 評估輸出
+llm_eval/runs/
+llm_eval/baseline_c/
