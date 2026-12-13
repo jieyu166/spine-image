@@ -2459,6 +2459,7 @@
           status: im.status, phase: im.phase, error: im.error, calls: im.calls, model: im.model,
           otherServedModels: UiCore.otherServedModels(im), stage1: im.stage1, bodies: im.bodies,
           labels: im.labels, rejected: im.rejected, confirmed: im.confirmed, confirmedAt: im.confirmedAt,
+          view: im.view, selected: im.selected,
           needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels)) : [] })),
       }));
     },
