@@ -979,6 +979,21 @@ try {
     gFail.images[0].error.kind === 'network' && /^無法讀取 OpenAI 的回應。/.test(gFail.images[0].error.userMessage)
     && gFail.images[0].error.userMessage.includes('OpenAI 後台') && gProg3.includes('無法讀取 OpenAI 的回應') && gProg3.includes('重試這張'), gFail.images[0].error);
 
+  // 選 GPT 但沒填 OpenAI key（Anthropic 欄有值也不能拿來用）：顯示缺 key 訊息，不載入 SDK、不送任何請求
+  await open('');
+  await inject(['single']);
+  await selModel(GPT);
+  await setFile('fileNeutral', 0, 'case_gpt3.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'gpt image 3 loaded');
+  await evaluate(`delete window.__SPINE_AI_MOCK__; document.getElementById('openaiKey').value = '';
+    document.getElementById('apiKey').value = 'sk-ant-smoke-fake-a'; performance.clearResourceTimings(); true`);
+  await click('startBtn');
+  const gNoKey = await poll(async () => { const s = await snap(); return !s.running && s.globalError ? s : null; }, 10000, 'missing key error');
+  const sentNoKey = await evaluate(`performance.getEntriesByType('resource').map(e => e.name).filter(n => /openai|anthropic|jsdelivr/i.test(n))`);
+  check('G14 選 GPT 未填 OpenAI key：顯示「請先輸入 OpenAI API Key。」，影像未送出、沒有任何對外請求',
+    gNoKey.globalError.userMessage === '請先輸入 OpenAI API Key。' && gNoKey.images[0].status === 'idle'
+    && (await evaluate('window.__calls.length')) === 0 && sentNoKey.length === 0, { err: gNoKey.globalError, status: gNoKey.images[0].status, sentNoKey });
+
   check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
 

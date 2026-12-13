@@ -253,8 +253,12 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #        GPT-6.3 Astra 是醫師每次自己選的另一個選項：沒有經過本專案評估（下方的成本與表現數字都是 Claude 的），
 #        提示詞與 schema 是為 Claude 調的。價格：輸入每百萬 token 8 美元、輸出（含推理 token）每百萬 token 40 美元。
 #        送 OpenAI 的是同一批遮罩後影像（detail: original，不讓 OpenAI 縮圖）、store: false（不把這次請求存成可再取用的 response 物件）、失敗不自動重試。
-#        限制：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器讀不到；key 無效、專案未開通 gpt-6.3-astra、額度不足或斷網，
-#        頁面都只能顯示同一句「無法讀取 OpenAI 的回應…」，詳細原因只能到 OpenAI 後台（platform.openai.com 的 Usage／Logs）查。
+#        限制：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器讀不到；key 無效、專案未開通 gpt-6.3-astra、額度不足、請求格式不被接受或斷網，
+#        頁面都只能顯示同一句「無法讀取 OpenAI 的回應…」，詳細原因只能到 OpenAI 後台（platform.openai.com 的 Logs）查。
+#        逾時另有訊息（可能已計費，按「重試這張」會再收費）；兩張影像用了不同模型時，報告區會提醒。
+#        請求格式檢查（付費，最多約 0.11 美元，需醫師同意才跑）：node llm_eval/openai_format_check.mjs
+#        用頁面自己的程式碼組出 stage 1、stage 2 請求（合成灰圖、max_output_tokens 調小），在 Node 送出（沒有 CORS，讀得到錯誤內容），
+#        印出「格式被接受（status=…）」或「被拒：…」。加 --dry-run 只印請求結構、不送出；key 讀 .env 的 OPENAI_API_KEY（不會印出）。
 #    (2) 上傳 1–2 張影像（也可在頁面按 Ctrl+V 貼上截圖，或按各欄的「從剪貼簿貼上」），遮罩病歷號與日期區塊（遮罩後的影像才會送出）。
 #    (3) 兩階段標註：第一階段判斷節段命名與各節大致位置，第二階段在放大裁切圖上逐節標 4 角點。
 #    (4) 每張影像都必須由醫師核對節段命名（數到 S1／L5 是否正確），確認後才會產生報告；
@@ -383,7 +387,9 @@ python api_server_vertebra.py   # http://localhost:8001
 - `toStrictSchema(schema)`：純函式，送 OpenAI 前把 `pipeline-prompts` 的 schema 轉成 strict 相容格式（不改動原物件，Claude 照舊用原 schema）：每層 object 的所有屬性列入 `required`、加 `additionalProperties: false`；原本可選的屬性改成可為 null（`type` 加 `'null'`、`enum` 加 `null`，`$ref`／`anyOf` 包成 `anyOf: [..., {type:'null'}]`）；遇到 `allOf`、`not`、`if/then/else`、`dependentRequired` 等不支援的關鍵字直接拋錯。現有兩份 schema 本來就全部 required，轉換後內容不變。
 - `denullOptional(json, schema)`：OpenAI 回傳後、交給 `validateStage1`／`validateStage2` 之前，只刪除「原本可選、被改成可為 null」且值為 null 的欄位（視同欄位不存在）。原本就允許 null 的欄位（第二階段無法判定的角點）保留。
 - 回應解析順序：`status: 'incomplete'`（`max_output_tokens` → 截斷；`content_filter` → 拒答）→ 內容有 `refusal` → 拒答（顯示拒答文字）→ 取 `output_text`（沒有便利屬性時串接 `output[].content[]` 的 `output_text`）並解析 JSON。
-- 錯誤：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器只看得到 Connection error，所以 SDK 已載入、請求已送出後的所有連線類失敗都顯示同一句「無法讀取 OpenAI 的回應。可能原因：API key 無效、專案未開通 gpt-6.3-astra、額度不足，或網路中斷…」；CDN 載不到 SDK 另有專屬訊息。401／403／404 `model_not_found`／429 的中文訊息仍保留，供將來讀得到錯誤回應時使用。
+- 錯誤：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器只看得到 Connection error，所以 SDK 已載入、請求已送出後的連線類失敗都顯示同一句「無法讀取 OpenAI 的回應。可能原因：API key 無效、專案未開通 gpt-6.3-astra、額度不足、請求格式不被 OpenAI 接受，或網路中斷…（請到 OpenAI 後台的 Logs 頁面查看）」。逾時另有類別（`timeout`，提醒可能已計費、重試會再收費）；TypeError 等程式錯誤歸為 `internal`，不當成連線問題；回應狀態不是 `completed`／`incomplete`／`failed`（例如 cancelled、queued）時另有錯誤。CDN 載不到 SDK 另有專屬訊息。401／403／404 `model_not_found`／429 的中文訊息仍保留，供將來讀得到錯誤回應時使用。
+- `toStrictSchema` 另外拒絕 `oneOf`、`prefixItems`，並檢查巢狀不超過 10 層（根層算第 1 層，每進一層 properties 或 items 加 1）。
+- `llm_eval/openai_format_check.mjs`：因為瀏覽器讀不到錯誤，另用這支 Node 腳本確認請求格式。放在 `llm_eval/` 而不是 `tests/`，因為它會付費呼叫 API、讀 `.env`，和 `run_two_stage.py` 同類，不屬於可隨時重跑的免費測試。
 
 ### 判讀規則
 

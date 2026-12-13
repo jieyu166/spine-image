@@ -353,6 +353,15 @@ test('buildExport：GPT 跑的影像 method 標為 GPT two-stage，servedModels 
   assert.deepEqual(d.annotationReview.servedModels, ['gpt-6.3-astra']);
 });
 
+test('modelMismatchNote：兩張影像要求的模型不同時給一行提醒；相同或只有一張時為空', () => {
+  assert.equal(U.modelMismatchNote([{ role: 'flexion', model: 'claude-opus-5-5' }, { role: 'extension', model: 'gpt-6.3-astra' }]),
+    '兩張影像使用不同模型：Flexion claude-opus-5-5、Extension gpt-6.3-astra。');
+  assert.equal(U.modelMismatchNote([{ role: 'flexion', model: 'gpt-6.3-astra' }, { role: 'extension', model: 'gpt-6.3-astra' }]), '');
+  assert.equal(U.modelMismatchNote([{ role: 'neutral', model: 'gpt-6.3-astra' }]), '');
+  assert.equal(U.modelMismatchNote([{ role: 'flexion', model: 'gpt-6.3-astra' }, { role: 'extension', model: null }]), '');
+  assert.equal(U.modelMismatchNote([]), '');
+});
+
 test('otherServedModels：OpenAI 帶日期後綴的 snapshot id 不算備援；Claude 維持完全比對', () => {
   assert.deepEqual(plain(U.otherServedModels({ model: 'gpt-6.3-astra',
     calls: [{ model: 'gpt-6.3-astra-2026-12-11' }, { model: 'gpt-6.3-astra-20261211' }, { model: 'gpt-6.3-astra' }] })), []);

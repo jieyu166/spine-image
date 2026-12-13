@@ -127,6 +127,7 @@
     <h2>4. 報告</h2>
     <div id="reportGate" class="banner warn"></div>
     <div id="reportNotice" class="banner hidden"></div>
+    <div id="reportModels" class="banner warn hidden" role="status"></div>
     <textarea id="reportText" rows="14" spellcheck="false" placeholder="所有影像都完成並按下「節數已確認」後才會產生報告。"></textarea>
     <div id="reportUnchecked" class="banner warn hidden" role="status"></div>
     <div class="row">
@@ -1098,7 +1099,7 @@
     // 與 ai-report-probe-openai.html 相同的釘選版本
     const OPENAI_SDK_URL = 'https://cdn.jsdelivr.net/npm/openai@7.74.0/+esm';
     const BETAS = ['server-side-fallback-2026-07-01'];
-    const KINDS = ['auth', 'rate', 'network', 'refusal', 'truncated', 'invalid_json', 'other'];
+    const KINDS = ['auth', 'rate', 'network', 'timeout', 'refusal', 'truncated', 'invalid_json', 'internal', 'other'];
     // OpenAI：推理 token 也算在 max_output_tokens 內，所以比 Claude 版多給 50%（模型上限 128000）
     const OPENAI_OUTPUT_FACTOR = 1.5;
     const OPENAI_MAX_OUTPUT = 128000;
@@ -1108,8 +1109,11 @@
     const OPENAI_PATCH = 32;
     const OPENAI_MAX_PATCHES = 30000;
     // 實測（2026-12-13）：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器讀不到，只看得到 Connection error
-    const OPENAI_UNREADABLE_TEXT = '無法讀取 OpenAI 的回應。可能原因：API key 無效、專案未開通 gpt-6.3-astra、額度不足，或網路中斷'
-      + '（OpenAI 的錯誤回應瀏覽器無法讀取，詳細原因請到 OpenAI 後台查看）。';
+    const OPENAI_UNREADABLE_TEXT = '無法讀取 OpenAI 的回應。可能原因：API key 無效、專案未開通 gpt-6.3-astra、額度不足、'
+      + '請求格式不被 OpenAI 接受，或網路中斷（OpenAI 的錯誤回應瀏覽器無法讀取，詳細原因請到 OpenAI 後台的 Logs 頁面查看）。';
+    const OPENAI_TIMEOUT_TEXT = 'OpenAI 回應逾時。這次請求可能已經計費；按「重試這張」會重新送出並再次收費。';
+    // 嚴格結構化輸出的巢狀上限（OpenAI 文件：最多 10 層）
+    const OPENAI_MAX_NESTING = 10;
 
     class StageError extends Error {
       constructor(kind, message, extra) {
@@ -1159,8 +1163,8 @@
     // ---------- OpenAI strict 結構化輸出 ----------
     // 送 OpenAI 前才轉換；不改動輸入（同一份 schema 也要送 Claude）。
     // 每層 object：所有屬性列入 required、additionalProperties:false；原本可選的屬性改成可為 null。
-    const UNSUPPORTED = ['allOf', 'not', 'if', 'then', 'else', 'dependentRequired', 'dependentSchemas',
-      'patternProperties', 'unevaluatedProperties', 'propertyNames'];
+    const UNSUPPORTED = ['allOf', 'oneOf', 'not', 'if', 'then', 'else', 'dependentRequired', 'dependentSchemas',
+      'patternProperties', 'unevaluatedProperties', 'propertyNames', 'prefixItems'];
     function nullable(s) {
       if (s.$ref || s.anyOf) {
         const opts = s.anyOf ? s.anyOf.slice() : [{ $ref: s.$ref }];
@@ -1176,8 +1180,10 @@
       if (Array.isArray(s.enum) && !s.enum.includes(null)) out.enum = [...s.enum, null];
       return out;
     }
-    function strictNode(s, where) {
+    // depth：根層為 1，每進一層 properties 或 items 加 1（anyOf 的選項與 $defs 不另加層）
+    function strictNode(s, where, depth = 1) {
       if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error(`toStrictSchema：${where} 不是 schema 物件`);
+      if (depth > OPENAI_MAX_NESTING) throw new Error(`toStrictSchema：${where} 超過 OpenAI strict 的巢狀上限 ${OPENAI_MAX_NESTING} 層`);
       for (const k of UNSUPPORTED) if (k in s) throw new Error(`toStrictSchema：${where} 使用 OpenAI strict 不支援的 ${k}`);
       const out = { ...s };
       const isObject = s.type === 'object' || (Array.isArray(s.type) && s.type.includes('object')) || s.properties;
@@ -1189,18 +1195,19 @@
         }
         out.properties = {};
         for (const [name, sub] of Object.entries(props)) {
-          const conv = strictNode(sub, `${where}.properties.${name}`);
+          const conv = strictNode(sub, `${where}.properties.${name}`, depth + 1);
           out.properties[name] = req.has(name) ? conv : nullable(conv);
         }
         out.required = Object.keys(props);
         out.additionalProperties = false;
       }
-      if (s.items) out.items = strictNode(s.items, `${where}.items`);
-      if (Array.isArray(s.anyOf)) out.anyOf = s.anyOf.map((x, i) => strictNode(x, `${where}.anyOf[${i}]`));
+      if (s.items) out.items = strictNode(s.items, `${where}.items`, depth + 1);
+      if (Array.isArray(s.anyOf)) out.anyOf = s.anyOf.map((x, i) => strictNode(x, `${where}.anyOf[${i}]`, depth));
       for (const defs of ['$defs', 'definitions']) {
         if (s[defs]) {
           out[defs] = {};
-          for (const [name, sub] of Object.entries(s[defs])) out[defs][name] = strictNode(sub, `${where}.${defs}.${name}`);
+          // $ref 可能從任何深度引用，保守地從被引用處（至少第 2 層）起算
+          for (const [name, sub] of Object.entries(s[defs])) out[defs][name] = strictNode(sub, `${where}.${defs}.${name}`, depth + 1);
         }
       }
       return out;
@@ -1298,6 +1305,29 @@
 
     const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 
+    // responses.create 拋出的錯誤 → 分類：
+    //   有 HTTP status（目前瀏覽器讀不到，保留給將來或測試）→ 原樣交給 classifyError
+    //   逾時 → openai_timeout（可能已計費）
+    //   Connection error／CORS／斷網（瀏覽器無法分辨）→ openai_unreadable，統一一句話
+    //   其他（TypeError 等程式錯誤）→ internal，不算連線問題
+    function isTimeoutError(e) {
+      const name = String((e && e.name) || ''), msg = String((e && e.message) || '');
+      return /^APIConnectionTimeoutError$|^TimeoutError$/.test(name) || /timed? ?out/i.test(msg);
+    }
+    function isConnectionError(e) {
+      const name = String((e && e.name) || ''), msg = String((e && e.message) || '');
+      return name === 'APIConnectionError' || /connection error|failed to fetch|networkerror|network error|load failed|cors/i.test(msg);
+    }
+    function openAICallError(e) {
+      if (e && typeof e === 'object' && Number.isFinite(e.status)) {
+        try { e.provider = 'openai'; } catch (_) { /* 唯讀就算了 */ }
+        return e;
+      }
+      if (isTimeoutError(e)) return new StageError('openai_timeout', 'openai timeout', { provider: 'openai' });
+      if (isConnectionError(e)) return new StageError('openai_unreadable', 'openai response unreadable', { provider: 'openai' });
+      return new StageError('internal', 'internal error', { provider: 'openai', errorName: safeWord(e && e.name) || 'Error' });
+    }
+
     async function callOpenAIStage(client, params) {
       const req = buildOpenAIRequest(params);
       const t0 = nowMs();
@@ -1305,13 +1335,7 @@
       try {
         res = await client.responses.create(req);
       } catch (e) {
-        // 有 HTTP status 的錯誤（目前瀏覽器讀不到，保留給將來或測試）交給 classifyError；
-        // 沒有 status＝Connection error／CORS／斷網，瀏覽器無法分辨，統一一句話
-        if (e && typeof e === 'object' && Number.isFinite(e.status)) {
-          try { e.provider = 'openai'; } catch (_) { /* 唯讀就算了 */ }
-          throw e;
-        }
-        throw new StageError('openai_unreadable', 'openai response unreadable', { provider: 'openai' });
+        throw openAICallError(e);
       }
       const info = {
         usage: (res && res.usage) || {},
@@ -1329,6 +1353,10 @@
       }
       if (info.stopReason === 'failed') {
         throw new StageError('api_failed', 'response failed', { ...extra, apiMessage: (res.error && res.error.message) || '' });
+      }
+      // completed 以外的狀態（cancelled、queued、in_progress 或沒給）都不是完成的回應
+      if (info.stopReason !== 'completed') {
+        throw new StageError('openai_status', 'unexpected response status', { ...extra, responseStatus: safeWord(info.stopReason) || '未提供' });
       }
       for (const o of (res && Array.isArray(res.output) ? res.output : [])) {
         const r = (o && Array.isArray(o.content) ? o.content : []).find(c => c && c.type === 'refusal');
@@ -1379,7 +1407,9 @@
       for (const k of secrets || []) {
         if (typeof k === 'string' && k.length >= 4) out = out.split(k).join('[已遮蔽]');
       }
-      out = out.replace(/(?<![A-Za-z])sk-[A-Za-z0-9_\-*]*/g, '[已遮蔽]'); // 前面是字母不算（risk-free）
+      out = out.replace(/sk-ant-[A-Za-z0-9_\-]*/g, '[已遮蔽]'); // Anthropic key：不論前面是什麼字元都遮
+      // 一般 sk-：前面是字母不算（risk-free）；含 * 與 .（半遮的 sk-xxxx****yyyy、sk-abc1...wxyz）
+      out = out.replace(/(?<![A-Za-z])sk-[A-Za-z0-9_\-*.]*/g, '[已遮蔽]');
       return out.slice(0, 300);
     }
     const safeWord = (s, n = 40) => (typeof s === 'string' && /^[A-Za-z0-9_.\-]+$/.test(s) ? s.slice(0, n) : '');
@@ -1406,6 +1436,9 @@
         return out('network', `無法載入 ${vendor} SDK（需要連線到 cdn.jsdelivr.net），請確認網路後重試。`);
       }
       if (e.kind === 'openai_unreadable') return out('network', OPENAI_UNREADABLE_TEXT);
+      if (e.kind === 'openai_timeout') return out('timeout', OPENAI_TIMEOUT_TEXT);
+      if (e.kind === 'openai_status') return out('other', `OpenAI 回應狀態異常（${safeWord(e.responseStatus) || '未提供'}），回應沒有完成，請重試。`);
+      if (e.kind === 'internal') return out('internal', `頁面程式內部錯誤（${safeWord(e.errorName) || 'Error'}），不是連線問題；請重新整理頁面後重試，若一再發生請回報。`);
       if (e.kind === 'image_limit') {
         const dims = Number.isFinite(e.width) && Number.isFinite(e.height) ? `（${e.width}x${e.height}，${e.patches} patches）` : '';
         return out('other', `影像超過 OpenAI original 模式的 ${OPENAI_MAX_PATCHES.toLocaleString('en-US')} patches 上限或無法判讀尺寸${dims}，未送出。`);
@@ -1436,11 +1469,10 @@
         if (status === 429) return out('rate', '已達 OpenAI API 速率上限，請稍候一分鐘再試。');
         if (status && status >= 500) return out('other', `OpenAI 伺服器錯誤（HTTP ${status}），請稍後重試。`, apiMsg);
         if (status) return out('other', `OpenAI API 拒絕這次請求（HTTP ${status}${code ? '，' + code : ''}）。`, apiMsg);
-        if (/^APIConnection(Timeout)?Error$/.test(name) || /failed to fetch|networkerror|network error|load failed|connection error|timed out|cors/i.test(message)) {
-          return out('network', OPENAI_UNREADABLE_TEXT);
-        }
+        if (isTimeoutError(e)) return out('timeout', OPENAI_TIMEOUT_TEXT);
+        if (isConnectionError(e)) return out('network', OPENAI_UNREADABLE_TEXT);
         const n = safeWord(name);
-        return out('other', `發生未預期的錯誤${n ? '（' + n + '）' : ''}，請重試。`);
+        return out('internal', `頁面程式內部錯誤${n ? '（' + n + '）' : ''}，不是連線問題；請重新整理頁面後重試，若一再發生請回報。`);
       }
 
       if (status === 401 || type === 'authentication_error') return out('auth', 'API Key 無效或已撤銷，請確認後重新輸入。');
@@ -1460,7 +1492,7 @@
       return out('other', `發生未預期的錯誤${n ? '（' + n + '）' : ''}，請重試。`);
     }
 
-    return { SDK_URL, OPENAI_SDK_URL, BETAS, KINDS, OPENAI_MAX_PATCHES, OPENAI_TIMEOUT_MS, OPENAI_UNREADABLE_TEXT,
+    return { SDK_URL, OPENAI_SDK_URL, BETAS, KINDS, OPENAI_MAX_PATCHES, OPENAI_TIMEOUT_MS, OPENAI_UNREADABLE_TEXT, OPENAI_TIMEOUT_TEXT, OPENAI_MAX_NESTING,
       StageError, providerOf, createClient, buildRequest, buildOpenAIRequest, toStrictSchema, denullOptional,
       pngSize, openAIPatches, toOpenAIContent, callStage, classifyError, redact };
   })();
@@ -1778,6 +1810,12 @@
       if (modelProvider(requested) !== 'openai' || typeof served !== 'string') return false;
       return served.startsWith(requested + '-') && /^(\d{4}-\d{2}-\d{2}|\d{8})$/.test(served.slice(requested.length + 1));
     }
+    // 兩張模式下兩張影像要求的模型不同（例如換模型後只重試其中一張）：給報告區的一行提醒；相同時回傳空字串
+    function modelMismatchNote(images) {
+      const list = (images || []).filter(im => im && typeof im.model === 'string' && im.model);
+      if (new Set(list.map(im => im.model)).size < 2) return '';
+      return '兩張影像使用不同模型：' + list.map(im => `${ROLE_TEXT[im.role] || im.role} ${im.model}`).join('、') + '。';
+    }
     function otherServedModels(im) {
       return servedModels(im && im.calls).filter(m => !sameServedModel(m, im && im.model));
     }
@@ -2043,7 +2081,7 @@
       return `新增 ${name}：請點${CORNER_LABEL[`${end}.${side}`]}（${doneCount + 1}/${req.length}）；Esc 取消`;
     }
 
-    return { EPS, DEFAULT_MODEL, MODELS, modelProvider, sameServedModel, MAX_TOKENS, STEPS, roundHalfEven,
+    return { EPS, DEFAULT_MODEL, MODELS, modelProvider, sameServedModel, modelMismatchNote, MAX_TOKENS, STEPS, roundHalfEven,
       defaultMasksPx, normalizeRect, maskAt, fitsApi, renderSize, stage1Plan, stage2Plan, gridTicks, gridFontSize,
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
       stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
@@ -3173,6 +3211,9 @@
     $('exportBtn').disabled = !v.exportEnabled;
     $('regenBtn').classList.toggle('hidden', !v.showRegen);
     $('keepBtn').classList.toggle('hidden', !v.showKeep);
+    const modelNote = UiCore.modelMismatchNote(list.filter(im => im.status === 'done' || im.status === 'failed'));
+    $('reportModels').textContent = modelNote;
+    $('reportModels').classList.toggle('hidden', !modelNote);
     // I4b：報告未涵蓋的椎體與節段，列在複製鈕上方
     state.unchecked = composed ? composed.unchecked : [];
     const box = $('reportUnchecked');
@@ -3332,7 +3373,7 @@
         keyRows: { anthropic: !$('rowAnthropicKey').classList.contains('hidden'), openai: !$('rowOpenaiKey').classList.contains('hidden') },
         active: state.active, adding: state.adding ? { name: state.adding.name, done: state.adding.done } : null, tool: state.tool, running: state.running, runModel: state.runModel,
         globalError: state.globalError, reportText: $('reportText').value, reportDirty: state.reportDirty,
-        reportCarried: state.reportCarried, reportNotice: $('reportNotice').textContent,
+        reportCarried: state.reportCarried, reportNotice: $('reportNotice').textContent, reportModelsText: $('reportModels').textContent,
         reportGateClass: $('reportGate').className, reportGateText: $('reportGate').textContent,
         unchecked: state.unchecked, uncheckedText: $('reportUnchecked').textContent,
         uncheckedVisible: !$('reportUnchecked').classList.contains('hidden'),

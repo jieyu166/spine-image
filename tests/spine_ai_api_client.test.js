@@ -451,9 +451,8 @@ test('callStage（openai）：沒有文字或不是 JSON → invalid_json；stat
 test('callStage（openai）：Connection error／CORS／斷網一律顯示同一句「無法讀取 OpenAI 的回應」', async () => {
   const errors = [
     Object.assign(new Error('Connection error.'), { name: 'APIConnectionError' }),
-    Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }),
+    Object.assign(new Error(`Connection error. ${OPENAI_KEY}`), { name: 'APIConnectionError' }),
     new TypeError('Failed to fetch'),
-    new Error(`weird ${OPENAI_KEY}`),
   ];
   for (const e of errors) {
     const err = await A.callStage(fakeOpenAI(null, e), GPT_PARAMS).then(() => null, x => x);
@@ -462,7 +461,8 @@ test('callStage（openai）：Connection error／CORS／斷網一律顯示同一
     assert.equal(c.userMessage, A.OPENAI_UNREADABLE_TEXT);
     assert.ok(!JSON.stringify(c).includes(OPENAI_KEY));
   }
-  assert.match(A.OPENAI_UNREADABLE_TEXT, /OpenAI 後台/);
+  assert.match(A.OPENAI_UNREADABLE_TEXT, /OpenAI 後台的 Logs 頁面/);
+  assert.match(A.OPENAI_UNREADABLE_TEXT, /請求格式不被 OpenAI 接受/);
   // 直接分類（未經 callStage）時給 provider 也是同一句
   assert.equal(A.classifyError({ name: 'APIConnectionError', message: 'Connection error.' }, [], 'openai').userMessage, A.OPENAI_UNREADABLE_TEXT);
 });
@@ -496,7 +496,7 @@ test('redact：遮蔽 sk-ant-、sk-proj-、sk- 與半遮的 sk-xxxx****yyyy，�
   const s = A.redact(`a sk-ant-api03-XYZ b sk-proj-AbC_12-x c sk-1234567890 d sk-inval****robe. e risk-free task-list`);
   assert.ok(!/sk-/.test(s.replace(/risk-free|task-list/g, '')), s);
   assert.match(s, /risk-free task-list/);
-  assert.match(s, /\[已遮蔽\]\. e/);
+  assert.match(s, /\[已遮蔽\] e/); // 句尾的 . 也一起遮（避免 sk-abc1...wxyz 露出末 4 碼）
   assert.equal(A.redact(`x ${OPENAI_KEY} y`, [OPENAI_KEY]), 'x [已遮蔽] y');
   assert.equal(A.redact('key=sk-proj-abc_1 1sk-xyz'), 'key=[已遮蔽] 1[已遮蔽]');
 });
@@ -506,4 +506,66 @@ test('callStage：Claude 模型仍走 Anthropic 串流路徑，不呼叫 respons
   const r = await A.callStage(client, PARAMS);
   assert.deepEqual(plain(r.json), { ok: true });
   assert.equal(client.calls.length, 1);
+});
+
+test('redact：前面黏著字元的 sk-ant- 仍遮蔽；sk-abc1...wxyz 不露出末 4 碼', () => {
+  assert.equal(A.redact('xsk-ant-api03-SECRETVALUE_123 end'), 'x[已遮蔽] end');
+  assert.equal(A.redact('id_sk-ant-abc'), 'id_[已遮蔽]');
+  assert.equal(A.redact('key sk-abc1...wxyz end'), 'key [已遮蔽] end');
+  assert.ok(!/wxyz|SECRET/.test(A.redact('a sk-abc1...wxyz b xsk-ant-api03-SECRET')));
+  assert.equal(A.redact('risk-free'), 'risk-free');
+});
+
+test('callStage（openai）：逾時有自己的類別與訊息（可能已計費、重試會再收費）', async () => {
+  for (const e of [Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }),
+    Object.assign(new Error('signal timed out'), { name: 'TimeoutError' })]) {
+    const err = await A.callStage(fakeOpenAI(null, e), GPT_PARAMS).then(() => null, x => x);
+    const c = A.classifyError(err);
+    assert.equal(c.kind, 'timeout');
+    assert.equal(c.userMessage, 'OpenAI 回應逾時。這次請求可能已經計費；按「重試這張」會重新送出並再次收費。');
+  }
+  assert.equal(A.classifyError({ name: 'APIConnectionTimeoutError', message: 'Request timed out.' }, [], 'openai').kind, 'timeout');
+  assert.ok(A.KINDS.includes('timeout') && A.KINDS.includes('internal'));
+});
+
+test('callStage（openai）：程式錯誤（TypeError 等）不算連線問題，顯示為內部程式錯誤', async () => {
+  for (const [e, n] of [[new TypeError('client.responses.create is not a function'), 'TypeError'],
+    [new ReferenceError('x is not defined'), 'ReferenceError'], [new Error(`weird ${OPENAI_KEY}`), 'Error']]) {
+    const err = await A.callStage(fakeOpenAI(null, e), GPT_PARAMS).then(() => null, x => x);
+    const c = A.classifyError(err, [OPENAI_KEY]);
+    assert.equal(c.kind, 'internal', e.message);
+    assert.match(c.userMessage, new RegExp(`頁面程式內部錯誤（${n}）`));
+    assert.match(c.userMessage, /不是連線問題/);
+    assert.notEqual(c.userMessage, A.OPENAI_UNREADABLE_TEXT);
+    assert.ok(!JSON.stringify(c).includes(OPENAI_KEY));
+  }
+  // 沒有 responses 的 client（程式錯誤）也一樣
+  const err = await A.callStage({}, GPT_PARAMS).then(() => null, x => x);
+  assert.equal(A.classifyError(err).kind, 'internal');
+});
+
+test('callStage（openai）：completed 以外的未知狀態（cancelled、queued、未提供）有自己的錯誤，不當成 invalid_json', async () => {
+  for (const status of ['cancelled', 'queued', 'in_progress', undefined]) {
+    const err = await A.callStage(fakeOpenAI(resp({ status })), GPT_PARAMS).then(() => null, x => x);
+    assert.equal(err.kind, 'openai_status', String(status));
+    const c = A.classifyError(err);
+    assert.equal(c.kind, 'other');
+    assert.match(c.userMessage, new RegExp(`OpenAI 回應狀態異常（${status || '未提供'}）`));
+  }
+});
+
+test('toStrictSchema：拒絕 oneOf、prefixItems，並限制最多 10 層巢狀', () => {
+  const wrap = sub => ({ type: 'object', required: ['a'], properties: { a: sub } });
+  assert.throws(() => A.toStrictSchema(wrap({ oneOf: [{ type: 'string' }, { type: 'number' }] })), /oneOf/);
+  assert.throws(() => A.toStrictSchema(wrap({ type: 'array', prefixItems: [{ type: 'string' }] })), /prefixItems/);
+  const nest = n => { let s = { type: 'string' }; for (let i = 1; i < n; i++) s = { type: 'object', required: ['k'], properties: { k: s } }; return s; };
+  // nest(n)：最外層是 object、共 n 層（根層為第 1 層）
+  assert.equal(A.OPENAI_MAX_NESTING, 10);
+  assert.doesNotThrow(() => A.toStrictSchema(nest(10)));
+  assert.throws(() => A.toStrictSchema(nest(11)), /巢狀上限 10 層/);
+  // 陣列的 items 也算一層
+  const arr = { type: 'object', required: ['k'], properties: { k: { type: 'array', items: nest(9) } } };
+  assert.throws(() => A.toStrictSchema(arr), /巢狀上限/);
+  // 實際 schema 在上限內
+  for (const stage of ['stage1', 'stage2']) assert.doesNotThrow(() => A.toStrictSchema(prompts[stage].schema));
 });
