@@ -47,16 +47,16 @@ Build the primary queue as the union of:
 
 Remove duplicates while retaining these ten cases:
 
-1. `81312013`
-2. `80339761`
-3. `21383869`
-4. `18971571-2`
-5. `81314815`
-6. `80552846`
-7. `18971571-1`
-8. `81161252`
-9. `80813115-1`
-10. `21584353`
+1. `91000081`
+2. `91000065`
+3. `91000024`
+4. `91000016-2`
+5. `91000083`
+6. `91000068`
+7. `91000016-1`
+8. `91000077`
+9. `91000073-1`
+10. `91000025`
 
 Cases with an existing overlay link retain it. Count-mismatch-only cases may link to their row in the report but do not require new inference or new overlays for this report-only change.
 

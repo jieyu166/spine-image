@@ -400,7 +400,7 @@ def test_main_allowlist_dry_run_validates_selection_without_writing(
 ):
     images_dir = configure_scan(monkeypatch, tmp_path)
     entries = []
-    for stem in ("80145593", "80294005"):
+    for stem in ("91000059", "91000063"):
         annotation = images_dir / f"{stem}.json"
         write_annotation(annotation)
         (images_dir / f"{stem}.png").write_bytes(stem.encode("ascii"))

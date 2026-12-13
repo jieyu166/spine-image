@@ -95,16 +95,16 @@ Insert this exact queue:
 
 | Priority | Case | Fold | Reason | Existing overlay |
 |---:|---|---:|---|---|
-| 1 | 81312013 | 5 | Extreme landmark outlier | [overlay](worst_cases/01_fold5_idx2_81312013.png) |
-| 2 | 80339761 | 3 | Large multi-level error; implant-related failure suspected | [overlay](worst_cases/03_fold3_idx38_80339761.png) |
-| 3 | 21383869 | 4 | Large landmark error | [overlay](worst_cases/04_fold4_idx6_21383869.png) |
-| 4 | 18971571-2 | 3 | Count mismatch and legacy annotation-version issue | [overlay](worst_cases/07_fold3_idx10_18971571-2.png) |
-| 5 | 81314815 | 3 | Large landmark outlier | [overlay](worst_cases/09_fold3_idx11_81314815.png) |
-| 6 | 80552846 | 3 | Large landmark outlier | [overlay](worst_cases/10_fold3_idx34_80552846.png) |
-| 7 | 18971571-1 | 3 | Count mismatch 6→7 | Not generated |
-| 8 | 81161252 | 1 | Count mismatch 6→7 | Not generated |
-| 9 | 80813115-1 | 4 | Count mismatch 6→7 | Not generated |
-| 10 | 21584353 | 3 | Count mismatch 6→7 | Not generated |
+| 1 | 91000081 | 5 | Extreme landmark outlier | [overlay](worst_cases/01_fold5_idx2_91000081.png) |
+| 2 | 91000065 | 3 | Large multi-level error; implant-related failure suspected | [overlay](worst_cases/03_fold3_idx38_91000065.png) |
+| 3 | 91000024 | 4 | Large landmark error | [overlay](worst_cases/04_fold4_idx6_91000024.png) |
+| 4 | 91000016-2 | 3 | Count mismatch and legacy annotation-version issue | [overlay](worst_cases/07_fold3_idx10_91000016-2.png) |
+| 5 | 91000083 | 3 | Large landmark outlier | [overlay](worst_cases/09_fold3_idx11_91000083.png) |
+| 6 | 91000068 | 3 | Large landmark outlier | [overlay](worst_cases/10_fold3_idx34_91000068.png) |
+| 7 | 91000016-1 | 3 | Count mismatch 6→7 | Not generated |
+| 8 | 91000077 | 1 | Count mismatch 6→7 | Not generated |
+| 9 | 91000073-1 | 4 | Count mismatch 6→7 | Not generated |
+| 10 | 91000025 | 3 | Count mismatch 6→7 | Not generated |
 ```
 
 - [ ] **Step 5: Reframe the complete mismatch table as an audit appendix**
@@ -193,9 +193,9 @@ section = report.split(
     "## Primary review queue: L-spine non-NHANES", 1
 )[1].split("## Ten worst OOF overlays", 1)[0]
 expected = {
-    "81312013", "80339761", "21383869", "18971571-2",
-    "81314815", "80552846", "18971571-1", "81161252",
-    "80813115-1", "21584353",
+    "91000081", "91000065", "91000024", "91000016-2",
+    "91000083", "91000068", "91000016-1", "91000077",
+    "91000073-1", "91000025",
 }
 found = set(re.findall(r"\|\s*\d+\s*\|\s*([^|\s]+)\s*\|", section))
 assert found == expected

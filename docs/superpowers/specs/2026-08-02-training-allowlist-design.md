@@ -16,7 +16,7 @@ Create a reproducible training cohort from the physician pair-review manifest wi
 - Reject unknown, ambiguous, missing, size-changed, or malformed pairs.
 - Never infer or fabricate missing middle points.
 
-For the 2026-08-02 cohort, the approved overrides are `20285873L1`, `81340744`, `52780208`, and `80324056`.
+For the 2026-08-02 cohort, the approved overrides are `91000020L1`, `91000084`, `91000052`, and `91000064`.
 
 ## Artifacts and data flow
 

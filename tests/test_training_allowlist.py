@@ -74,8 +74,8 @@ def review_manifest(pair_rows):
 
 def test_build_allowlist_includes_reviewed_match_and_locks_current_hashes(tmp_path):
     builder = load_builder()
-    image_path, annotation = make_pair(tmp_path, "80145593")
-    json_path = "Images/80145593.json"
+    image_path, annotation = make_pair(tmp_path, "91000059")
+    json_path = "Images/91000059.json"
     manifest = review_manifest([{
         "image_path": image_path,
         "json_path": json_path,
@@ -101,7 +101,7 @@ def test_build_allowlist_includes_reviewed_match_and_locks_current_hashes(tmp_pa
         "excluded": 0,
     }
     assert result["entries"] == [{
-        "stem": "80145593",
+        "stem": "91000059",
         "image": {
             "path": image_path,
             "size": 5,

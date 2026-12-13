@@ -165,25 +165,25 @@ test('scanner pairs only exact full stem in the same directory', () => {
 test('known filename mismatch can be paired manually without reusing either file', () => {
   const page = loadHtmlScript(pagePath);
   const files = [
-    fakeFile('Images/8014559.png'),
-    fakeFile('Images/80145593.json'),
+    fakeFile('Images/9100005.png'),
+    fakeFile('Images/91000059.json'),
     fakeFile('Images/other.png'),
     fakeFile('Images/other.json'),
   ];
   const result = scan(page, files, [{
-    imagePath: 'Images/8014559.png',
-    jsonPath: 'Images/80145593.json',
+    imagePath: 'Images/9100005.png',
+    jsonPath: 'Images/91000059.json',
   }]);
 
   const manual = result.pairs.find(pair => pair.manual);
-  assert.equal(manual.imagePath, 'Images/8014559.png');
-  assert.equal(manual.jsonPath, 'Images/80145593.json');
+  assert.equal(manual.imagePath, 'Images/9100005.png');
+  assert.equal(manual.jsonPath, 'Images/91000059.json');
   assert.equal(result.unmatchedImages.length, 0);
   assert.equal(result.unmatchedJson.length, 0);
 
   const reused = scan(page, files, [
-    { imagePath: 'Images/8014559.png', jsonPath: 'Images/80145593.json' },
-    { imagePath: 'Images/8014559.png', jsonPath: 'Images/other.json' },
+    { imagePath: 'Images/9100005.png', jsonPath: 'Images/91000059.json' },
+    { imagePath: 'Images/9100005.png', jsonPath: 'Images/other.json' },
   ]);
   assert.ok(reused.errors.some(error => error.code === 'manual_pair_reuse'));
 });

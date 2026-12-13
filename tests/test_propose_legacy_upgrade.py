@@ -58,7 +58,7 @@ def test_is_legacy_detects_missing_t12_or_s1_inferior():
 def test_build_proposal_upgrades_convention_without_moving_physician_points():
     src = _legacy_v20()
     frozen = copy.deepcopy(src)
-    proposal, changes = build_proposal(src, _oof_case(), '21584353', 'Images/21584353.json', 'run')
+    proposal, changes = build_proposal(src, _oof_case(), '91000025', 'Images/91000025.json', 'run')
 
     assert src == frozen, 'input must not be mutated'
     names = [v['name'] for v in proposal['vertebrae']]
@@ -87,7 +87,7 @@ def test_build_proposal_upgrades_convention_without_moving_physician_points():
     assert proposal['version'] == '2.3'
     assert proposal['reviewProposal']['status'] == 'proposed'
     assert proposal['reviewProposal']['changes'] == changes
-    assert proposal['imageInfo']['filename'] == '21584353.png'
+    assert proposal['imageInfo']['filename'] == '91000025.png'
 
 
 def test_build_proposal_rejects_model_t12_that_lands_on_l1_or_below():

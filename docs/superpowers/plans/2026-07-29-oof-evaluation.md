@@ -46,10 +46,10 @@ train/validation each raise `ValueError`.
 ```python
 def test_validate_fold_assignments_maps_every_sample_once():
     annotations = [
-        {"image_path": r"Images\202607\80145593.png"},
-        {"image_path": r"Images\202607\80145593-2.png"},
-        {"image_path": r"Images\202607\80294005.png"},
-        {"image_path": r"Images\202607\80655287.png"},
+        {"image_path": r"Images\202607\91000059.png"},
+        {"image_path": r"Images\202607\91000059-2.png"},
+        {"image_path": r"Images\202607\91000063.png"},
+        {"image_path": r"Images\202607\91000070.png"},
     ]
     folds = [
         ([2, 3], [0, 1]),

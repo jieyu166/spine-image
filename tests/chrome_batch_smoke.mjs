@@ -119,7 +119,7 @@ try {
   assert.equal(loaded.scaleY, 1);
 
   await evaluate("markBatchMatch(); true");
-  await poll(() => evaluate("batchReviewController.currentIndex === 1 && annotationData?._fileName === 'Images/12056134.json'"));
+  await poll(() => evaluate("batchReviewController.currentIndex === 1 && annotationData?._fileName === 'Images/91000006.json'"));
   await evaluate(`
     document.getElementById('mismatchReason').value = 'image_patient_mismatch';
     document.getElementById('mismatchNote').value = '病人錯配，請確認';
