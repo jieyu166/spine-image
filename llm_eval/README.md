@@ -90,4 +90,4 @@ python llm_eval/score_corners.py --region C --gt-dir Images --pred-dir llm_eval/
 
 頸椎離線評估：待醫師核准費用，尚未執行
 
-**付費評估前必須先處理（醫師決定排除或遮罩）**：免費 dry-run 存下的送出影像中，caseC05 在脊椎旁有燒入的紅色編號標記，全景與 cervicothoracic 錨點圖都看得到；caseC04 在遮罩外有淡淡的類似手寫痕跡。付費跑之前，這兩張要依醫師決定排除（從對照表拿掉）或補遮罩。NHANES 案例只在遮罩外有底片邊緣的印字，沒有其他標記。
+**付費評估前必須先處理**：caseC05 在脊椎旁有燒入的紅色編號標記，全景與 cervicothoracic 錨點圖都看得到；caseC04 在遮罩外有淡淡的類似手寫痕跡。付費跑之前，這兩張要依醫師決定排除或遮罩。NHANES 案例只在遮罩外有底片邊緣的印字。
