@@ -28,6 +28,7 @@
 - 個資：影像代號用 `caseCNN`，對照表放在 gitignore 的 `Images/cspine_aliases.json`。程式、測試、文件、commit 不得出現檔名或病歷號。`llm_eval/runs/` 已經 gitignore。
 - 付費 API 呼叫只在醫師於對話中明確核准費用後才執行（Task 8）。agent 不得把真實 API Key 輸入網頁。
 - 介面文字、README 用繁體中文台灣用語。commit 只 add 該 task 列出的檔案，不要 add `docs/ANNOTATION_CORRECTION_NOTES.md`。分支維持 `feat/cspine-support`。
+- **刻意重複（R6、R7，審查時不得當缺陷）：** (a) `rules-core`、`report-core` 凍結且未匯出 `unit`／`sub`／`dot`／`mid`／`perpToward`，所以 `cobbDeg`、`analyzeCervical` 的節段迴圈、`cervicalDynamic` 的滑脫合併必須在 `cspine-rules`／`cspine-report` 重寫一份。(b) `chrome_ai_report_cspine_smoke.mjs` 的樣板（含 `pageHelpers`、`snap`）複製自凍結的 `chrome_ai_report_smoke.mjs`，不抽共用模組。可避免的重複不在此列：bbox 驗證與定性合併必須用共用 helper（見 Task 1、Task 6、Task 8）。
 - Smoke 執行方式：`CDP_PORT=9242 node tests/<smoke>.mjs "C:/Program Files/Google/Chrome/Application/chrome.exe" "$TEMP/<dir>"`。
 
 ## Review Focus
@@ -55,7 +56,7 @@
   - `toLevels(bodies, labels, region = 'L')`：依 `corners` 只輸出該節需要的終板；`T2` 與 null 不輸出。
   - `lowestCompleteLevel(levels) -> string|null`：C2–C7 中，`corners` 要求的角點全部有值的最下面一節。
   - `stage2CropBoxes(bodies, imgW, imgH, opts = {})`：`opts.bottom === true` 時在最後加 `{key:'bottom', upperIndex: last.index, lowerIndex: null, box}`。box 與 top 對稱：`clipBox(x0−0.5w, y1−0.5h, x1+0.5w, y1+0.5h)`，取最後一節的 bbox。
-  - `validateStage1Cervical(result, imgW, imgH) -> {ok, errors}`：bodies ≥ 3；index 連續；bbox 規則同腰椎；`suggestedC2Index` 為整數，且 `0 ≤ i ≤ min(1, bodies.length − 3)`（C2 上方最多一節，下方至少要有 C3、C4）；`lowestVisibleLevel` 為整數，且 `suggestedC2Index + 2 ≤ v ≤ bodies.length − 1`；`anteriorDirection` 為 left／right；`regionCheck` 屬於 enum。errors 寫中文。
+  - `validateStage1Cervical(result, imgW, imgH) -> {ok, errors}`：bodies ≥ 3；index 連續；bbox 規則與 `validateStage1` 共用同一個內部 helper（從 `validateStage1` 抽出，`validateStage1` 回傳形狀不變，不複製迴圈）；`suggestedC2Index` 為整數，且 `0 ≤ i ≤ min(1, bodies.length − 3)`（C2 上方最多一節，下方至少要有 C3、C4）；`lowestVisibleLevel` 為整數，且 `suggestedC2Index + 2 ≤ v ≤ bodies.length − 1`；`anteriorDirection` 為 left／right；`regionCheck` 屬於 enum。errors 寫中文。
   - `toV23Export(levels, imageInfo, review = {}, region = 'L')`：C 依 `reportLevels` 排序；C2 `boundaryType:'lower'`，points 為 `anteriorInferior/posteriorInferior`；T1 `'upper'`，points 為 `anteriorSuperior/posteriorSuperior`；`spineType:'C'`。C 只匯出到 `lowestCompleteLevel` 為止的 C2–C7，T1 則要上終板兩角都有才匯出；更下面的部分可見節不匯出（標註工具匯入時會跳過有 null 點的椎體）。`annotationComplete` 為「C2–T1 全部匯出且沒有 null 點」。`truncatedReason`：完整時 `null`；匯出的節中有 null 點時 `'other'`；其餘（只缺下段節）`'obscured'`，同標註工具。腰椎分支不變。
 
 - [ ] **Step 1：寫失敗測試** `tests/spine_ai_cspine_pipeline.test.js`（只載入 `pipeline-core`）
@@ -90,6 +91,7 @@
   - `cervical stage1 欄位對得上介面`：properties 的鍵排序後等於上表；`qualitative.boneDensity.enum` 等於 `['normal','diminished','osteoporotic']`；`opll.properties.levels.items.type === 'integer'`。
   - `cervical prompt 內容`：stage1 system 符合 `/C2/`、`/dens|odontoid/i`、`/regionCheck/`、`/lowestVisibleLevel/`、`/shoulder/i`；stage2 system 符合 `/bottom/`，且不符合 `/iliac|sacrum|rib/i`。
   - `cervical anchorCrops`：兩個鍵都有，`0 ≤ y0 < y1 ≤ 1`。
+  - `cervical schema 可被 toStrictSchema 轉換`（R4）：本測試要另外載入 `pipeline-prompts` JSON 與 `api-client` 區塊；`api-client` 會覆寫 `module.exports`，所以載入前先把 `PipelineCore` 存進區域變數。`ApiClient.toStrictSchema(PROMPTS.cervical.stage1.schema)` 與 `ApiClient.toStrictSchema(PROMPTS.stage2.schema)` 都不拋錯。
 - [ ] **Step 2：** 跑該檔，預期 FAIL（`PROMPTS.cervical` undefined）。
 - [ ] **Step 3：** 撰寫 `cervical` 的提示詞與 schema。
 - [ ] **Step 4：** 新測試 PASS。腰椎 prompts 不變的檢查：
@@ -121,6 +123,7 @@
 
 - [ ] **Step 1：寫失敗測試**（點位在測試內合成；終板角度用 helper 產生）
   - `cervicalSegmentName` 兩例如上。
+  - 精確邊界與浮點雜訊（R10，每項都要有）：曲度剛好 10° → finding null（不算 loss），剛好 −10° → `'reversal'`；滑脫剛好 10% → 回報（antero、`'gradeI'`），剛好 −10% → retro、`'mild'`；狹窄 `discMean` 剛好 0.75 × baseline → 不判狹窄；collapse ratio 剛好 0.8 → null、剛好 0.75 → suspect（不是 mild）；浮點雜訊輸入（例如 9.9999999996°、10.0000000004%）經 1e-6 四捨五入後視為剛好 10。
   - 曲度：C2 下終板對 C7 下終板 +15° → finding null；+9.5° → `'loss'`；−9.5° → `'loss'`；−10.5° → `'reversal'`；`lowerLabel 'C6'` 時 `to === 'C6'`；C2 下終板缺點 → null。
   - 滑脫：+9.5% → null；+10.5% → antero、`'gradeI'`；−10.5% → retro、`'mild'`；+30% → antero、`wording === null`。
   - 狹窄：`{C2/3:40, C3/4:48, C4/5:50, C5/6:37, C6/7:36}` → `{narrowed:['C5/6','C6/7'], baseline:'C4/5'}`；C5/6 為 37.6 → 不判（≥ 37.5）；C2/3–C4/5 都沒有 → `{narrowed:[], baseline:null}`；`excluded:['C5/6']` 且 C5/6 為 10 → C5/6 不在 narrowed；`excluded:['C4/5']` → baseline 變 `'C3/4'`（Review Focus 2）。
@@ -140,21 +143,21 @@
 **Interfaces:**
 - Consumes: Task 3 全部；Task 1 `lowestCompleteLevel`、`regionConfig('C')`。
 - Produces（全域 `CervicalReport`）：
-  - `bodyChain(names) -> string`：依 C labelOrder 分連續段，段內寫成 `C4/5/6`，跨字母保留字母（`C6/7/T1`），段之間用 `, ` 分隔。`segmentChain(segNames) -> string`：先換成椎體再呼叫 `bodyChain`（`['C5/6','C6/7'] → 'C5/6/7'`、`['C3/4','C5/6'] → 'C3/4, C5/6'`、`['C6/7','C7/T1'] → 'C6/7/T1'`）。
+  - `bodyChain(names) -> string`：依 C labelOrder 分連續段，段內寫成 `C4/5/6`，跨字母保留字母（`C6/7/T1`），段之間用 `, ` 分隔。`segmentChain(segNames) -> string`：只合併有共用椎體的相鄰節段成一組，再對每組呼叫 `bodyChain`，組間用 `, ` 分隔（不是先取全部椎體聯集；`['C5/6','C6/7'] → 'C5/6/7'`、`['C3/4','C5/6'] → 'C3/4, C5/6'`、`['C6/7','C7/T1'] → 'C6/7/T1'`）。
   - `analyzeCervical(levels, {mode, fixedLevels = [], needsManual = []}) -> CAnalysis`，`CAnalysis = { mode, collapses[], listheses[], largeSlips[], segments{}, existingSegments[], fixedSegments[], narrowing[], narrowingBaseline, lordosis, belowNote, reviewLevels[], reviewSegments[], needsManual[] }`
-    - 節段：`reportLevels` 中相鄰兩節都存在 → existingSegments；兩節都在 fixedLevels → fixedSegments；任一節在 needsManual → 不量；幾何為 null 但四角都在 → reviewSegments。椎體同理產生 reviewLevels。
+    - 節段：`reportLevels` 中相鄰兩節都存在 → existingSegments；但 `lowestCompleteLevel` 以下、椎體四個角點全為 null 的節段（只被模型列出、看不到終板）排除於 existingSegments 之外，不算「未評估」（R11）；兩節都在 fixedLevels → fixedSegments；任一節在 needsManual → 不量；幾何為 null 但四角都在 → reviewSegments。椎體同理產生 reviewLevels。
     - fixedSegments 不判滑脫，也傳給 `cervicalNarrowing` 當 excluded。wording 為 null 的滑脫進 `largeSlips`，不進 `listheses`。
-    - `lordosis`：只在 `mode === 'neutral'` 時計算。`lowerLabel` 取 C3–C7 中下終板兩角都有、且不在 needsManual 的最下面一節；找不到時為 null。
-    - `belowNote`：T1 上終板兩角都有 → null；否則為 `lowestCompleteLevel(levels)`。
+    - `lordosis`：只在 `mode === 'neutral'` 或 `mode === 'extension'` 時計算；`flexion` 永遠為 null（R3，spec §5.4）。`lowerLabel` 取 C3–C7 中下終板兩角都有、且不在 needsManual 的最下面一節；找不到時為 null。
+    - `belowNote`：T1 上終板兩角都有 → null；否則為 `lowestCompleteLevel(levels)`。T1 上終板兩角都有時 C7 為必要節：C7 不完整就列入 needsManual（R12，見 Task 5 `computeNeedsManual`），此時 belowNote 仍為 null。`belowNote` 由醫師核對後的角點推得，**不用** Claude 的 `lowestVisibleLevel`；這偏離 spec §5.3，`lowestVisibleLevel` 只用於驗證與橫幅（R9）。
   - `cervicalDynamic(flexA, extA) -> CDyn = { listheses:[{segName, direction, wording, suffix:''|'flexion'|'extension'}], largeSlips[], hypermobility:[{segName, deg}], allMeasurable, unjudged[], singleViewSlips:[{segName, measuredIn, unmeasuredIn}] }`
     - 滑脫：兩張同方向 → suffix `''`，wording 取 |percent| 較大者；方向相反 → 各一筆、各帶 suffix；只有一張有 → 該張的 suffix；只有一張量得到幾何且有滑脫 → 該張 suffix，並記入 singleViewSlips。
-    - Hypermobility：存在於任一張的節段，兩張都在 fixedSegments 之一 → `'fused'`；兩張都有幾何 → `|flex.angleDeg − ext.angleDeg|`；其餘 → null。交給 `cervicalHypermobility`。`allMeasurable = unjudged.length === 0 && judged.length > 0`。
+    - Hypermobility：存在於任一張的節段，只要在**任一張**的 fixedSegments（兩張的聯集，同腰椎 `dynamicFindings`）→ `'fused'`（R13）；兩張都有幾何 → `|flex.angleDeg − ext.angleDeg|`；其餘 → null。交給 `cervicalHypermobility`。`allMeasurable = unjudged.length === 0 && judged.length > 0`。
   - `buildCervicalReport({mode:'single'|'dynamic', analyses, qualitative, dyn}) -> string`：`qualitative` 為 Task 6 換成節段名後的格式（`hardware[].levels`、`opll.levels`、`ankylosis.levels` 都是名稱）。一行一句，順序照 spec §6.1。
     1. 動態：每個陽性 `Mild {seg} hypermobility, angle change about {deg} degree.`；沒有陽性而且 `allMeasurable` → `No obvious hypermobility.`
     2. 滑脫：依 `(direction, suffix)` 分組，每組一行，組間依最上面那節排序。前滑 `Grade I spondylolisthesis of {segmentChain}{ during flexion|extension}.`，後滑 `Mild retrolisthesis of {segmentChain}{…}.`（沒有逗號）。接著依序：collapse 每節一行 `Suspect mild {Cn} collapse.`／`Mild {Cn} collapse.`（兩張取較嚴重者）；hardware `Status post {description} of {bodyChain}.`（沒有節段時 `Status post {description}.`）；`Suspect ossification of posterior longitudinal ligament (OPLL) at {bodyChain} level.`；`{bodyChain} ankylosis/fusion suspected.`；`Suspect diffuse idiopathic skeletal hyperostosis (DISH).`（spec §6.1 沒有給 DISH 的位置，本計畫放在這裡）。OPLL 或 ankylosis 沒有節段時不輸出。若 `Unremarkable` 條件成立，在這個位置輸出 `Unremarkable bony structure.`
     3. `Generalized diminished bone density.`／`Osteoporotic change of visible bony structures.`
     4. `Degenerative disc disease with {segmentChain} disc space narrowing.`（動態取兩張聯集）
-    5. 只限單張：`Loss of lordosis of spine.`／`Reversal of lordosis of spine.`（動態模式不評估曲度）
+    5. `Loss of lordosis of spine.`／`Reversal of lordosis of spine.`（單張用該張；動態只用 extension 那張，flexion 永遠不輸出，R3）
     6. `Spondylosis of spine.`
     7. uncovertebral＋facet → `Uncovertebral joint hypertrophy and facet joint arthrosis of cervical spine.`；只有 uncovertebral → `Uncovertebral joint hypertrophy of cervical spine.`；只有 facet → 不輸出
     8. `*Below {Cn} couldn't be evaluated at lateral view.`：Cn 取各張非 null `belowNote` 中最高的一節
@@ -184,8 +187,8 @@
   - 句型：reversal → `Reversal of lordosis of spine.`；osteoporotic；只有 uncovertebral；只有 facet → 沒有任何含 `facet` 的行；hardware＋OPLL＋ankylosis＋DISH 依序為 `Status post anterior fixation of C4/5/6.`、`Suspect ossification of posterior longitudinal ligament (OPLL) at C4/5/6 level.`、`C5/6 ankylosis/fusion suspected.`、`Suspect diffuse idiopathic skeletal hyperostosis (DISH).`；atlantoaxial false 與 retro true 的兩句；兩者為 `'unclear'` 時沒有這兩類句子；不連續狹窄 → `Degenerative disc disease with C3/4, C5/6 disc space narrowing.`；largeSlips C4/5 → 沒有含 `C4/5` 的滑脫句。
   - Unremarkable：全部正常、T1 可見、fullyEvaluated → 輸出完全等於 `Unremarkable bony structure.\nThe atlantoaxial distance is within normal limit.\nNo widening of retropharyngeal and retrotracheal space.`；動態時前面多一行 `No obvious hypermobility.`。T1 不可見（belowNote `'C6'`）而其他都正常 → `Unremarkable bony structure.`、`*Below C6 couldn't be evaluated at lateral view.`、atlantoaxial 句、retro 句四行（`*Below` 不擋 Unremarkable）；atlantoaxial 為 `'unclear'` → 仍輸出 Unremarkable，但沒有 atlantoaxial 句（未涵蓋清單會列出）。**Review Focus 5**：同樣條件下，needsManual `['C4']`、`narrowingBaseline:null`、reviewSegments `['C3/4']`、existingSegment 沒有幾何，四種情況各自都不輸出 `Unremarkable bony structure.`；只有 facetArthrosis true 時也不輸出。
   - 所有測試輸出都不符合 `/L-S Spine|mm\b|%/`。
-  - `analyzeCervical`：C2–C7＋T1 完整的直立堆疊 → belowNote null、collapses 空、`lordosis.finding 'loss'`（約 0°）。**Review Focus 1**：C7 只有上終板、沒有 T1 → belowNote `'C6'`、segments 有 `'C6/7'`、`lordosis.to === 'C6'`、collapses 不含 C7、reviewLevels 不含 C7。**Review Focus 2**：`fixedLevels ['C5','C6']`，C5/6 很窄且前滑 15% → fixedSegments `['C5/6']`，narrowing 與 listheses 都不含 C5/6。C4 上終板前後對調 → reviewLevels 含 C4、reviewSegments 含 C3/4。`mode 'flexion'` → lordosis null。
-  - `cervicalDynamic`：**Review Focus 3**：flex existingSegments 到 C6/7、ext 只到 C5/6 → C6/7 在 unjudged、`allMeasurable false`；flex belowNote `'C7'`、ext `'C6'` 時，`buildCervicalReport` 輸出 `*Below C6 …`，而且沒有 `No obvious hypermobility.`。
+  - `analyzeCervical`：C2–C7＋T1 完整的直立堆疊 → belowNote null、collapses 空、`lordosis.finding 'loss'`（約 0°）。**Review Focus 1**：C7 只有上終板、沒有 T1 → belowNote `'C6'`、segments 有 `'C6/7'`、`lordosis.to === 'C6'`、collapses 不含 C7、reviewLevels 不含 C7。**Review Focus 2**：`fixedLevels ['C5','C6']`，C5/6 很窄且前滑 15% → fixedSegments `['C5/6']`，narrowing 與 listheses 都不含 C5/6。C4 上終板前後對調 → reviewLevels 含 C4、reviewSegments 含 C3/4。`mode 'flexion'` → lordosis null；**R3**：`mode 'extension'` → lordosis 不是 null（`finding` 與 neutral 同門檻）。**R11**：模型列出 C7 但四角全 null、T1 不可見 → existingSegments 不含 `C6/7`、`C7/T1`，reviewSegments 也不含，且 belowNote `'C6'`。**R12**：T1 上終板兩角都有、C7 缺一角 → belowNote null、needsManual 含 C7（走 Task 5 `computeNeedsManual`）。
+  - `cervicalDynamic`：**Review Focus 3**：flex existingSegments 到 C6/7、ext 只到 C5/6 → C6/7 在 unjudged、`allMeasurable false`；flex belowNote `'C7'`、ext `'C6'` 時，`buildCervicalReport` 輸出 `*Below C6 …`，而且沒有 `No obvious hypermobility.`。**R13**：C5/6 只在 flexion 的 fixedSegments、extension 沒有 → 仍判 `'fused'`，不出現在 positives、judged、unjudged，也不當 C4/5 的比較對象（固定為「兩張聯集」語意）。
 - [ ] **Step 2：** 跑該檔，預期 FAIL。
 - [ ] **Step 3：** 實作。
 - [ ] **Step 4：** PASS；跑 **R**。
@@ -204,7 +207,7 @@
   - `stage1Plan(w, h, anchorCrops, names = ['lumbosacral','thoracolumbar'])`。
   - `stage2CropText(c, anterior)`：`lowerIndex` 為 null 時寫 `inferior endplate of body {upperIndex}`。
   - `requiredCorners(name, region = 'L')`：C 依 `regionConfig('C').corners`；`requiredCorners('C5')`（腰椎預設）仍然是 `[]`。
-  - `computeNeedsManual(levels, region = 'L')`：C 只列 `lowestCompleteLevel` **以上**缺必要角點的 C2–C7；`lowestCompleteLevel` 為 null 時，列出所有缺角點的 C2–C7。更下面的部分可見節不列（Review Focus 1）。
+  - `computeNeedsManual(levels, region = 'L')`：C 只列 `lowestCompleteLevel` **以上**缺必要角點的 C2–C7；`lowestCompleteLevel` 為 null 時，列出所有缺角點的 C2–C7。更下面的部分可見節不列（Review Focus 1）。**R12**：若 T1 上終板兩角都有，C7 為必要節，C7 不完整時列入（此時 `lowestCompleteLevel` 以上的規則照舊，C7 另外補列）。
   - `missingLevels(levels, region = 'L')`（C 用 `requiredLevels`）；`addCandidates(levels, region = 'L')`：L 等於 `missingLevels(levels)`；C 為 `reportLevels` 中不存在的節。
   - `insertPosition(labels, name, region = 'L')`、`insertLevel(im, name, point, region = 'L')`、`addableLevels(missing, labels, region = 'L')`、`contextAddItems(missing, labels, region = 'L')`、`addPrompt(name, doneCount, region = 'L')`：一律改用該部位的 `labelOrder`／`requiredCorners`。
   - `shiftStage1(stage1, k, d)`：另外位移 `suggestedC2Index`、`lowestVisibleLevel`、`qualitative.opll.levels`、`qualitative.ankylosis.levels`（欄位存在時才處理；腰椎不受影響）。
@@ -218,7 +221,7 @@
   - `stage1Plan(1462, 1755, cervical.anchorCrops, ['craniocervical','cervicothoracic'])` 的 names 為 `['panorama','craniocervical','cervicothoracic']`，而且每張都通過 `fitsApi`。
   - `stage2CropText({key:'bottom', upperIndex:5, lowerIndex:null, box:[0,0,10,10]}, 'left')` 含 `inferior endplate of body 5`，不含 `superior`。
   - `requiredCorners('C2','C')` 等於 `[['inf','a'],['inf','p']]`；`('T1','C')` 為 sup 兩角；`('C5','C')` 四角；`('L3','C')` 與 `('C5')` 都是 `[]`。
-  - `computeNeedsManual`：C2–C6 完整、C7 只有 sup → `[]`；C4 缺 `inf.p`、C5–C6 完整 → `['C4']`；全部都不完整 → 列出所有缺角點的節。
+  - `computeNeedsManual`：C2–C6 完整、C7 只有 sup → `[]`；C4 缺 `inf.p`、C5–C6 完整 → `['C4']`；全部都不完整 → 列出所有缺角點的節；**R12**：C2–C6 完整、C7 只有一個下終板點、T1 上終板兩角都有 → `['C7']`。
   - `missingLevels({C2,C3},'C')` → `['C4']`；levels 到 C6 時 `addCandidates(...,'C')` → `['C7','T1']`，`addableLevels` → `['C7']`。
   - `stage2ResultFields({suggestedC2Index:1}, {bodies: 7 節, needsManual: []}, 'C').labels` → `[null,'C2','C3','C4','C5','C6','C7']`。
   - **Review Focus 4**：模型列 5 節，`labels` 原為 C2–C6，stage1 的 `suggestedC2Index 0`、`lowestVisibleLevel 4`、`opll.levels [2,3]`、`ankylosis.levels [3,4]`、hardware `bodyIndices [2,3]`。先 `assignLabels(5, 0, 'C3', 'C')`（醫師把第 0 節改成 C3），再 `insertLevel(im, 'C2', pt, 'C')` → `pos 0`，labels 為 C2–C7；stage1 變成 `suggestedC2Index 1`、`lowestVisibleLevel 5`、opll `[3,4]`、ankylosis `[4,5]`、hardware `[3,4]`。OPLL 的節段名稱（`labels[i]`）插入前後都是 `['C5','C6']`。`removeLevel` 之後還原原值。
@@ -239,7 +242,7 @@
 - Consumes: Task 4 `CervicalReport.*`、Task 5。
 - Produces：
   - `cervicalQualitativeToLevels(q, labels) -> {qualitative, fixedLevels}`：hardware、opll、ankylosis 的索引換成名稱（無效索引丟掉、去重）；`fixedLevels` 為 hardware 與 ankylosis（present 時）名稱的聯集。其他欄位原樣保留。
-  - `mergeQualitativeCervical(list)`：布林取 OR；boneDensity 取較嚴重者（normal < diminished < osteoporotic）；opll／ankylosis 的 present 取 OR、levels 取聯集並依 labelOrder 排序；hardware 與 otherIncidental 的合併方式同 `mergeQualitative`；`atlantoaxialNormal`：任一張為 false → false，否則任一張為 true → true，否則 `'unclear'`；`retropharyngealWidened`：任一張為 true → true，否則任一張為 false → false，否則 `'unclear'`。
+  - `mergeQualitativeCervical(list)`：布林取 OR；boneDensity 取較嚴重者（normal < diminished < osteoporotic）；opll／ankylosis 的 present 取 OR、levels 取聯集並依 labelOrder 排序；hardware 與 otherIncidental 的合併方式同 `mergeQualitative`，但共用同一個 helper、排序改用 `regionConfig('C').labelOrder`，**不得**使用腰椎的 `LEVEL_SORT`（否則 `indexOf('C4')` 為 −1，R7）；`cervicalQualitativeToLevels` 同理；`atlantoaxialNormal`：任一張為 false → false，否則任一張為 true → true，否則 `'unclear'`；`retropharyngealWidened`：任一張為 true → true，否則任一張為 false → false，否則 `'unclear'`。
   - `uncheckedLinesCervical({mode, per, dyn, qualitative}) -> string[]`（`per = [{role, levels, analysis}]`；`who = ROLE_TEXT[role]`）：
     - `${who}：缺少 ${list}（整節未標出，未評估）`（requiredLevels）
     - `${who}：需人工補點 ${list}`
@@ -255,9 +258,11 @@
 
 - [ ] **Step 1：寫失敗測試**
   - `cervicalQualitativeToLevels`：hardware `[2,3]` 與 ankylosis `[3,4]`（labels C2–C7）→ `fixedLevels ['C4','C5','C6']`；索引 9 被丟掉。
+  - **R7**：`mergeQualitativeCervical` 合併兩張的 hardware（levels `['C6','C4']` 與 `['C5']`）→ levels 依 C labelOrder 排成 `['C4','C5','C6']`。
   - `mergeQualitativeCervical`：atlantoaxial `[true,'unclear'] → true`、`[false,true] → false`、`['unclear','unclear'] → 'unclear'`；retro `[false,'unclear'] → false`、`[true,false] → true`；boneDensity `['diminished','osteoporotic'] → 'osteoporotic'`；opll levels 聯集並排序。
   - `uncheckedLinesCervical`：每一種文字至少一例，用 `includes` 比對；**Review Focus 3**：兩張模式下 C6/7 只有 flexion 有 → 含 `hypermobility 無法判讀的節段：C6/7`。
   - `composeReport({mode:'single', images:[im], region:'C'})`：合成 im（6 節 C2–C7、C7 只有 sup、stage1 qualitative 全部正常、spondylosis true）→ text 含 `*Below C6 couldn't be evaluated at lateral view.`、unchecked 為空、`needsManual[0]` 為空。
+  - **R3**：`composeReport({mode:'dynamic', images:[flex, ext], region:'C'})`：兩張都含 C2–C6 完整、C7 只有 sup；extension 的 C2–C6 曲度約 5° → text 含 `Loss of lordosis of spine.`；flexion 曲度為 −20°、extension 為 15° → text 沒有任何曲度句；`analyses[0].lordosis`（flexion）為 null、`analyses[1].lordosis`（extension）不是 null；unchecked 不含 `曲度未評估`。
   - `buildExport(im, d, 'C')`（同上的合成 im）：vertebrae 為 C2–C6、`spineType 'C'`、`annotationComplete false`、`truncatedReason 'obscured'`；hardware 存在時 `caseFlags.hasImplant true`。
 - [ ] **Step 2：** 跑該檔，預期新測試 FAIL。
 - [ ] **Step 3：** 實作。`CervicalReport` 只在 C 分支內引用。
@@ -280,7 +285,7 @@
 - `renderBanner` 在 C 時：提示文字改為 `每張都必須自行核對節數：確認最上面那節是 C2（上接齒突）；頸胸交界常被肩膀擋住，看不到下段是常態。`，並加一行 `模型判斷最下完整可見：${labels[stage1.lowestVisibleLevel] || '未提供'}`。L 的文字不變。
 - fixture：合成影像 1000×1400，灰底，6 個白色矩形 C2–C7（C2 較高），左上與左下燒入文字。mock stage 1 `regionCheck 'cervical'`、`suggestedC2Index 0`、`lowestVisibleLevel 4`；qualitative 為 diminished、spondylosis、uncovertebral、facet 皆 true，`atlantoaxialNormal true`、`retropharyngealWidened false`，其餘 false 或空。mock stage 2 依幾何回傳點，但 **C7 的 inferior 兩角回 null**（模擬肩膀擋住）。flexion／extension 兩個變體：C5 上終板繞中點各傾斜 +10°／−10°（椎間距 ≤ 50 px，讓傾斜造成的 C4/5 滑脫量維持在 10% 以下）。另有 `regionCheck:'lumbar'` 與腰椎 `suggestedS1Index:-1` 兩個錯誤變體。
 
-- [ ] **Step 1：寫 smoke** `tests/chrome_ai_report_cspine_smoke.mjs`。CDP 啟動、`evaluate`、`poll`、匯出攔截、對話框自動接受的樣板，從 `tests/chrome_ai_report_smoke.mjs` 第 1–35 行與第 190–290 行複製過來（不改原檔）。另用 `window.__calls` 記錄 mock 每次收到的 request 與 meta。檢查項目：
+- [ ] **Step 1：寫 smoke** `tests/chrome_ai_report_cspine_smoke.mjs`。CDP 啟動、`evaluate`、`poll`、匯出攔截、對話框自動接受的樣板，從 `tests/chrome_ai_report_smoke.mjs` 複製（不改原檔；R6：這是凍結檔，重複是刻意的）：第 1–35 行、`pageHelpers`（第 37 行起，含 `makeFile`、`pixelHash`）、從第 207 行 `const results = []` 起的樣板，以及第 291 行之後的 `snap`、`waitDone`。第 190–206 行位於腰椎專用的 `installMock` 中段，不要複製；mock 自寫。C6、C7 的錯誤變體會讓狀態變成 failed，`waitDone` 遇到 failed 會拋 fatal，所以這兩項要另寫等待邏輯。另用 `window.__calls` 記錄 mock 每次收到的 request 與 meta。檢查項目：
   - `C1`：點 `regionCervical` → `snapshot().region === 'C'`、標題為頸椎。單張跑完後，stage 1 請求的 system 符合 `/C2/`，且有 3 張影像在前、文字在後；stage 2 請求含 `Crop bottom:` 文字，而且 stage 2 的 system 符合 `/bottom/`、不符合 `/iliac/`；labels 為 `C2..C7`。
   - `C2`（Review Focus 1）：按「節數已確認」後，needsManual 為 `[]`，報告**完全等於**：
     ```
@@ -297,6 +302,7 @@
   - `C5`（C1）：手動改報告文字後點 `regionLumbar` → 出現的對話框訊息等於 `UiCore.REPORT_DISCARD_TEXT`；接受後文字清空、每張影像 `status 'idle'`、`bodies === null`。
   - `C6`：`regionCheck:'lumbar'` 變體 → `images[0].error.userMessage === '影像看起來是腰椎，請確認部位選擇。'`，`window.__calls` 只有 1 筆（沒有送 stage 2）。
   - `C7`：腰椎模式加上 `suggestedS1Index:-1` 變體 → `userMessage` 等於 Task 5 的「找不到薦椎（S1）」全文。
+  - `C9`（R4）：模型選 GPT、部位頸椎、mock 回頸椎 stage 1／stage 2（走 `toStrictSchema` 轉換後的 request）→ 單張跑完，`window.__calls` 的 stage 1 request 帶有頸椎 schema（含 `suggestedC2Index`），labels 為 `C2..C7`，報告與 C2 相同。
   - `C8`：執行中點 `regionCervical` → `region` 不變。
 - [ ] **Step 2：** 實作介面，接著執行 `CDP_PORT=9242 node tests/chrome_ai_report_cspine_smoke.mjs "<chrome.exe>" "$TEMP/cspine_smoke"`，預期全部 PASS，而且 `consoleProblems` 為空。
 - [ ] **Step 3：** 腰椎回歸：`CDP_PORT=9242 node tests/chrome_ai_report_smoke.mjs "<chrome.exe>" "$TEMP/ai_smoke"`，全部 PASS；跑 **R**。
@@ -305,14 +311,14 @@
 ### Task 8：llm_eval 頸椎評估（程式與測試；付費實跑需醫師核准）
 
 **Files:**
-- Modify: `llm_eval/imaging.py`、`llm_eval/run_two_stage.py`、`llm_eval/score_corners.py`、`llm_eval/README.md`
+- Modify: `spine-ai-report.html`（僅在 Step 5 需調 `PROMPTS.cervical.anchorCrops` 時，R8）、`llm_eval/imaging.py`、`llm_eval/run_two_stage.py`、`llm_eval/score_corners.py`、`llm_eval/README.md`
 - Create: `tests/test_llm_eval_cspine.py`
 
 **Interfaces:**
 - Consumes: Task 1 的 fixture、Task 2 的 prompts 與對照表。
 - Produces：
   - `imaging.stage2_crop_boxes(bodies, img_w, img_h, bottom=False)`：與 JS 逐值相同。
-  - `run_two_stage`：`REGIONS = {"L": {...}, "C": {"anchor_label": "C2", "anchor_field": "suggestedC2Index", "crop_names": ("craniocervical", "cervicothoracic"), "bottom": True}}`；`region_prompts(prompts, region)`（同 `promptsFor`）；`validate_stage1_cervical(result, img_w, img_h)`（同 JS）；`stage1_images(img, prompts, region="L")`；`build_stage2_request(img, stage1, prompts, model, images=None, region="L")`；`crop_text(c, anterior)` 加 bottom 分支；`case_record(..., region="L")`、`run_case(..., region="L")`；`anchor_crop_coverage(gt_corners, img_h, anchor_crops) -> {"craniocervical": bool, "cervicothoracic": bool}`：前者要求 C2、C3 所有 GT 點都在範圍內；後者要求 GT 中 C6 以下各節的所有點都在範圍內。CLI 加 `--region {L,C}`（預設 L）與 `--check-anchor-crops`（不呼叫 API）。
+  - `run_two_stage`：`REGIONS = {"L": {...}, "C": {"anchor_label": "C2", "anchor_field": "suggestedC2Index", "crop_names": ("craniocervical", "cervicothoracic"), "bottom": True}}`；`region_prompts(prompts, region)`（同 `promptsFor`）；`validate_stage1_cervical(result, img_w, img_h)`（同 JS；bbox 檢查與 `validate_stage1` 共用同一個內部 helper，不複製迴圈，R7）；`stage1_images(img, prompts, region="L")`；`build_stage2_request(img, stage1, prompts, model, images=None, region="L")`；`crop_text(c, anterior)` 加 bottom 分支；`case_record(..., region="L")`、`run_case(..., region="L")`；`anchor_crop_coverage(gt_corners, img_h, anchor_crops) -> {"craniocervical": bool, "cervicothoracic": bool}`：前者要求 C2、C3 所有 GT 點都在範圍內；後者要求 GT 中 C6 以下各節的所有點都在範圍內。CLI 加 `--region {L,C}`（預設 L）與 `--check-anchor-crops`（不呼叫 API）。
   - `score_corners`：`LABELS_C = ['C2','C3','C4','C5','C6','C7','T1','T2']`、`KEEP_C = LABELS_C[:-1]`；`load_gt_corners(path, region="L")`（C2 只取 AI／PI、T1 只取 AS／PS，忽略中點）；`assign_labels(n, i, label, labels=LABELS)`；`to_levels(bodies, labels, region="L")`；`score_image(gt, pred, region="L")`；`score_relabel(gt, bodies, labels, region="L")`。CLI 加 `--region` 與 `--group {hospital,nhanes}`（依對照表的 `groups` 篩選）。
 
 - [ ] **Step 1：寫失敗測試** `tests/test_llm_eval_cspine.py`
@@ -329,12 +335,12 @@
 - [ ] **Step 2：** `python -m pytest tests/test_llm_eval_cspine.py -q`，預期 FAIL。
 - [ ] **Step 3：** 實作。
 - [ ] **Step 4：** PASS；跑 **R**（含 `tests/test_llm_eval_imaging.py`，確認腰椎 parity 不變）。
-- [ ] **Step 5：錨點覆蓋（免費）。** `python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --check-anchor-crops`，預期印出 `craniocervical 20/20, cervicothoracic 20/20`。未達到時，只調 `PROMPTS.cervical.anchorCrops`，重跑 Task 2 Step 1 的測試與本步驟。
+- [ ] **Step 5：錨點覆蓋（免費）。** `python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --check-anchor-crops`，預期印出 `craniocervical 20/20, cervicothoracic 20/20`。未達到時，只調 `PROMPTS.cervical.anchorCrops`（會改到 `spine-ai-report.html`），然後重跑本步驟、Task 2 Step 1 的測試、跑 **R**、Task 5 的 `stage1Plan` 測試與 Task 7 頸椎 smoke（R8）。
 - [ ] **Step 6：費用估計（免費）。** `python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --dry-run --save-images llm_eval/runs/dry_c`，逐張目視 `dry_c` 裡實際要送出的錨點圖與 crop 都已塗黑，記下估計的 input tokens 與金額。
 - [ ] **Step 7：需醫師核准費用（不得自動執行）。** 停下來回報醫師：dry-run 估計金額、預計每張約 0.2 美元、20 張約 2–4 美元。**等醫師在對話中明確同意後**才往下做。未核准時跳過 Step 8–9，在 `llm_eval/README.md` 記「頸椎離線評估：待醫師核准費用，尚未執行」，然後直接到 Step 10。
 - [ ] **Step 8：（核准後）** 先跑 `--only caseC01`，回報實際費用；醫師同意後再跑全部：`python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --out llm_eval/runs/<日期>_c_opus`。
 - [ ] **Step 9：（核准後）** 分別計分：`python llm_eval/score_corners.py --region C --gt-dir Images --pred-dir llm_eval/runs/<run> --aliases Images/cspine_aliases.json --group hospital`，再用 `--group nhanes` 跑一次。結果不擋上線，但要誠實記錄：院內 11 張與 NHANES 9 張分開寫（NHANES 中有 4 張的標註是由 mask 轉換而來，不是醫師逐點標註）。不自動調 prompt；若命名正確率低，回報醫師。
-- [ ] **Step 10：** `git status --short` 確認沒有 `llm_eval/runs/`、`Images/` 下的檔案被追蹤。Commit `feat(llm_eval): cervical two-stage evaluation support`（程式、測試、README）。
+- [ ] **Step 10：** `git status --short` 確認沒有 `llm_eval/runs/`、`Images/` 下的檔案被追蹤。Commit `feat(llm_eval): cervical two-stage evaluation support`（程式、測試、README；Step 5 有調 anchorCrops 時加上 `spine-ai-report.html`）。
 
 ### Task 9：文件與最終回歸
 
@@ -342,7 +348,7 @@
 - Modify: `README.md`（`## 快速開始` 的 AI 報告頁步驟加「先選部位」；`## 專案結構` 加 Task 1–8 的新測試檔；`## 版本歷史` 加一行；AI 報告頁的說明加頸椎小節）
 - Modify: `llm_eval/README.md`
 
-- [ ] **Step 1：** README 頸椎小節寫明：兩張模式的曲度用 extension 那張量；最下節被肩膀擋住時的處理與 `*Below Cn`；只有 facet 沒有 uncovertebral、滑脫超過 25%、unclear 項目都只列在未涵蓋清單；門檻表（照 Global Constraints）；頸椎提示詞第一版的評估狀態（Task 8 的數字，或「待醫師核准費用」）。不寫任何影像 ID。
+- [ ] **Step 1：** README 頸椎小節寫明：兩張模式的曲度用 extension 那張量；最下節被肩膀擋住時的處理與 `*Below Cn`；只有 facet 沒有 uncovertebral、滑脫超過 25%、unclear 項目都只列在未涵蓋清單；門檻表（照 Global Constraints）；頸椎提示詞第一版的評估狀態（Task 8 的數字，或「待醫師核准費用」）。不寫任何影像 ID。另寫一句：「*Below Cn 由醫師核對後的角點推得，偏離 spec §5.3」（R9）。
 - [ ] **Step 2：完整回歸。** 跑 **R**、`python -m pytest tests/test_llm_eval_cspine.py -q`、兩個 Chrome smoke，全部 PASS。
 - [ ] **Step 3：個資檢查。** 讀 `Images/case_aliases.json` 與 `Images/cspine_aliases.json` 的所有值（取 basename），對 `git ls-files` 與暫存區的所有檔案（含 `docs/`）做字串比對，預期零命中。
 - [ ] **Step 4：** Commit `docs: cervical support usage and evaluation status`。
