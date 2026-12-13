@@ -15,6 +15,12 @@
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 6px 0; }
   .lbl { min-width: 96px; font-weight: bold; }
   .hint { color: #666; font-size: 13px; }
+  .ctx-menu { position: fixed; z-index: 1000; min-width: 170px; background: #fff; border: 1px solid #999; border-radius: 4px; box-shadow: 0 3px 10px rgba(0,0,0,.3); padding: 4px 0; font-size: 14px; }
+  .ctx-menu.hidden { display: none; }
+  .ctx-menu .ctx-title { padding: 3px 12px; font-weight: bold; color: #333; border-bottom: 1px solid #ddd; margin-bottom: 3px; }
+  .ctx-menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 5px 12px; cursor: pointer; }
+  .ctx-menu button:hover { background: #e8f0fe; }
+  .ctx-menu button.ctx-missing { color: #c62828; font-weight: bold; }
   .hidden { display: none !important; }
   .row.paste-sel { outline: 2px solid #2b6cb0; outline-offset: 2px; background: #eaf2fb; border-radius: 5px; }
   button { font: inherit; padding: 5px 12px; border: 1px solid #b8bfcc; border-radius: 5px; background: #f7f8fa; cursor: pointer; }
@@ -1650,12 +1656,128 @@
     function bodyAt(bodies, x, y) {
       let best = -1, bestD = Infinity;
       (bodies || []).forEach((b, pos) => {
-        const bb = b.bbox;
-        if (!Array.isArray(bb) || x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) return;
+        const bb = bodyBox(b);
+        if (!bb || x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) return;
         const d = Math.hypot(x - (bb[0] + bb[2]) / 2, y - (bb[1] + bb[3]) / 2);
         if (d < bestD) { bestD = d; best = pos; }
       });
       return best;
+    }
+
+    // ---------- 右鍵補點選單 ----------
+    function bodyBox(b) {
+      if (!b) return null;
+      if (Array.isArray(b.bbox) && b.bbox.length === 4 && b.bbox.every(Number.isFinite)) return b.bbox;
+      const pts = ['sup', 'inf'].flatMap(e => ['a', 'p'].map(s => b[e] && b[e][s])).filter(okPt);
+      if (!pts.length) return null;
+      const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+      return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    }
+    // 右鍵的對象椎體：框內（多個取中心最近）→ 目前選取 → 中心最近；沒有任何椎體回 -1
+    function contextTargetBody(point, bodies, selectedIndex) {
+      const list = bodies || [];
+      if (!point || !list.length) return -1;
+      let inside = -1, insideD = Infinity, near = -1, nearD = Infinity;
+      list.forEach((b, pos) => {
+        const bb = bodyBox(b);
+        if (!bb) return;
+        const d = Math.hypot(point.x - (bb[0] + bb[2]) / 2, point.y - (bb[1] + bb[3]) / 2);
+        if (point.x >= bb[0] && point.x <= bb[2] && point.y >= bb[1] && point.y <= bb[3] && d < insideD) { insideD = d; inside = pos; }
+        if (d < nearD) { nearD = d; near = pos; }
+      });
+      if (inside >= 0) return inside;
+      if (Number.isInteger(selectedIndex) && selectedIndex >= 0 && selectedIndex < list.length) return selectedIndex;
+      return near;
+    }
+    const CORNER_LABEL = { 'sup.a': '上終板前角', 'sup.p': '上終板後角', 'inf.a': '下終板前角', 'inf.p': '下終板後角' };
+    // levelPoints：{ sup:{a,p}, inf:{a,p} }；required：requiredCorners(name) 的結果。缺的排前面，各自維持原順序
+    function contextMenuItems(levelName, levelPoints, required) {
+      const items = (required || []).map(([end, side]) => {
+        const missing = !okPt(levelPoints && levelPoints[end] && levelPoints[end][side]);
+        const key = `${end}.${side}`;
+        return { corner: key, end, side, missing, label: `${missing ? '補' : '移到這裡'}：${CORNER_LABEL[key]}` };
+      });
+      return [...items.filter(i => i.missing), ...items.filter(i => !i.missing)];
+    }
+
+    // ---------- 新增整節（模型少列一節、醫師改名後該節缺少）----------
+    // 新節段插在命名順序正確的位置；其後各節名稱不變（索引後移一格）。
+    function insertPosition(labels, name) {
+      const ord = PipelineCore.LABEL_ORDER, t = ord.indexOf(name);
+      if (t < 0) return -1;
+      let last = -1;
+      for (let i = 0; i < (labels || []).length; i++) {
+        const o = ord.indexOf(labels[i]);
+        if (o < 0) continue;
+        if (o > t) return i;
+        last = i;
+      }
+      return last >= 0 ? last + 1 : (labels || []).length;
+    }
+    // 第 1 階段的定性結果以椎體索引記錄（hardware、椎體成形術）；插入／移除一節後，索引要跟著位移才不會指到別節
+    function shiftStage1(stage1, k, d) {
+      if (!stage1) return stage1;
+      const sh = i => (Number.isInteger(i) && i >= k ? i + d : i);
+      const out = JSON.parse(JSON.stringify(stage1));
+      if (Number.isInteger(out.suggestedS1Index)) out.suggestedS1Index = sh(out.suggestedS1Index);
+      const q = out.qualitative;
+      if (q) {
+        if (Array.isArray(q.vertebroplastyBodyIndices)) q.vertebroplastyBodyIndices = q.vertebroplastyBodyIndices.map(sh);
+        if (Array.isArray(q.hardware)) q.hardware.forEach(hw => { if (Array.isArray(hw.bodyIndices)) hw.bodyIndices = hw.bodyIndices.map(sh); });
+      }
+      return out;
+    }
+    function shiftList(list, k, d) { return Array.isArray(list) ? list.map(i => (Number.isInteger(i) && i >= k ? i + d : i)) : list; }
+    function reindexBodies(bodies) { bodies.forEach((b, i) => { b.index = i; }); return bodies; }
+    // im：{ bodies, labels, stage1 }；point：第一個角點（requiredCorners(name)[0]）的位置。回傳新的 { bodies, labels, stage1, pos }，不改動輸入
+    function insertLevel(im, name, point) {
+      const req = requiredCorners(name);
+      if (!req.length) throw new Error(`insertLevel：${name} 沒有必要角點`);
+      const pos = insertPosition(im.labels, name);
+      const old = im.bodies;
+      const nb = old[pos] || old[pos - 1];
+      const nbb = bodyBox(nb) || [point.x - 40, point.y - 30, point.x + 40, point.y + 30];
+      const w = nbb[2] - nbb[0], hgt = nbb[3] - nbb[1];
+      const [end, side] = req[0];
+      const y0 = end === 'sup' ? point.y : point.y - hgt;
+      const body = { index: pos, bbox: [nbb[0], y0, nbb[2], y0 + hgt], sup: { a: null, p: null }, inf: { a: null, p: null },
+        uncertain: [], added: true };
+      body[end][side] = { x: point.x, y: point.y };
+      const bodies = reindexBodies([...old.slice(0, pos), body, ...old.slice(pos)]);
+      const labels = PipelineCore.assignLabels(bodies.length, pos, name);
+      return { bodies, labels, stage1: shiftStage1(im.stage1, pos, 1), rejected: shiftList(im.rejected, pos, 1), pos };
+    }
+    // insertLevel 的反向（Esc 取消未完成的新節段）；其餘節段名稱與位置不變
+    function removeLevel(im, pos) {
+      const bodies = reindexBodies(im.bodies.filter((_, i) => i !== pos));
+      const labels = im.labels.filter((_, i) => i !== pos);
+      return { bodies, labels, stage1: shiftStage1(im.stage1, pos + 1, -1), rejected: shiftList(im.rejected, pos + 1, -1) };
+    }
+    // 手動新增的節段：角點 ≥3 個時，外框依角點重算（右鍵判定與畫框都用它）；其他節段維持 stage1 bbox
+    function refitBox(b) {
+      if (!b || !b.added) return b && b.bbox;
+      const pts = ['sup', 'inf'].flatMap(e => ['a', 'p'].map(s => b[e] && b[e][s])).filter(okPt);
+      if (pts.length < 3) return b.bbox;
+      const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+      return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    }
+    // 可新增的缺少節段：只列緊鄰既有節段的（缺 L1、L2 時先補 L2），這樣插入不會改動其他節段的名稱，取消也能原樣還原
+    function addableLevels(missing, labels) {
+      const ord = PipelineCore.LABEL_ORDER, have = new Set((labels || []).filter(Boolean));
+      return (missing || []).filter(n => {
+        const t = ord.indexOf(n);
+        return requiredCorners(n).length && t >= 0 && ((t > 0 && have.has(ord[t - 1])) || (t + 1 < ord.length && have.has(ord[t + 1])));
+      });
+    }
+    // 右鍵選單「新增 X」項目：missing 為 missingLevels(levels) 的結果
+    function contextAddItems(missing, labels) {
+      return addableLevels(missing, labels).map(name => ({ name, label: `新增 ${name}` }));
+    }
+    function addPrompt(name, doneCount) {
+      const req = requiredCorners(name);
+      if (doneCount >= req.length) return '';
+      const [end, side] = req[doneCount];
+      return `新增 ${name}：請點${CORNER_LABEL[`${end}.${side}`]}（${doneCount + 1}/${req.length}）；Esc 取消`;
     }
 
     return { EPS, DEFAULT_MODEL, MODELS, MAX_TOKENS, STEPS, roundHalfEven,
@@ -1664,7 +1786,8 @@
       stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
-      baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt };
+      baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
+      insertPosition, insertLevel, removeLevel, refitBox, addableLevels, contextAddItems, addPrompt };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = UiCore;
 </script>
@@ -1697,6 +1820,7 @@
     reportCarried: false, // C1：文字框是換影像／換模式／整批重跑之前的手動修改
     unchecked: [],        // I4：報告未涵蓋的椎體與節段（給醫師看的文字行）
     placing: null,
+    adding: null,   // 新增整節：{ name, pos(null＝尚未插入), done, backup }
     globalError: null,
     pasteSel: null, // 醫師點選的貼上欄位（flexion／extension）
   };
@@ -1801,6 +1925,7 @@
       await img.decode();
       // 檔名、尺寸、雜湊一律在原圖（塗黑前）計算
       const [sha256, pixelSha256] = await Promise.all([calculateFileSha256(file), calculatePixelSha256(file, img)]);
+      cancelAdding();
       state.slots[role] = newImageState(role, file, img, sha256, pixelSha256);
       state.active = Math.max(0, rolesFor(state.mode).indexOf(role));
       state.tool = 'mask';
@@ -2038,6 +2163,7 @@
     // R21a：預設的病歷號／日期區域沒有完整蓋住時，任何 API 呼叫前都要醫師明確確認
     const first = UiCore.maskCheck(list, targets, PROMPTS.maskDefaults);
     if (first.uncovered.length && !window.confirm(UiCore.MASK_CONFIRM_TEXT)) { cancelled(first.uncovered); return; }
+    cancelAdding();
     if (onlyIndex === null) applyStudyChange();
     // I1：第一個 await 之前就鎖住（開始鈕與重試鈕隨 renderAll 停用），避免重複付費呼叫
     state.running = true;
@@ -2182,9 +2308,16 @@
     g.drawImage(im.img, 0, 0);
     const review = state.tool === 'review' && im.bodies;
     im.masks.forEach((m, i) => {
-      g.fillStyle = review ? 'rgba(0,0,0,0.55)' : '#000';
+      // 點位核對時遮罩只畫虛線外框（填色極淡），不擋影像；實際送出的影像仍由 maskedCanvas 塗黑
+      g.fillStyle = review ? 'rgba(0,0,0,0.05)' : '#000';
       g.fillRect(m.x0, m.y0, m.x1 - m.x0, m.y1 - m.y0);
-      if (!review) {
+      if (review) {
+        g.setLineDash([8 * s, 5 * s]);
+        g.lineWidth = 1.5 * s;
+        g.strokeStyle = 'rgba(255,152,0,0.9)';
+        g.strokeRect(m.x0, m.y0, m.x1 - m.x0, m.y1 - m.y0);
+        g.setLineDash([]);
+      } else {
         g.lineWidth = 2 * s;
         g.strokeStyle = i === im.selMask ? '#ffd400' : '#ff9800';
         g.strokeRect(m.x0, m.y0, m.x1 - m.x0, m.y1 - m.y0);
@@ -2290,6 +2423,9 @@
     const p = toImage(e, im);
     const v = im.view;
     const pan = { type: 'pan', sx: e.clientX, sy: e.clientY, px: v.panX, py: v.panY, moved: false };
+    closeCtxMenu();
+    // 點位核對時右鍵（沒拖動）開補點選單；右鍵拖動仍是平移
+    if (e.button === 2 && state.tool === 'review' && im.bodies && !spaceDown && !e.shiftKey) { drag = { ...pan, type: 'pan-ctx' }; return; }
     if (e.button === 1 || e.button === 2 || e.shiftKey || spaceDown) { drag = pan; return; }
     if (e.button !== 0) return;
     const tol = 9 / v.zoom;
@@ -2308,6 +2444,7 @@
       draw();
       return;
     }
+    if (state.adding) { addCorner(im, p); return; }
     if (state.placing) {
       const { pos, end, side } = state.placing;
       im.bodies[pos][end][side] = clampPt(im, p);
@@ -2329,7 +2466,7 @@
     const im = activeImage();
     if (!im || !drag) return;
     const p = toImage(e, im);
-    if (drag.type === 'pan' || drag.type === 'pan-or-select') {
+    if (drag.type === 'pan' || drag.type === 'pan-or-select' || drag.type === 'pan-ctx') {
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
       if (Math.hypot(dx, dy) > 4) drag.moved = true;
       if (drag.moved) { im.view.panX = drag.px + dx; im.view.panY = drag.py + dy; draw(); }
@@ -2355,11 +2492,12 @@
     }
     draw();
   });
-  function endDrag() {
+  function endDrag(e) {
     const im = activeImage();
     const d = drag;
     drag = null;
     if (!im || !d) return;
+    if (d.type === 'pan-ctx') { if (!d.moved && e && e.type === 'pointerup') openCtxMenu(e, im); return; }
     if (d.type === 'pan-or-select' && !d.moved) { im.selected = d.body; state.placing = null; renderSide(); draw(); }
     else if (d.type === 'point' && d.moved) afterEdit();
     else if (d.type === 'mask-new' || d.type === 'mask-resize') {
@@ -2372,6 +2510,91 @@
   }
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
+  // ---------- 右鍵補點選單（只在點位核對視圖）----------
+  const ctxMenu = document.createElement('div');
+  ctxMenu.id = 'ctxMenu';
+  ctxMenu.className = 'ctx-menu hidden';
+  document.body.appendChild(ctxMenu);
+  function closeCtxMenu() { ctxMenu.classList.add('hidden'); ctxMenu.textContent = ''; }
+  function ctxEl(tag, text, cls) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  }
+  function openCtxMenu(e, im) {
+    const p = toImage(e, im);
+    const at = clampPt(im, p);
+    const inside = UiCore.bodyAt(im.bodies, p.x, p.y) >= 0;
+    let pos = UiCore.contextTargetBody(p, im.bodies, im.selected);
+    const levels = PipelineCore.toLevels(im.bodies, im.labels);
+    // 框外右鍵：除了補目前選取節段，還可新增模型漏列的整節（缺少的節段）
+    const adds = inside ? [] : UiCore.contextAddItems(UiCore.missingLevels(levels), im.labels);
+    if (pos < 0 && !adds.length) return;
+    ctxMenu.textContent = '';
+    if (pos >= 0) {
+      const label = im.labels[pos];
+      const items = UiCore.contextMenuItems(label, label && levels[label], UiCore.requiredCorners(label));
+      ctxMenu.appendChild(ctxEl('div', label || `#${pos}`, 'ctx-title'));
+      for (const it of items) {
+        const b = ctxEl('button', it.label, it.missing ? 'ctx-missing' : '');
+        b.type = 'button';
+        b.dataset.corner = it.corner;
+        b.addEventListener('click', () => {
+          closeCtxMenu();
+          // 與右側「補點／重新放置」相同的後續流程：afterEdit 重算需人工、側欄、報告閘門
+          // 取消進行中的新增會移除新節段、改變索引：以物件重找目標節，目標就是被移除的新節段時不做事
+          const target = im.bodies[pos];
+          // 目標就是正在新增的那一節：不取消，直接把該角點放進去；四角補齊就結束新增模式
+          if (state.adding && state.adding.pos != null && im.bodies[state.adding.pos] === target) {
+            target[it.end][it.side] = at;
+            im.selected = pos;
+            advanceAdding(im);
+            afterEdit();
+            renderToolbar();
+            return;
+          }
+          cancelAdding();
+          const tp = im.bodies.indexOf(target);
+          if (tp < 0) return;
+          pos = tp;
+          if (!im.bodies[pos][it.end]) im.bodies[pos][it.end] = { a: null, p: null };
+          im.bodies[pos][it.end][it.side] = at;
+          im.selected = pos;
+          state.placing = null;
+          afterEdit();
+        });
+        ctxMenu.appendChild(b);
+      }
+    }
+    if (adds.length) {
+      ctxMenu.appendChild(ctxEl('div', '新增整節', 'ctx-title'));
+      for (const it of adds) {
+        const b = ctxEl('button', it.label, 'ctx-missing');
+        b.type = 'button';
+        b.dataset.addLevel = it.name;
+        b.addEventListener('click', () => { closeCtxMenu(); startAdding(it.name, at); });
+        ctxMenu.appendChild(b);
+      }
+    }
+    const cancel = ctxEl('button', '取消');
+    cancel.type = 'button';
+    cancel.dataset.cancel = '1';
+    cancel.addEventListener('click', closeCtxMenu);
+    ctxMenu.appendChild(cancel);
+    ctxMenu.classList.remove('hidden');
+    ctxMenu.style.left = Math.max(0, Math.min(e.clientX + 4, innerWidth - ctxMenu.offsetWidth - 4)) + 'px';
+    ctxMenu.style.top = Math.max(0, Math.min(e.clientY + 4, innerHeight - ctxMenu.offsetHeight - 4)) + 'px';
+  }
+  document.addEventListener('pointerdown', e => { if (!ctxMenu.contains(e.target)) closeCtxMenu(); }, true);
+  window.addEventListener('wheel', closeCtxMenu, { capture: true, passive: true });
+  window.addEventListener('scroll', closeCtxMenu, true);
+  window.addEventListener('blur', closeCtxMenu);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') {
+      closeCtxMenu();
+      // 在輸入框（API Key、報告文字框…）內按 Esc 不取消新增
+      if (!UiCore.isTextInputTarget(e.target) && !/^(SELECT)$/.test((e.target && e.target.tagName) || '')) cancelAdding();
+    } }, true);
   document.addEventListener('keydown', e => {
     const typing = /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test((e.target && e.target.tagName) || '');
     if (e.key === ' ' && !typing) { spaceDown = true; e.preventDefault(); }
@@ -2390,15 +2613,77 @@
 
   // ---------- 核對：命名、補點、確認 ----------
   function afterEdit() {
+    const cur = activeImage();
+    if (cur && cur.bodies) cur.bodies.forEach(b => { if (b.added) b.bbox = UiCore.refitBox(b); });
     renderSide();
     renderBanner();
     renderTabs();
     draw();
     updateReport();
   }
+  // ---------- 新增整節 ----------
+  function startAdding(name, firstPoint) {
+    const im = activeImage();
+    if (!im || !im.bodies || !UiCore.requiredCorners(name).length) return;
+    cancelAdding();
+    state.placing = null;
+    state.tool = 'review';
+    state.adding = { name, pos: null, done: 0, imageIndex: state.active,
+      backup: { stage1: im.stage1, labels: im.labels.slice(), rejected: Array.isArray(im.rejected) ? im.rejected.slice() : im.rejected, selected: im.selected, confirmed: im.confirmed, confirmedAt: im.confirmedAt } };
+    if (firstPoint) addCorner(im, firstPoint);
+    else { renderToolbar(); renderSide(); }
+  }
+  // 放下新節段的下一個角點；第一點時才把整節插進清單（位置由命名順序決定）
+  function addCorner(im, p) {
+    const a = state.adding;
+    if (!a) return;
+    const pt = clampPt(im, p);
+    if (a.pos == null) {
+      const r = UiCore.insertLevel(im, a.name, pt);
+      im.bodies = r.bodies; im.labels = r.labels; im.stage1 = r.stage1; im.rejected = r.rejected;
+      a.pos = r.pos;
+      // 節數變了，必須重新確認
+      im.confirmed = false; im.confirmedAt = null;
+    } else {
+      const [end, side] = UiCore.requiredCorners(a.name)[a.done];
+      im.bodies[a.pos][end][side] = pt;
+    }
+    im.selected = a.pos;
+    advanceAdding(im);
+    afterEdit();
+    renderToolbar();
+  }
+  // 下一個要放的角點＝必要角點中第一個還沒有的（右鍵補點也可能先補了後面的角）；全齊就結束新增模式
+  function advanceAdding(im) {
+    const a = state.adding;
+    if (!a) return;
+    const b = im.bodies[a.pos];
+    const idx = UiCore.requiredCorners(a.name).findIndex(([e, sd]) => !(b && b[e] && Number.isFinite(b[e][sd] && b[e][sd].x)));
+    if (idx < 0) state.adding = null; else a.done = idx;
+  }
+  // Esc／換影像／重跑：移除未完成的新節段，回到加入前的狀態
+  function cancelAdding() {
+    const a = state.adding;
+    if (!a) return;
+    state.adding = null;
+    const im = images()[a.imageIndex];
+    if (im && im.bodies && a.pos != null) {
+      const r = UiCore.removeLevel(im, a.pos);
+      im.bodies = r.bodies; im.labels = a.backup.labels; im.stage1 = a.backup.stage1; im.rejected = a.backup.rejected;
+      im.selected = a.backup.selected; im.confirmed = a.backup.confirmed; im.confirmedAt = a.backup.confirmedAt;
+    }
+    if (im && im === activeImage()) { afterEdit(); renderToolbar(); }
+  }
   function relabel(imageIndex, pos, label) {
     const im = images()[imageIndex];
     if (!im || !im.bodies) return;
+    // 對未完成的新節段改名一律不做事（取消會把它刪掉）；側欄按鈕同時停用
+    if (state.adding && state.adding.pos === pos) return;
+    // 改名前先取消進行中的新增（會移除未完成的新節段、索引改變）：以物件重找這一節，不用舊索引
+    const body = im.bodies[pos];
+    cancelAdding();
+    pos = im.bodies.indexOf(body);
+    if (pos < 0) return;   // 要改名的正是未完成的新節段：已隨取消移除
     // 只改命名，所有點位留在原處；改名後必須重新確認節數
     im.labels = PipelineCore.assignLabels(im.bodies.length, pos, label);
     im.confirmed = false;
@@ -2482,7 +2767,16 @@
       : missing.length ? '現有節段的必要角點都已齊全（但有缺少的節段，見下行）。' : '所有報告節段的必要角點都已齊全。', manual.length ? 'missing' : 'hint'));
     // I4a：整節不存在的 L1–L5／S1
     if (missing.length) {
-      el.appendChild(h('p', `缺少節段（整節未標出）：${missing.join('、')}。這些節段不判讀，報告旁會列出；匯出 JSON 的 annotationComplete 為 false。若是節數錯了，請用下方「設為此名稱」修正。`, 'missing'));
+      el.appendChild(h('p', `缺少節段（整節未標出）：${missing.join('、')}。這些節段不判讀，報告旁會列出；匯出 JSON 的 annotationComplete 為 false。若是節數錯了，請用下方「設為此名稱」修正；若模型漏列了這一節，按「補這一節」自己標。`, 'missing'));
+      const row = h('div', undefined, 'row');
+      for (const n of UiCore.addableLevels(missing, im.labels)) {
+        const bt = h('button', state.adding && state.adding.name === n ? `新增 ${n} 中…` : `補這一節：${n}`);
+        bt.dataset.addLevel = n;
+        bt.addEventListener('click', () => startAdding(n));
+        row.appendChild(bt);
+      }
+      el.appendChild(row);
+      if (state.adding) el.appendChild(h('p', UiCore.addPrompt(state.adding.name, state.adding.done), 'hint'));
     }
     // I3：四點都在但前後方向不合理（可能前後點對調）
     const an = ReportCore.analyzeImage(levels, { mode: im.role, needsManual: manual });
@@ -2508,12 +2802,14 @@
     }
     const apply = h('button', '設為此名稱');
     apply.id = 'applyLabelBtn';
+    const addingThis = Boolean(state.adding && state.adding.pos === pos);
+    apply.disabled = addingThis;
     apply.title = '其他節依位置自動重新命名，點位不動';
     apply.addEventListener('click', () => relabel(state.active, pos, sel.value));
     row.appendChild(sel);
     row.appendChild(apply);
     el.appendChild(row);
-    el.appendChild(h('p', '其他節會依位置自動重新命名，點位不動；改名後需重新按「節數已確認」。', 'hint'));
+    el.appendChild(h('p', addingThis ? '請先完成或按 Esc 取消新增' : '其他節會依位置自動重新命名，點位不動；改名後需重新按「節數已確認」。', addingThis ? 'missing' : 'hint'));
     const req = UiCore.requiredCorners(label).map(([e, s]) => `${e}.${s}`);
     const table = h('table');
     for (const key of ['sup.a', 'sup.p', 'inf.a', 'inf.p']) {
@@ -2525,10 +2821,12 @@
       const td = h('td');
       const placing = Boolean(state.placing && state.placing.pos === pos && state.placing.end === end && state.placing.side === side);
       const bt = h('button', placing ? '點選影像放置…' : (p ? '重新放置' : '補點'));
+      bt.disabled = Boolean(state.adding);   // 新增整節進行中，角點只能依序放
       bt.addEventListener('click', () => { state.placing = placing ? null : { pos, end, side }; renderSide(); });
       td.appendChild(bt);
       if (p) {
         const del = h('button', '刪除');
+        del.disabled = Boolean(state.adding);
         del.addEventListener('click', () => { b[end][side] = null; afterEdit(); });
         td.appendChild(del);
       }
@@ -2554,6 +2852,7 @@
       b.textContent = `${ROLE_TEXT[im.role]}${mark}`;
       b.className = i === state.active ? 'active' : '';
       b.addEventListener('click', () => {
+        cancelAdding();
         state.active = i;
         state.placing = null;
         state.tool = im.bodies ? 'review' : 'mask';
@@ -2572,7 +2871,8 @@
     $('maskReset').disabled = !(im && maskMode);
     $('startBtn').disabled = state.running;
     $('startBtn').textContent = state.running ? '標註中…' : '開始標註';
-    $('toolHint').textContent = maskMode ? '' : '拖動點位；點選椎體可改名或補點。';
+    $('toolHint').textContent = maskMode ? '' : state.adding ? UiCore.addPrompt(state.adding.name, state.adding.done)
+      : '拖動點位；點選椎體可改名或補點。右鍵：補點或移動角點。';
   }
 
   // ---------- 報告 ----------
@@ -2694,6 +2994,7 @@
         $(state.mode === 'dynamic' ? 'modeDynamic' : 'modeSingle').checked = true;
         return;
       }
+      cancelAdding();
       const next = e.target.value === 'dynamic' ? 'dynamic' : 'single';
       if (next !== state.mode) applyStudyChange(); // C1：換模式＝另一份檢查
       state.mode = next;
@@ -2711,7 +3012,7 @@
   }
   document.addEventListener('paste', onPaste);
   $('startBtn').addEventListener('click', () => startRun());
-  $('toolMask').addEventListener('click', () => { state.tool = 'mask'; state.placing = null; renderAll(); });
+  $('toolMask').addEventListener('click', () => { cancelAdding(); state.tool = 'mask'; state.placing = null; renderAll(); });
   $('toolReview').addEventListener('click', () => { state.tool = 'review'; renderAll(); });
   const zoomCenter = f => {
     const im = activeImage();
@@ -2745,7 +3046,7 @@
     snapshot() {
       return JSON.parse(JSON.stringify({
         mode: state.mode, pasteTarget: pasteTarget(), fileInputs: { neutral: $('fileNeutral').value, flexion: $('fileFlexion').value, extension: $('fileExtension').value },
-        active: state.active, tool: state.tool, running: state.running, runModel: state.runModel,
+        active: state.active, adding: state.adding ? { name: state.adding.name, done: state.adding.done } : null, tool: state.tool, running: state.running, runModel: state.runModel,
         globalError: state.globalError, reportText: $('reportText').value, reportDirty: state.reportDirty,
         reportCarried: state.reportCarried, reportNotice: $('reportNotice').textContent,
         reportGateClass: $('reportGate').className, reportGateText: $('reportGate').textContent,

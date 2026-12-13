@@ -467,9 +467,176 @@ test('bodyAt：點在 bbox 內時回傳該節（重疊時取中心最近）', ()
   const b = makeBodies(3);
   assert.equal(U.bodyAt(b, 420, 190), 1);
   assert.equal(U.bodyAt(b, 10, 10), -1);
+  const nb = makeBodies(2); delete nb[1].bbox;   // 沒有 bbox 時用角點算框，與右鍵判定一致
+  assert.equal(U.bodyAt(nb, 420, 190), 1);
   b[2].bbox = [400, 160, 440, 260]; // 與第 1 節重疊
   assert.equal(U.bodyAt(b, 420, 215), 2);
   assert.equal(U.bodyAt(b, 420, 180), 1);
+});
+
+// ---------- 右鍵補點選單 ----------
+test('contextTargetBody：落在框內就是該節；重疊取中心最近', () => {
+  const b = makeBodies(3);
+  assert.equal(U.contextTargetBody(pt(420, 190), b, 0), 1);   // 框內優先於選取
+  b[2].bbox = [400, 160, 440, 260];                           // 與第 1 節重疊
+  assert.equal(U.contextTargetBody(pt(420, 215), b, 0), 2);
+  assert.equal(U.contextTargetBody(pt(420, 180), b, 0), 1);
+});
+
+test('contextTargetBody：框外用目前選取；無選取取中心最近；沒有椎體回 -1', () => {
+  const b = makeBodies(3);                                    // 框 y：100–150、170–220、240–290
+  assert.equal(U.contextTargetBody(pt(10, 10), b, 2), 2);
+  assert.equal(U.contextTargetBody(pt(10, 300), b, -1), 2);
+  assert.equal(U.contextTargetBody(pt(10, 10), b, null), 0);
+  assert.equal(U.contextTargetBody(pt(10, 10), b, 9), 0);     // 選取超出範圍視為沒選
+  assert.equal(U.contextTargetBody(pt(10, 10), [], 0), -1);
+});
+
+test('contextTargetBody：沒有 bbox 時依現有角點算框', () => {
+  const b = makeBodies(2);
+  delete b[1].bbox;
+  assert.equal(U.contextTargetBody(pt(420, 225), b, -1), 1);
+});
+
+test('contextMenuItems：缺的角點排前面並寫「補」，已有的寫「移到這裡」', () => {
+  const lv = { sup: { a: null, p: pt(1, 1) }, inf: { a: pt(2, 2), p: null } };
+  const items = plain(U.contextMenuItems('L2', lv, U.requiredCorners('L2')));
+  assert.deepEqual(items.map(i => [i.corner, i.missing, i.label]), [
+    ['sup.a', true, '補：上終板前角'],
+    ['inf.p', true, '補：下終板後角'],
+    ['sup.p', false, '移到這裡：上終板後角'],
+    ['inf.a', false, '移到這裡：下終板前角'],
+  ]);
+});
+
+test('contextMenuItems：邊界椎體只列需要的角點（T12 只有下終板、S1 只有上終板）', () => {
+  const t12 = plain(U.contextMenuItems('T12', { inf: { a: pt(1, 1), p: null } }, U.requiredCorners('T12')));
+  assert.deepEqual(t12.map(i => i.label), ['補：下終板後角', '移到這裡：下終板前角']);
+  const s1 = plain(U.contextMenuItems('S1', { sup: { a: null, p: null } }, U.requiredCorners('S1')));
+  assert.deepEqual(s1.map(i => i.label), ['補：上終板前角', '補：上終板後角']);
+  assert.deepEqual(plain(U.contextMenuItems('T11', undefined, U.requiredCorners('T11'))), []);
+  assert.equal(plain(U.contextMenuItems('L1', undefined, U.requiredCorners('L1'))).every(i => i.missing), true);
+});
+
+// ---------- 新增整節 ----------
+test('addableLevels：缺口超過一節時只列緊鄰既有節段的（L1、L2 都缺 → 只能先補 L2）', () => {
+  const labels = ['L3', 'L4', 'L5', 'S1', 'S2'];
+  assert.deepEqual(plain(U.addableLevels(['L1', 'L2'], labels)), ['L2']);
+  assert.deepEqual(plain(U.addableLevels(['L1'], ['L2', 'L3'])), ['L1']);
+  assert.deepEqual(plain(U.addableLevels(['S1'], ['L4', 'L5'])), ['S1']);
+  // 補上 L2 之後 L1 才可補；而且補 L2 不會改動其他節段名稱
+  const im = { bodies: makeBodies(5), labels, stage1: null, rejected: [3] };
+  const r = U.insertLevel(im, 'L2', pt(300, 20));
+  assert.deepEqual(plain(r.labels), ['L2', 'L3', 'L4', 'L5', 'S1', 'S2']);
+  assert.deepEqual(plain(r.rejected), [4]);   // 原 index 3 後移為 4
+  assert.deepEqual(plain(U.addableLevels(['L1'], r.labels)), ['L1']);
+  assert.deepEqual(plain(U.removeLevel(r, 0).rejected), [3]);
+});
+
+function levelsOf(im) { return P.toLevels(im.bodies, im.labels); }
+// 模型少列 L1：命名改成最上面是 L2 → L2…S2
+function missingL1() {
+  const bodies = makeBodies(6);
+  return { bodies, labels: P.assignLabels(6, 0, 'L2'), stage1: { suggestedS1Index: 4,
+    qualitative: { hardware: [{ description: 'cage', bodyIndices: [2, 3] }], vertebroplastyBodyIndices: [1] } } };
+}
+
+test('insertPosition：依命名順序決定插入位置', () => {
+  assert.equal(U.insertPosition(['L2', 'L3', 'L4'], 'L1'), 0);
+  assert.equal(U.insertPosition(['L1', 'L2', 'L4'], 'L3'), 2);
+  assert.equal(U.insertPosition(['L3', 'L4', 'L5'], 'S1'), 3);
+  assert.equal(U.insertPosition([null, 'L5', 'S1', null], 'L4'), 1);
+  assert.equal(U.insertPosition([], 'L1'), 0);
+});
+
+test('insertLevel：L1 插在 L2 上方，其餘節段名稱不變、缺少清單更新', () => {
+  const im = missingL1();
+  assert.deepEqual(plain(U.missingLevels(levelsOf(im))), ['L1']);
+  const r = U.insertLevel(im, 'L1', pt(300, 20));
+  assert.equal(r.pos, 0);
+  assert.equal(r.bodies.length, 7);
+  assert.deepEqual(plain(r.labels), ['L1', 'L2', 'L3', 'L4', 'L5', 'S1', 'S2']);
+  assert.deepEqual(plain(r.bodies.map(b => b.index)), [0, 1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(plain(r.bodies[0].sup.a), { x: 300, y: 20 });
+  assert.equal(r.bodies[0].sup.p, null);
+  assert.equal(r.bodies[0].added, true);
+  assert.deepEqual(plain(r.bodies[0].bbox), [400, 20, 440, 70]);   // 取相鄰椎體的寬高
+  // 原有各節資料原封不動（只是索引後移）
+  assert.deepEqual(plain(r.bodies.slice(1).map(b => b.sup)), plain(im.bodies.map(b => b.sup)));
+  assert.deepEqual(plain(U.missingLevels(P.toLevels(r.bodies, r.labels))), []);
+  // 輸入不被改動
+  assert.equal(im.bodies.length, 6);
+});
+
+test('insertLevel：第 1 階段以索引記錄的 hardware、椎體成形術、suggestedS1Index 跟著後移', () => {
+  const im = missingL1();
+  const r = U.insertLevel(im, 'L1', pt(300, 20));
+  assert.deepEqual(plain(r.stage1.qualitative.hardware[0].bodyIndices), [3, 4]);
+  assert.deepEqual(plain(r.stage1.qualitative.vertebroplastyBodyIndices), [2]);
+  assert.equal(r.stage1.suggestedS1Index, 5);
+  assert.equal(im.stage1.suggestedS1Index, 4);   // 原物件不變
+  const q = U.removeLevel(r, 0);
+  assert.deepEqual(plain(q.labels), plain(im.labels));
+  assert.deepEqual(plain(q.stage1), plain(im.stage1));
+  assert.deepEqual(plain(q.bodies.map(b => b.index)), [0, 1, 2, 3, 4, 5]);
+});
+
+test('insertLevel：S1 補在最後；新節段的角點與外框', () => {
+  const bodies = makeBodies(3);
+  const im = { bodies, labels: ['L4', 'L5', null], stage1: null };
+  const r = U.insertLevel(im, 'S1', pt(410, 400));
+  assert.equal(r.pos, 2);
+  assert.deepEqual(plain(r.labels), ['L4', 'L5', 'S1', 'S2']);
+  assert.deepEqual(plain(r.bodies[2].sup.a), { x: 410, y: 400 });
+  assert.equal(r.stage1, null);
+  assert.throws(() => U.insertLevel(im, 'T11', pt(1, 1)));
+});
+
+test('refitBox：只重算手動新增的節段，且至少 3 個角點', () => {
+  const r = U.insertLevel(missingL1(), 'L1', pt(300, 20));
+  const b = r.bodies[0];
+  assert.deepEqual(plain(U.refitBox(b)), [400, 20, 440, 70]);
+  b.sup.p = pt(380, 22); b.inf.a = pt(300, 90);
+  assert.deepEqual(plain(U.refitBox(b)), [300, 20, 380, 90]);
+  const orig = r.bodies[1];
+  assert.deepEqual(plain(U.refitBox(orig)), plain(orig.bbox));
+});
+
+test('新增補齊後：toLevels 與 toV23Export 含新節段，改名後新節段跟著正確命名', () => {
+  const r = U.insertLevel(missingL1(), 'L1', pt(300, 20));
+  const b = r.bodies[0];
+  b.sup.p = pt(380, 22); b.inf.a = pt(300, 90); b.inf.p = pt(380, 92);
+  const lv = P.toLevels(r.bodies, r.labels);
+  assert.deepEqual(plain(lv.L1.sup.a), { x: 300, y: 20 });
+  assert.deepEqual(plain(U.computeNeedsManual(lv)), []);
+  assert.deepEqual(plain(U.missingLevels(lv)), []);
+  const exp = P.toV23Export(lv, { filename: 'x.png' }, {});
+  const l1 = exp.vertebrae.find(v => v.name === 'L1');
+  assert.ok(l1);
+  assert.deepEqual(plain(l1.points.anteriorSuperior), { x: 300, y: 20 });
+  assert.equal(exp.caseFlags.annotationComplete, true);
+  // 醫師把最上面那節（新增的）改名為 T12：整體依位置重新命名
+  const re = P.assignLabels(r.bodies.length, 0, 'T12');
+  assert.deepEqual(plain(re.slice(0, 3)), ['T12', 'L1', 'L2']);
+  assert.equal(P.toLevels(r.bodies, re).T12.inf.a.y, 90);
+});
+
+test('contextAddItems／addPrompt：新增項目與逐點提示', () => {
+  assert.deepEqual(plain(U.contextAddItems(['L1'], ['L2', 'L3'])), [{ name: 'L1', label: '新增 L1' }]);
+  assert.deepEqual(plain(U.contextAddItems([], ['L2'])), []);
+  assert.deepEqual(plain(U.contextAddItems(['L1'])), []);
+  assert.equal(U.addPrompt('L1', 1), '新增 L1：請點上終板後角（2/4）；Esc 取消');
+  assert.equal(U.addPrompt('L1', 3), '新增 L1：請點下終板後角（4/4）；Esc 取消');
+  assert.equal(U.addPrompt('S1', 0), '新增 S1：請點上終板前角（1/2）；Esc 取消');
+  assert.equal(U.addPrompt('S1', 2), '');
+});
+
+test('送出影像仍依遮罩塗黑：maskedCanvas 內容未因顯示改動而變', () => {
+  const app = extractScriptById(pagePath, 'app-main');
+  const m = app.match(/function maskedCanvas\(im\) \{[\s\S]*?\n  \}/);
+  assert.ok(m, 'maskedCanvas 存在');
+  assert.match(m[0], /g\.fillStyle = '#000';\s+for \(const m of im\.masks\) g\.fillRect\(m\.x0, m\.y0, m\.x1 - m\.x0, m\.y1 - m\.y0\);/);
+  assert.doesNotMatch(m[0], /rgba|globalAlpha|review/);
 });
 
 // ---------- I4：缺節段、需人工、方向不合理、未評估：報告旁的清單 ----------
