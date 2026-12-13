@@ -17,7 +17,7 @@ def test_read_json_block_returns_prompts():
     assert set(prompts["stage2"]) == {"system", "user", "schema"}
     assert prompts["stage1"]["schema"]["additionalProperties"] is False
     assert prompts["maskDefaults"][0] == {"x0": 0, "y0": 0, "x1": 0.30, "y1": 0.06}
-    assert prompts["effort"] == {"stage1": "high", "stage2": "high"}
+    assert prompts["effort"] == {"stage1": "xhigh", "stage2": "high"}  # R12
 
 
 def test_read_json_block_raises_when_id_missing(tmp_path):

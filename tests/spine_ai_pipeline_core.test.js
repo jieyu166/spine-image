@@ -371,7 +371,7 @@ test('pipeline-prompts 可被 JSON.parse，且固定值照規格', () => {
   assert.equal(p.version, '1');
   assert.deepEqual(p.maskDefaults, [{ x0: 0, y0: 0, x1: 0.30, y1: 0.06 }, { x0: 0, y0: 0.95, x1: 0.30, y1: 1 }]);
   assert.deepEqual(p.anchorCrops, { lumbosacral: { y0: 0.55, y1: 1.0 }, thoracolumbar: { y0: 0.0, y1: 0.45 } });
-  assert.deepEqual(p.effort, { stage1: 'high', stage2: 'high' });
+  assert.deepEqual(p.effort, { stage1: 'xhigh', stage2: 'high' }); // R12：第一階段 xhigh
   for (const stage of ['stage1', 'stage2']) {
     assert.equal(typeof p[stage].system, 'string');
     assert.equal(typeof p[stage].user, 'string');
@@ -404,7 +404,11 @@ test('pipeline-prompts：schema 欄位對得上介面', () => {
     'numberingConfidence', 'numberingEvidence', 'qualitative', 'suggestedS1Index']);
   assert.deepEqual(s1.numberingConfidence.enum, ['high', 'medium', 'low']);
   assert.deepEqual(s1.anteriorDirection.enum, ['left', 'right']);
-  assert.deepEqual(Object.keys(s1.bodies.items.properties).sort(), ['bbox', 'index']);
+  assert.deepEqual(Object.keys(s1.bodies.items.properties).sort(),
+    ['bbox', 'discBelow', 'index', 'ribAttached', 'shapeNote']); // R12：每節結構化觀察
+  assert.deepEqual(s1.bodies.items.properties.discBelow.enum, ['normal', 'narrow', 'fused_or_absent', 'unclear']);
+  assert.deepEqual(s1.bodies.items.properties.ribAttached.enum, ['yes', 'no', 'unclear']);
+  assert.equal(s1.bodies.items.properties.shapeNote.type, 'string');
   const q = s1.qualitative.properties;
   assert.deepEqual(Object.keys(q).sort(), ['aorticCalcification', 'baastrup', 'boneDensity',
     'degenerativeEndplateChange', 'facetArthrosis', 'hardware', 'otherIncidental', 'spondylosis',
@@ -424,7 +428,7 @@ test('pipeline-prompts：prompt 含必要指示', () => {
   const p = readPrompts();
   const s1 = (p.stage1.system + '\n' + p.stage1.user).toLowerCase();
   for (const phrase of ['sacrum', 'no normal disc', 'l5', 'alternativehypothesis', 'gridline', 'original',
-    'index 0', 'below']) {
+    'index 0', 'below', 'discbelow', 'fused_or_absent', 'cannot be s1', 'ribattached', 'shapenote']) {
     assert.ok(s1.includes(phrase), `stage1 mentions ${phrase}`);
   }
   const s2 = (p.stage2.system + '\n' + p.stage2.user).toLowerCase();

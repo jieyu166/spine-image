@@ -34,3 +34,14 @@ python llm_eval/score_corners.py --gt-dir Images/202611 --pred-dir llm_eval/base
 - @best 角點誤差：中位數 17.4 px、P90 49.6 px（coverage 不適用，三點格式無 bodies）
 
 測試：`python -m pytest tests/test_score_corners.py -v`
+
+## 做法 B（兩階段）評估紀錄
+
+關卡：排除 case04、case06 後節數 ≥ 8/9、@best 中位數 ≤ 25 px、@best coverage ≥ 95%。prompt 只改 `spine-ai-report.html` 的 `pipeline-prompts`，最多調兩輪。同一批 11 張既是調整集也是關卡，結果偏樂觀，宣稱可用前要在沒用來調整的影像上再驗證。
+
+| 輪次 | 執行 | prompt 變更 | 節數 | @best 中位數 / P90 | coverage | 費用 | 每張延遲 |
+|---|---|---|---|---|---|---|---|
+| v1 | `runs/2026-12-13_opus55_high` | Task 2 原版；effort 兩階段都是 high | 4/9 | 19.2 / 74.7 px | 182/216（84.3%） | 2.24 美元 | 70.3 s |
+| r1 | `runs/2026-12-13_opus55_r1` | R12：第一階段每節加 `discBelow`、`ribAttached`、`shapeNote`。S1 定為由上往下第一節「下方椎間盤 fused_or_absent 且位於薦椎弧度」者；下方椎間盤為 normal 或 narrow 者不可能是 S1；第一個融合節上方的短或楔形椎體是 L5。第一階段 effort 改為 xhigh | （待填） | | | | |
+
+v1 失敗型態：5/11 把 L5 當成 S1（shift −1），1/11 反方向錯一節。case03 的第一階段 bbox 偏前約 200 px，裁切圖沒有涵蓋後壁，所有後角都是 null。
