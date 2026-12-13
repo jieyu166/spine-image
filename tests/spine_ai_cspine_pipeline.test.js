@@ -281,6 +281,21 @@ test('toV23Export(C)：T1 上終板缺角不匯出；C7 完整、無 T1 → obsc
   assert.equal(none.caseFlags.truncatedReason, 'obscured');
 });
 
+test('toV23Export(C)：T1 上終板可見但 C7 不完整 → other（R14，同 R12：T1 可見時 C7 為必要節）', () => {
+  const lv = cervicalLevels();
+  lv.C7.inf = { a: null, p: null };
+  const out = plain(C.toV23Export(lv, null, { model: 'm' }, 'C'));
+  assert.deepEqual(out.vertebrae.map(v => v.name), ['C2', 'C3', 'C4', 'C5', 'C6', 'T1']);
+  assert.equal(out.caseFlags.annotationComplete, false);
+  assert.equal(out.caseFlags.truncatedReason, 'other');
+
+  // C7 整節不存在、T1 可見，也是 other
+  delete lv.C7;
+  const noC7 = plain(C.toV23Export(lv, null, { model: 'm' }, 'C'));
+  assert.equal(noC7.caseFlags.annotationComplete, false);
+  assert.equal(noC7.caseFlags.truncatedReason, 'other');
+});
+
 test('toV23Export 預設仍為腰椎（spineType L、truncatedReason other）', () => {
   const bodies = [];
   for (let i = 0; i < 7; i++) bodies.push(body(i));

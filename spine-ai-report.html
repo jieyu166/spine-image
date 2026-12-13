@@ -792,10 +792,13 @@
       if (cfg.spineType === 'C') {
         vertebrae = cervicalV23Vertebrae(levels);
         // 完整 = C2–T1 全部匯出且沒有 null 點；匯出的節有 null 點 → other；
+        // T1 上終板可見但 C7 不完整 → other（R14：T1 可見時 C7 為必要節，同 R12）；
         // 其餘只是下段節看不到（被肩膀擋住）→ obscured，同標註工具
         const anyNull = vertebrae.some(hasNullPoint);
+        const c7 = levels.C7;
+        const c7Gap = vertebrae.some(v => v.name === 'T1') && !(c7 && endComplete(c7.sup) && endComplete(c7.inf));
         complete = !anyNull && cfg.reportLevels.every(n => vertebrae.some(v => v.name === n));
-        truncatedReason = complete ? null : (anyNull ? 'other' : 'obscured');
+        truncatedReason = complete ? null : (anyNull || c7Gap ? 'other' : 'obscured');
       } else {
         const order = ['T12', ...LUMBAR, 'S1'];
         vertebrae = [];
