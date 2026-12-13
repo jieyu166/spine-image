@@ -419,7 +419,10 @@ python api_server_vertebra.py   # http://localhost:8001
 - **補點**：C7、T1 被肩膀擋住或模型漏列時，頁面會列出缺少的節段，醫師按「補這一節」自己標；最下節的角點也可用右鍵補點。
 - **兩張模式（flexion + extension）**：曲度（前凸）用 extension 那張量，flexion 不量曲度。
 - **最下節被肩膀擋住**：T1 上終板不可見時，報告加一行 `*Below Cn couldn't be evaluated at lateral view.`（Cn 為最下面一節完整可見的椎體，含 C7）；曲度改用 C2 到最下可見節，門檻不變，C7/T1 椎間盤不評估。`*Below Cn` 由醫師核對後的角點推得，偏離 spec §5.3。
-- **只列在未涵蓋清單、不寫進報告的項目**：只有 facet 關節病變而沒有 uncovertebral 的所見、滑脫超過 25%（不寫百分比，也不套 Meyerding）、第一階段回 `unclear` 的項目（atlantoaxial、咽後軟組織等）。報告不寫 mm 與 %，數字只有 hypermobility 的整數角度。
+- **只列在未涵蓋清單、不寫進報告的項目**：只有 facet 關節病變而沒有 uncovertebral 的所見、滑脫超過 25%（不寫百分比，也不套 Meyerding）、第一階段回 `unclear` 的項目（atlantoaxial、咽後軟組織等）、沒有描述的植入物、含數字或量測的模型自由文字（附帶所見、植入物描述）、缺漏或不合法的定性欄位（`hardware`／`otherIncidental` 整欄缺漏不當成「沒有」）、本身量不到、或相鄰節段都量不到（融合節段不當比較基準）而無法判讀的 hypermobility 節段。報告不寫 mm 與 %，數字只有 hypermobility 的整數角度。這些項目出現時報告不會寫 `Unremarkable bony structure.`。
+- **第二階段被驗證器拒絕的節**：模型說完整可見（`lowestVisibleLevel` 以上）或第二階段點位被拒絕的節，列為需人工補點（紅框），不當成被肩膀擋住、不併進 `*Below Cn`；醫師補齊角點後紅框才消失。
+- **曲度至少要 C2–C4**：最下只量得到 C3 下終板時不量曲度，列入未涵蓋清單。
+- **植入物節段**：hardware 列出不連續的節（例如 C4、C6）時，中間的節段也視為固定、不判讀；報告文字仍只寫列出的節。
 
 | 項目 | 規則與門檻（醫師 2026-12-13 核定） | 報告用語 |
 |---|---|---|

@@ -89,3 +89,5 @@ python llm_eval/score_corners.py --region C --gt-dir Images --pred-dir llm_eval/
 免費檢查結果（20 張，院內 11、NHANES 9）：錨點覆蓋 craniocervical 20/20、cervicothoracic 20/20；dry-run 估計每張約 19,580 input tokens，20 張 input 約 1.57 美元（不含 output，以 claude-opus-5-5 定價；output 另計）。
 
 頸椎離線評估：待醫師核准費用，尚未執行
+
+**付費評估前必須先處理（醫師決定排除或遮罩）**：免費 dry-run 存下的送出影像中，caseC05 在脊椎旁有燒入的紅色編號標記，全景與 cervicothoracic 錨點圖都看得到；caseC04 在遮罩外有淡淡的類似手寫痕跡。付費跑之前，這兩張要依醫師決定排除（從對照表拿掉）或補遮罩。NHANES 案例只在遮罩外有底片邊緣的印字，沒有其他標記。
