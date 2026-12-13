@@ -247,7 +247,7 @@ def stage1_images(img, prompts):
         rw, rh = imaging.api_resized_size(cw, ch)
         z = min(1.0, rw / cw, rh / ch)
         out.append({"name": name, "box": box, "zoom": z, "step": ANCHOR_STEP,
-                    "image": imaging.render_grid(base, box, z, ANCHOR_STEP)})
+                    "image": imaging.render_grid(base, box, z, ANCHOR_STEP, stretch=True)})
     for o in out:
         _check_fits(o["name"], o["image"])
     return out
@@ -264,7 +264,7 @@ def stage2_images(img, crop_boxes, prompts):
         z = imaging.crop_zoom(box)
         rw, rh = imaging.api_resized_size(max(1, math.floor(w * z)), max(1, math.floor(h * z)))
         z = min(z, rw / w, rh / h)
-        im = imaging.render_grid(base, box, z, CROP_STEP)
+        im = imaging.render_grid(base, box, z, CROP_STEP, stretch=True)
         _check_fits("crop " + c["key"], im)
         out.append({"name": "crop_" + c["key"], "crop": c, "zoom": z, "step": CROP_STEP, "image": im})
     return out
@@ -368,6 +368,14 @@ def summarize(records, model):
         "input_tokens": tin, "output_tokens": tout,
         "cache_creation_input_tokens": cw, "cache_read_input_tokens": cr,
         "estimated_cost_usd": round(cost, 4),
+        "gate": {
+            "excluded_fallback_served": [r["id"] for r in records
+                                         if any(m != model for m in r.get("served_model") or [])],
+            "counted_as_wrong_failed": [r["id"] for r in records if r.get("status") != "ok"
+                                        and not any(m != model for m in r.get("served_model") or [])],
+            "note": "failed cases count as level wrong with 0 corners covered; "
+                    "fallback-served cases are excluded (score_corners.py reads this file)",
+        },
         "price_note": "requested-model list price; a fallback-served call is billed at its own rate",
         "mean_latency_s": (sum(lat) / len(lat)) if lat else None,
     }
@@ -620,8 +628,9 @@ def main(argv=None):
     summary = summarize(records, a.model)
     with open(os.path.join(a.out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=1)
-    print(f"\nok {len(summary['ok'])}/{len(records)}, failed {summary['failed']}, "
-          f"served-model mismatch {summary['served_model_mismatch']}, "
+    print(f"\nok {len(summary['ok'])}/{len(records)}; "
+          f"failed (count as wrong at the gate) {summary['gate']['counted_as_wrong_failed']}; "
+          f"fallback-served (excluded) {summary['gate']['excluded_fallback_served']}; "
           f"tokens in {summary['input_tokens']} out {summary['output_tokens']}, "
           f"~ ${summary['estimated_cost_usd']}, mean {summary['mean_latency_s']:.1f} s/case")
     return 0

@@ -78,8 +78,10 @@ def stage2_crop_boxes(bodies, img_w, img_h):
             "key": "{}-{}".format(bodies[i]["index"], bodies[i + 1]["index"]),
             "upperIndex": bodies[i]["index"],
             "lowerIndex": bodies[i + 1]["index"],
-            "box": _clip_box(x0 - 0.2 * w, u[3] - 0.35 * (u[3] - u[1]),
-                             x1 + 0.2 * w, l[1] + 0.35 * (l[3] - l[1]), img_w, img_h),
+            # overlapping tilted bodies: the upper bottom can lie below the lower top, so
+            # span min..max of the two edges before extending (R7) -> both endplates covered
+            "box": _clip_box(x0 - 0.2 * w, min(u[3], l[1]) - 0.35 * (u[3] - u[1]),
+                             x1 + 0.2 * w, max(u[3], l[1]) + 0.35 * (l[3] - l[1]), img_w, img_h),
         })
     return out
 
@@ -120,6 +122,19 @@ def apply_masks(img, mask_defaults):
     return out
 
 
+def contrast_stretch(img, lo=1, hi=99):
+    """Map the grayscale lo..hi percentiles of this image to 0..255 (clipped).
+    Returns the input mode for L/RGB (RGB comes back as gray RGB); a flat image is returned as is."""
+    import numpy as np
+    gray = np.asarray(img.convert("L"), dtype=np.float64)
+    p_lo, p_hi = np.percentile(gray, [lo, hi])
+    if p_hi <= p_lo:
+        return img.copy()
+    out = np.clip((gray - p_lo) * (255.0 / (p_hi - p_lo)), 0, 255).round().astype(np.uint8)
+    res = Image.fromarray(out, mode="L")
+    return res if img.mode == "L" else res.convert("RGB")
+
+
 def _font(size):
     for name in ("arial.ttf", "DejaVuSans.ttf"):
         try:
@@ -133,12 +148,16 @@ X_COLOR = (255, 220, 0)
 Y_COLOR = (0, 230, 255)
 
 
-def render_grid(img, box, zoom, step):
-    """Crop box=[x0,y0,x1,y1] (original pixels), resize by zoom (size floored so it never
-    exceeds the requested scale), then draw gridlines every `step` original pixels labelled
-    with ORIGINAL-image coordinates (x along the top, y along the left). Returns RGB."""
+def render_grid(img, box, zoom, step, stretch=False):
+    """Crop box=[x0,y0,x1,y1] (original pixels), optionally contrast_stretch the crop,
+    resize by zoom (size floored so it never exceeds the requested scale), then draw gridlines
+    every `step` original pixels labelled with ORIGINAL-image coordinates (x along the top,
+    y along the left). Returns RGB."""
     x0, y0, x1, y1 = box
-    crop = img.crop((x0, y0, x1, y1)).convert("RGB")
+    crop = img.crop((x0, y0, x1, y1))
+    if stretch:
+        crop = contrast_stretch(crop)
+    crop = crop.convert("RGB")
     ow = max(1, math.floor((x1 - x0) * zoom + _EPS))
     oh = max(1, math.floor((y1 - y0) * zoom + _EPS))
     out = crop.resize((ow, oh), Image.LANCZOS) if (ow, oh) != crop.size else crop

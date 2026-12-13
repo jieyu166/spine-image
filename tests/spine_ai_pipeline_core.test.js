@@ -185,15 +185,22 @@ test('stage2CropBoxes：超出影像的範圍會被裁掉', () => {
   for (const b of boxes) assert.ok(b.box[2] <= 320 && b.box[3] <= 240);
 });
 
-test('stage2CropBoxes：傾斜重疊到 y 範圍顛倒時以 min/max 正規化（R5）', () => {
-  // 重疊 160 > 0.35 × (200 + 200)：上節下緣 -70 = 230，下節上緣 +70 = 210，未正規化會得到 y0 > y1
+test('stage2CropBoxes：傾斜重疊時交界 box 仍涵蓋兩個終板（R7）', () => {
+  // 上節下緣 300 在下節上緣 140 之下：y 從 min(300,140) − 0.35×200 = 70 到 max(300,140) + 0.35×200 = 370
   const tilted = [
     { index: 0, bbox: [400, 100, 600, 300] },
     { index: 1, bbox: [420, 140, 620, 340] },
   ];
   const boxes = plain(C.stage2CropBoxes(tilted, 1000, 1000));
-  assert.deepEqual(boxes[1].box, [356, 210, 664, 230]);
-  for (const b of boxes) assert.ok(b.box[0] <= b.box[2] && b.box[1] <= b.box[3], JSON.stringify(b));
+  assert.deepEqual(boxes[1].box, [356, 70, 664, 370]);
+  assert.ok(boxes[1].box[1] < 140 && boxes[1].box[3] > 300, '涵蓋下節上緣與上節下緣');
+  // 原本會變成零高度的一對（上節下緣 300、下節上緣 160）
+  const zero = plain(C.stage2CropBoxes([
+    { index: 0, bbox: [200, 100, 400, 300] },
+    { index: 1, bbox: [200, 160, 400, 360] },
+  ], 1000, 1000));
+  assert.deepEqual(zero[1].box, [160, 90, 440, 370]);
+  for (const b of boxes.concat(zero)) assert.ok(b.box[0] < b.box[2] && b.box[1] < b.box[3], JSON.stringify(b));
 });
 
 // 與 Python（llm_eval/imaging.py::stage2_crop_boxes）共用的 parity fixture

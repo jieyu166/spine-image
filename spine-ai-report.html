@@ -372,7 +372,7 @@
 
     // 第一個 box：最上面那節的上終板（y = 上緣 ± 35% 椎體高）。
     // 之後每對相鄰椎體一個：x 取兩節 bbox 聯集左右各外推 20% 寬；
-    // y 從上節下緣往上 35% 上節高，到下節上緣往下 35% 下節高。
+    // y 從 min(上節下緣, 下節上緣) 往上 35% 上節高，到 max(上節下緣, 下節上緣) 往下 35% 下節高。
     function stage2CropBoxes(bodies, imgW, imgH) {
       const out = [];
       if (!bodies || bodies.length === 0) return out;
@@ -393,7 +393,9 @@
           key: `${bodies[i].index}-${bodies[i + 1].index}`,
           upperIndex: bodies[i].index,
           lowerIndex: bodies[i + 1].index,
-          box: clipBox(x0 - 0.2 * w, u[3] - 0.35 * (u[3] - u[1]), x1 + 0.2 * w, l[1] + 0.35 * (l[3] - l[1]), imgW, imgH),
+          // 傾斜椎體重疊時上節下緣可能低於下節上緣：取兩者 min/max 再外推，box 一定涵蓋兩個終板（R7）
+          box: clipBox(x0 - 0.2 * w, Math.min(u[3], l[1]) - 0.35 * (u[3] - u[1]),
+            x1 + 0.2 * w, Math.max(u[3], l[1]) + 0.35 * (l[3] - l[1]), imgW, imgH),
         });
       }
       return out;

@@ -163,6 +163,16 @@ def _score_file(gt, pred_path):
     return score_image(gt, load_pred_corners(pred_path))
 
 
+def _run_summary(pred_dir):
+    """(failed ids, fallback-served ids) from <pred_dir>/summary.json, or ([], [])."""
+    path = os.path.join(pred_dir, 'summary.json')
+    if not os.path.isfile(path):
+        return [], []
+    with open(path, encoding='utf-8') as f:
+        s = json.load(f)
+    return list(s.get('failed') or []), list(s.get('served_model_mismatch') or [])
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--gt-dir', required=True)
@@ -173,11 +183,17 @@ def main(argv=None):
     with open(a.aliases, encoding='utf-8') as f:
         aliases = json.load(f)['aliases']
     excl = {x.strip() for x in a.exclude.split(',') if x.strip()}
+    # run_two_stage.py summary: failed cases count against the gate (level wrong, corners
+    # uncovered); cases served by a fallback model are excluded and listed
+    failed, fallback = _run_summary(a.pred_dir)
+    fallback = [c for c in fallback if c not in excl]
+    failed = [c for c in failed if c not in excl and c not in fallback]
+    excl |= set(fallback)
     rows, c0, cb, cov_m, cov_t = [], [], [], 0, 0
     print(f"{'case':8}{'shift':>6}{'med':>8}{'P90':>8} | {'@best med':>10}{'P90':>8}")
     for pf in sorted(glob.glob(os.path.join(a.pred_dir, '*.json'))):
         cid = os.path.basename(pf)[:-5]
-        if cid in excl:
+        if cid in excl or cid == 'summary' or cid in failed:
             continue
         if cid not in aliases:
             print(f"{cid}: not in alias table, skipped")
@@ -197,8 +213,19 @@ def main(argv=None):
         rows.append(r['shift'])
         print(f"{cid:8}{r['shift']:>6}{_median(e0):8.1f}{_q(e0, .9):8.1f} | "
               f"{_median(eb):10.1f}{_q(eb, .9):8.1f}")
+    for cid in failed:
+        if cid not in aliases:
+            print(f"{cid}: not in alias table, skipped")
+            continue
+        gt_path = os.path.join(a.gt_dir, aliases[cid] + '.json')
+        n_gt = sum(len(v) for v in load_gt_corners(gt_path).values()) if os.path.isfile(gt_path) else 0
+        cov_t += n_gt
+        rows.append(None)
+        print(f"{cid:8}  FAILED (counted as level wrong, 0/{n_gt} corners covered)")
     ok = sum(1 for s in rows if s == 0)
     print(f"\nlevel correct: {ok}/{len(rows)}")
+    print(f"failed (counted as wrong): {', '.join(failed) if failed else 'none'}")
+    print(f"fallback-served (excluded): {', '.join(fallback) if fallback else 'none'}")
     print(f"corners med={_median(c0):.1f} P90={_q(c0, .9):.1f}")
     print(f"@best med={_median(cb):.1f} P90={_q(cb, .9):.1f}")
     if cov_t:

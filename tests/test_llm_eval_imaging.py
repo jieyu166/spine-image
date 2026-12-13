@@ -53,13 +53,45 @@ def test_stage2_crop_boxes_hand_values():
     assert [b["key"] for b in boxes] == ["top", "0-1", "1-2"]
 
 
-def test_stage2_crop_boxes_inverted_pair_is_normalized():
+def test_stage2_crop_boxes_overlapping_pair_covers_both_endplates():
     tilted = [
         {"index": 0, "bbox": [400, 100, 600, 300]},
         {"index": 1, "bbox": [420, 140, 620, 340]},
     ]
     boxes = imaging.stage2_crop_boxes(tilted, 1000, 1000)
-    assert boxes[1]["box"] == [356, 210, 664, 230]
+    assert boxes[1]["box"] == [356, 70, 664, 370]
+    zero = imaging.stage2_crop_boxes([
+        {"index": 0, "bbox": [200, 100, 400, 300]},
+        {"index": 1, "bbox": [200, 160, 400, 360]},
+    ], 1000, 1000)
+    assert zero[1]["box"] == [160, 90, 440, 370]
+
+
+def test_contrast_stretch_maps_percentiles_to_full_range():
+    import numpy as np
+    a = np.full((100, 100), 120, dtype=np.uint8)
+    a[:, 50:] = 140
+    a[0, 0] = 0      # outliers beyond 1st/99th percentile get clipped
+    a[0, 1] = 255
+    out = imaging.contrast_stretch(Image.fromarray(a).convert("RGB"))
+    assert out.mode == "RGB" and out.size == (100, 100)
+    o = np.asarray(out.convert("L"))
+    assert o[50, 10] == 0 and o[50, 90] == 255
+    flat = Image.new("RGB", (10, 10), (77, 77, 77))
+    assert np.array_equal(np.asarray(imaging.contrast_stretch(flat)), np.asarray(flat))
+    g = imaging.contrast_stretch(Image.fromarray(a), lo=0, hi=100)
+    assert g.mode == "L" and np.asarray(g)[0, 0] == 0 and np.asarray(g)[0, 1] == 255
+
+
+def test_render_grid_stretch_applies_before_gridlines():
+    import numpy as np
+    a = np.full((200, 200), 120, dtype=np.uint8)
+    a[:, 100:] = 140
+    img = Image.fromarray(a)
+    plain = imaging.render_grid(img, [0, 0, 200, 200], 1, 1000)
+    st = imaging.render_grid(img, [0, 0, 200, 200], 1, 1000, stretch=True)
+    assert plain.getpixel((50, 150)) == (120, 120, 120)
+    assert st.getpixel((50, 150)) == (0, 0, 0) and st.getpixel((150, 150)) == (255, 255, 255)
 
 
 def test_stage2_crop_boxes_empty():
@@ -387,6 +419,10 @@ def test_summarize_costs():
     assert s["estimated_cost_usd"] == pytest.approx(4.0 + 2.0)
     assert s["failed"] == ["case02"]
     assert s["served_model_mismatch"] == ["case02"]
+    assert s["gate"]["excluded_fallback_served"] == ["case02"]
+    assert s["gate"]["counted_as_wrong_failed"] == []
+    s2 = rts.summarize(recs[:1] + [{**recs[1], "served_model": ["claude-opus-5-5"]}], "claude-opus-5-5")
+    assert s2["gate"]["counted_as_wrong_failed"] == ["case02"] and s2["gate"]["excluded_fallback_served"] == []
     assert s["mean_latency_s"] == pytest.approx((30.0 + 4.0) / 2)
 
 
@@ -514,17 +550,28 @@ def test_main_without_key_exits_without_calling(tmp_path, monkeypatch):
     assert rc == 2
 
 
-def test_zero_height_crop_fails_case_but_keeps_stage1_usage():
+def test_zero_area_crop_box_is_rejected():
     img = Image.new("RGB", (600, 1400), (128, 128, 128))
-    s1 = _s1_payload()
-    # upper [.,100,.,300], lower [.,160,.,360] -> junction y 230..230 after R5 normalization
-    s1["bodies"][0]["bbox"] = [200, 100, 400, 300]
-    s1["bodies"][1]["bbox"] = [200, 160, 400, 360]
-    assert rts.validate_stage1(s1, 600, 1400)["ok"]
-    fake = _FakeMessages([_msg(payload=s1)])
-    rec = rts.run_case(_Obj(beta=_Obj(messages=fake)), "case09", img, rts.load_prompts(), "claude-opus-5-5")
-    assert rec["status"] == "failed" and "zero width or height" in rec["error"]
-    assert len(fake.calls) == 1 and len(rec["usage"]) == 1
+    with pytest.raises(ValueError, match="zero width or height"):
+        rts.stage2_images(img, [{"key": "0-1", "upperIndex": 0, "lowerIndex": 1, "box": [10, 230, 300, 230]}],
+                          rts.load_prompts())
+
+
+def test_anchors_and_crops_are_stretched_but_not_panorama():
+    import numpy as np
+    a = np.full((1400, 600), 120, dtype=np.uint8)
+    a[:, 300:] = 140
+    img = Image.fromarray(a).convert("RGBA")
+    p = rts.load_prompts()
+    s1 = rts.stage1_images(img, p)
+    pano, ls = s1[0]["image"], s1[1]["image"]
+    assert pano.getpixel((int(0.4 * pano.size[0]), int(0.5 * pano.size[1]))) == (120, 120, 120)
+    lz = s1[1]["zoom"]
+    assert ls.getpixel((int(250 * lz), int((1050 - s1[1]["box"][1]) * lz))) != (120, 120, 120)
+    crops = rts.stage2_images(img, [{"key": "0-1", "upperIndex": 0, "lowerIndex": 1,
+                                     "box": [210, 500, 390, 600]}], p)
+    c = crops[0]["image"]
+    assert c.getpixel((int(50 * crops[0]["zoom"]), 30)) == (0, 0, 0)  # x=260 -> 120 -> darkest
 
 
 def test_sdk_accepts_every_request_kwarg():

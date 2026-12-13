@@ -2,7 +2,7 @@
 
 Both tests/test_llm_eval_imaging.py (Python) and tests/spine_ai_pipeline_core.test.js (JS)
 assert their stage2CropBoxes output equals `expected`, so the two ports stay value-identical.
-The 'three-bodies' and 'tilted-overlap' cases also carry hand-computed values in both test
+The 'three-bodies', 'tilted-overlap' and 'zero-height' cases also carry hand-computed values in both test
 suites, so the fixture is not purely self-referential.
 
     python tests/make_stage2_crop_fixtures.py
@@ -45,11 +45,19 @@ CASES = [
         ],
     },
     {
-        "name": "tilted overlapping pair inverts y range -> min/max (hand-checked: 0-1 [356,210,664,230])",
+        "name": "tilted overlapping pair: box spans both endplates (R7, hand-checked: 0-1 [356,70,664,370])",
         "imgW": 1000, "imgH": 1000,
         "bodies": [
             {"index": 0, "bbox": [400, 100, 600, 300]},
             {"index": 1, "bbox": [420, 140, 620, 340]},
+        ],
+    },
+    {
+        "name": "pair that was zero-height before R7 (hand-checked: 0-1 [160,90,440,370])",
+        "imgW": 1000, "imgH": 1000,
+        "bodies": [
+            {"index": 0, "bbox": [200, 100, 400, 300]},
+            {"index": 1, "bbox": [200, 160, 400, 360]},
         ],
     },
 ]

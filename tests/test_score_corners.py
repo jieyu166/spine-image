@@ -155,3 +155,43 @@ def test_best_shift_ignores_shift_with_few_matches():
     # sanity: a shift with comparable coverage and lower median still wins
     cands[1] = [1.0] * 18
     assert _best(cands) == 1
+
+
+def _write_gt_json(path, gt):
+    keys = {"AS": "anteriorSuperior", "PS": "posteriorSuperior",
+            "PI": "posteriorInferior", "AI": "anteriorInferior"}
+    verts = [{"name": n, "points": {keys[k]: {"x": p[0], "y": p[1]} for k, p in pts.items()}}
+             for n, pts in gt.items()]
+    path.write_text(json.dumps({"vertebrae": verts}), encoding="utf-8")
+
+
+def test_main_counts_failed_as_wrong_and_excludes_fallback(tmp_path, capsys):
+    """R9: run_two_stage summary.json -> failed cases count against the gate, fallback-served excluded."""
+    from score_corners import main
+    gt = _gt()
+    gt_dir = tmp_path / "gt"
+    gt_dir.mkdir()
+    pred = tmp_path / "pred"
+    pred.mkdir()
+    (pred / "failed").mkdir()
+    aliases = {}
+    for k in (1, 2, 3):
+        aliases[f"case0{k}"] = f"chart{k}"
+        _write_gt_json(gt_dir / f"chart{k}.json", gt)
+    bodies = _bodies_from_gt(gt, extra_top=2)
+    labels = ["T10", "T11", "T12", "L1", "L2", "L3", "L4", "L5", "S1"]
+    for cid in ("case01", "case03"):  # case03 was served by a fallback model
+        (pred / f"{cid}.json").write_text(json.dumps({"bodies": bodies, "labels": labels}), encoding="utf-8")
+    (pred / "failed" / "case02.json").write_text(json.dumps({"bodies": [], "labels": []}), encoding="utf-8")
+    (pred / "summary.json").write_text(json.dumps({"failed": ["case02"], "served_model_mismatch": ["case03"]}),
+                                       encoding="utf-8")
+    al = tmp_path / "al.json"
+    al.write_text(json.dumps({"aliases": aliases}), encoding="utf-8")
+    main(["--gt-dir", str(gt_dir), "--pred-dir", str(pred), "--aliases", str(al)])
+    out = capsys.readouterr().out
+    assert "level correct: 1/2" in out
+    assert "coverage: 24/48" in out
+    assert "failed (counted as wrong): case02" in out
+    assert "fallback-served (excluded): case03" in out
+    assert "summary:" not in out
+    assert "chart" not in out

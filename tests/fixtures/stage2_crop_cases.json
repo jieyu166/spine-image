@@ -209,7 +209,7 @@
       ]
     },
     {
-      "name": "tilted overlapping pair inverts y range -> min/max (hand-checked: 0-1 [356,210,664,230])",
+      "name": "tilted overlapping pair: box spans both endplates (R7, hand-checked: 0-1 [356,70,664,370])",
       "imgW": 1000,
       "imgH": 1000,
       "bodies": [
@@ -250,9 +250,58 @@
           "lowerIndex": 1,
           "box": [
             356,
-            210,
+            70,
             664,
-            230
+            370
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pair that was zero-height before R7 (hand-checked: 0-1 [160,90,440,370])",
+      "imgW": 1000,
+      "imgH": 1000,
+      "bodies": [
+        {
+          "index": 0,
+          "bbox": [
+            200,
+            100,
+            400,
+            300
+          ]
+        },
+        {
+          "index": 1,
+          "bbox": [
+            200,
+            160,
+            400,
+            360
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "key": "top",
+          "upperIndex": null,
+          "lowerIndex": 0,
+          "box": [
+            160,
+            30,
+            440,
+            170
+          ]
+        },
+        {
+          "key": "0-1",
+          "upperIndex": 0,
+          "lowerIndex": 1,
+          "box": [
+            160,
+            90,
+            440,
+            370
           ]
         }
       ]
