@@ -369,21 +369,21 @@ test('maskCoverage：預設區域被完整覆蓋才算 complete（多個遮罩�
 
 test('reportView：未確認且沒改過 → 清空唯讀；確認後產生報告', () => {
   assert.deepEqual(plain(U.reportView({ ready: false, dirty: false, currentText: 'x', generatedText: null })),
-    { text: '', readOnly: true, dirty: false, notice: 'none', showRegen: false, copyEnabled: false, exportEnabled: false });
+    { text: '', readOnly: true, dirty: false, carried: false, notice: 'none', showRegen: false, showKeep: false, copyEnabled: false, exportEnabled: false });
   assert.deepEqual(plain(U.reportView({ ready: true, dirty: false, currentText: '', generatedText: 'R' })),
-    { text: 'R', readOnly: false, dirty: false, notice: 'none', showRegen: false, copyEnabled: true, exportEnabled: true });
+    { text: 'R', readOnly: false, dirty: false, carried: false, notice: 'none', showRegen: false, showKeep: false, copyEnabled: true, exportEnabled: true });
 });
 
 test('reportView：已確認且醫師改過、與重算結果不同 → 保留文字並提示可重新產生', () => {
   assert.deepEqual(plain(U.reportView({ ready: true, dirty: true, currentText: 'edited', generatedText: 'R2' })),
-    { text: 'edited', readOnly: false, dirty: true, notice: 'changed', showRegen: true, copyEnabled: true, exportEnabled: true });
+    { text: 'edited', readOnly: false, dirty: true, carried: false, notice: 'changed', showRegen: true, showKeep: false, copyEnabled: true, exportEnabled: true });
   // 改過但剛好與重算結果相同 → 不再算手動修改
   assert.equal(U.reportView({ ready: true, dirty: true, currentText: 'R2', generatedText: 'R2' }).dirty, false);
 });
 
-test('reportView：閘門關閉（取消確認、改名、重跑、換模式）時醫師改過的報告保留，標示可能過時，仍不可複製匯出', () => {
+test('reportView：閘門關閉（取消確認、改名、重試）時醫師改過的報告保留，標示可能過時，仍不可複製匯出', () => {
   const v = plain(U.reportView({ ready: false, dirty: true, currentText: 'edited', generatedText: null }));
-  assert.deepEqual(v, { text: 'edited', readOnly: false, dirty: true, notice: 'outdated', showRegen: false, copyEnabled: false, exportEnabled: false });
+  assert.deepEqual(v, { text: 'edited', readOnly: false, dirty: true, carried: false, notice: 'outdated', showRegen: false, showKeep: false, copyEnabled: false, exportEnabled: false });
   // 重新確認後：仍保留手動文字，提示可重新產生
   const v2 = plain(U.reportView({ ready: true, dirty: v.dirty, currentText: v.text, generatedText: 'R3' }));
   assert.equal(v2.text, 'edited');
@@ -392,6 +392,53 @@ test('reportView：閘門關閉（取消確認、改名、重跑、換模式）�
   assert.equal(U.reportView({ ready: false, dirty: true, currentText: '  \n', generatedText: null }).dirty, false);
 });
 
+// ---------- C1：換影像／換模式／整批重跑時，上一份手動修改的報告 ----------
+
+test('studyChangeReport：沒有手動修改 → 不詢問', () => {
+  let asked = 0;
+  const ask = () => { asked++; return true; };
+  assert.deepEqual(plain(U.studyChangeReport({ dirty: false, carried: false, currentText: 'R' }, ask)),
+    { asked: false, discard: false, dirty: false, carried: false });
+  // dirty 但文字是空的：沒有東西要保留
+  assert.deepEqual(plain(U.studyChangeReport({ dirty: true, carried: false, currentText: ' \n' }, ask)),
+    { asked: false, discard: true, dirty: false, carried: false });
+  assert.equal(asked, 0);
+});
+
+test('studyChangeReport：有手動修改 → confirm；確定＝清除，取消＝保留但標成上一份（carried）', () => {
+  const msgs = [];
+  const yes = U.studyChangeReport({ dirty: true, carried: false, currentText: 'edited A' }, m => { msgs.push(m); return true; });
+  assert.deepEqual(plain(yes), { asked: true, discard: true, dirty: false, carried: false });
+  assert.equal(msgs[0], U.REPORT_DISCARD_TEXT);
+  assert.ok(/清除上一份手動修改的報告/.test(U.REPORT_DISCARD_TEXT));
+  const no = U.studyChangeReport({ dirty: true, carried: false, currentText: 'edited A' }, () => false);
+  assert.deepEqual(plain(no), { asked: true, discard: false, dirty: true, carried: true });
+  // 已經是 carried 的再換一次影像：再問一次
+  let n = 0;
+  U.studyChangeReport({ dirty: true, carried: true, currentText: 'edited A' }, () => { n++; return false; });
+  assert.equal(n, 1);
+});
+
+test('reportView：carried（上一份檢查的手動報告）→ 不論是否確認都不可複製匯出；確認後可重新產生或明確保留', () => {
+  const before = plain(U.reportView({ ready: false, dirty: true, carried: true, currentText: 'edited A', generatedText: null }));
+  assert.deepEqual(before, { text: 'edited A', readOnly: false, dirty: true, carried: true, notice: 'carried', showRegen: false, showKeep: false, copyEnabled: false, exportEnabled: false });
+  const after = plain(U.reportView({ ready: true, dirty: true, carried: true, currentText: 'edited A', generatedText: 'R(B)' }));
+  assert.deepEqual(after, { text: 'edited A', readOnly: false, dirty: true, carried: true, notice: 'carried', showRegen: true, showKeep: true, copyEnabled: false, exportEnabled: false });
+  // 醫師繼續打字：仍是 carried
+  assert.equal(U.reportView({ ready: true, dirty: true, carried: true, currentText: 'edited A + more', generatedText: 'R(B)' }).copyEnabled, false);
+  // 按「保留為本次報告」（carried=false）→ 一般的手動修改狀態，可複製
+  const kept = plain(U.reportView({ ready: true, dirty: true, carried: false, currentText: 'edited A', generatedText: 'R(B)' }));
+  assert.equal(kept.notice, 'changed');
+  assert.equal(kept.copyEnabled, true);
+  // 按「重新產生報告」（dirty=false、carried=false）→ 本次檢查的報告
+  const regen = plain(U.reportView({ ready: true, dirty: false, carried: false, currentText: 'edited A', generatedText: 'R(B)' }));
+  assert.equal(regen.text, 'R(B)');
+  assert.equal(regen.copyEnabled, true);
+  // 文字清空 → carried 解除
+  assert.equal(U.reportView({ ready: false, dirty: true, carried: true, currentText: '', generatedText: null }).carried, false);
+  // 文字剛好等於本次產生的報告 → 不再算 carried
+  assert.equal(U.reportView({ ready: true, dirty: true, carried: true, currentText: 'R(B)', generatedText: 'R(B)' }).copyEnabled, true);
+});
 
 test('baseName：去掉副檔名與路徑', () => {
   assert.equal(U.baseName('C:\\a\\b\\img01.PNG'), 'img01');
@@ -417,4 +464,105 @@ test('bodyAt：點在 bbox 內時回傳該節（重疊時取中心最近）', ()
   b[2].bbox = [400, 160, 440, 260]; // 與第 1 節重疊
   assert.equal(U.bodyAt(b, 420, 215), 2);
   assert.equal(U.bodyAt(b, 420, 180), 1);
+});
+
+// ---------- I4：缺節段、需人工、方向不合理、未評估：報告旁的清單 ----------
+
+test('missingLevels：L1–L5 與 S1 中整節不存在的節段', () => {
+  const b = makeBodies();
+  assert.deepEqual(plain(U.missingLevels(P.toLevels(b, P.assignLabels(b.length, 7, 'S1')))), []);
+  // 只有 7 節、最下面那節叫 L5 → 缺 S1
+  assert.deepEqual(plain(U.missingLevels(P.toLevels(b.slice(0, 7), P.assignLabels(7, 6, 'L5')))), ['S1']);
+  assert.deepEqual(plain(U.missingLevels(P.toLevels(b.slice(0, 4), P.assignLabels(4, 3, 'L2')))), ['L3', 'L4', 'L5', 'S1']);
+  assert.deepEqual(plain(U.missingLevels(null)), ['L1', 'L2', 'L3', 'L4', 'L5', 'S1']);
+});
+
+test('composeReport：全部齊全時 unchecked 為空，gate 為 ok', () => {
+  const b = makeBodies();
+  const r = U.composeReport({ mode: 'single', images: [{ role: 'neutral', bodies: b, labels: P.assignLabels(b.length, 7, 'S1'), stage1: { qualitative: QUAL } }] });
+  assert.deepEqual(plain(r.unchecked), []);
+  assert.equal(U.reportGateClass(true, r.unchecked), 'ok');
+  assert.equal(U.reportGateClass(false, r.unchecked), 'warn');
+});
+
+test('composeReport：缺 S1、需人工 L4 → unchecked 列出（含未評估節段），gate 不是 ok', () => {
+  const b = makeBodies(8);
+  b[6].inf.p = null; // index 6 = L4（index 7 叫 L5）
+  const img = { role: 'neutral', bodies: b, labels: P.assignLabels(8, 7, 'L5'), stage1: { qualitative: QUAL } };
+  const r = U.composeReport({ mode: 'single', images: [img] });
+  const t = r.unchecked.join('\n');
+  assert.ok(/缺少 S1/.test(t), t);
+  assert.ok(/需人工補點 L4/.test(t), t);
+  assert.ok(/未評估的椎體 L4/.test(t), t);
+  assert.ok(/未評估的椎間節段 L3\/4、L4\/5、L5\/S1/.test(t), t); // 需人工的 L4 相鄰節段都不判
+  assert.equal(U.reportGateClass(true, r.unchecked), 'warn');
+  assert.ok(!r.text.includes('No definite compression fracture.')); // R19 維持
+});
+
+test('composeReport：前後角點對調的節段列在 unchecked，報告沒有該節段所見', () => {
+  const b = makeBodies();
+  const labels = P.assignLabels(b.length, 7, 'S1');
+  b[7].sup = { a: b[7].sup.p, p: { x: b[7].sup.a.x, y: b[7].sup.a.y + 2 } }; // S1 上終板前後對調
+  b[6].inf.p.x += 2; // L5 往後一點：修正前會算出 > 100% 前滑
+  const r = U.composeReport({ mode: 'single', images: [{ role: 'neutral', bodies: b, labels, stage1: { qualitative: QUAL } }] });
+  assert.ok(/前後角點方向不合理.*L5\/S1/.test(r.unchecked.join('\n')), r.unchecked.join('\n'));
+  assert.ok(!/L5 on S1|L5\/S1 wedge/.test(r.text), r.text);
+});
+
+test('composeReport（兩張）：滑脫只在 flexion 量得到 → 報告帶 flexion 後綴，unchecked 說明 extension 無法量測', () => {
+  const f = makeBodies(), e = makeBodies();
+  for (let i = 0; i <= 4; i++) for (const end of ['sup', 'inf']) for (const s of ['a', 'p']) f[i][end][s].x -= 6; // L3（index 4）以上前滑 6 px（15%）
+  e[5].sup.a = null; // extension 的 L4 缺點
+  const labels = P.assignLabels(10, 7, 'S1');
+  const r = U.composeReport({ mode: 'dynamic', images: [
+    { role: 'flexion', bodies: f, labels, stage1: { qualitative: QUAL } },
+    { role: 'extension', bodies: e, labels, stage1: { qualitative: QUAL } }] });
+  assert.ok(r.text.includes('Grade 1 spondylolisthesis of L3 on L4, during flexion.'), r.text);
+  const t = r.unchecked.join('\n');
+  assert.ok(/L3\/4：滑脫只在 Flexion 量得到；Extension 同節段無法量測/.test(t), t);
+  assert.ok(/Extension：需人工補點 L4/.test(t), t);
+});
+
+// ---------- I1：startRun 的防呆（純函式部分）----------
+
+test('runStartCheck：執行中 → noop（第二次點擊不做事）；影像不齊 → 錯誤；齊全 → ok', () => {
+  assert.deepEqual(plain(U.runStartCheck({ running: true, mode: 'single', count: 1 })), { action: 'noop' });
+  assert.deepEqual(plain(U.runStartCheck({ running: true, mode: 'dynamic', count: 0 })), { action: 'noop' });
+  assert.equal(U.runStartCheck({ running: false, mode: 'single', count: 0 }).action, 'error');
+  assert.match(U.runStartCheck({ running: false, mode: 'dynamic', count: 1 }).userMessage, /flexion 與 extension/);
+  assert.deepEqual(plain(U.runStartCheck({ running: false, mode: 'dynamic', count: 2 })), { action: 'ok' });
+  assert.deepEqual(plain(U.runStartCheck({ running: false, mode: 'single', count: 1 })), { action: 'ok' });
+});
+
+test('maskCheck／needsMaskReconfirm：makeClient 之後重新檢查遮罩，有新的缺口或遮罩變動才再問', () => {
+  const W = 1240, H = 3408;
+  const full = U.defaultMasksPx(prompts.maskDefaults, W, H);
+  const list = [{ masks: full, W, H }];
+  const ok = U.maskCheck(list, [0], prompts.maskDefaults);
+  assert.deepEqual(plain(ok.uncovered), []);
+  // 等待期間沒變 → 不問
+  assert.equal(U.needsMaskReconfirm(ok, U.maskCheck(list, [0], prompts.maskDefaults)), false);
+  // 等待期間刪掉一塊遮罩 → 要問
+  const deleted = [{ masks: full.slice(0, 1), W, H }];
+  const after = U.maskCheck(deleted, [0], prompts.maskDefaults);
+  assert.deepEqual(plain(after.uncovered), [0]);
+  assert.equal(U.needsMaskReconfirm(ok, after), true);
+  // 一開始就不完整且醫師已確認，等待期間沒變 → 不再問
+  assert.equal(U.needsMaskReconfirm(after, U.maskCheck(deleted, [0], prompts.maskDefaults)), false);
+  // 一開始不完整、醫師已確認，等待期間又縮小 → 再問
+  const shrunk = [{ masks: [{ ...full[0], x1: 10 }], W, H }];
+  assert.equal(U.needsMaskReconfirm(after, U.maskCheck(shrunk, [0], prompts.maskDefaults)), true);
+  // 等待期間補好遮罩 → 不問
+  assert.equal(U.needsMaskReconfirm(after, ok), false);
+});
+
+test('stage2ResultFields：寫入新的第 2 階段結果時一律清除節數確認', () => {
+  const b = makeBodies(9);
+  const f = plain(U.stage2ResultFields({ suggestedS1Index: 6 }, { bodies: b, needsManual: [3] }));
+  assert.equal(f.confirmed, false);
+  assert.equal(f.confirmedAt, null);
+  assert.deepEqual(f.rejected, [3]);
+  assert.equal(f.labels[6], 'S1');
+  assert.equal(f.bodies.length, 9);
+  assert.equal(f.status, 'done');
 });

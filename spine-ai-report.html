@@ -45,6 +45,8 @@
   .prog { padding: 6px 0; border-bottom: 1px solid #eee; }
   .prog:last-child { border-bottom: 0; }
   .prog .who { font-weight: bold; margin-right: 8px; }
+  #reportUnchecked ul { margin: 4px 0 0; padding-left: 20px; }
+  #reportUnchecked .missing { color: #c62828; font-weight: bold; }
   #reportText { width: 100%; font-family: Consolas, 'Courier New', monospace; font-size: 14px; padding: 8px; border: 1px solid #b8bfcc; border-radius: 6px; }
   @media (max-width: 1000px) { .work { grid-template-columns: 1fr; } }
 </style>
@@ -112,10 +114,12 @@
     <div id="reportGate" class="banner warn"></div>
     <div id="reportNotice" class="banner hidden"></div>
     <textarea id="reportText" rows="14" spellcheck="false" placeholder="所有影像都完成並按下「節數已確認」後才會產生報告。"></textarea>
+    <div id="reportUnchecked" class="banner warn hidden" role="status"></div>
     <div class="row">
       <button id="copyBtn" disabled>複製報告</button>
       <button id="exportBtn" disabled>匯出 v2.3 JSON</button>
       <button id="regenBtn" class="hidden">重新產生報告（覆蓋手動修改）</button>
+      <button id="keepBtn" class="hidden">保留為本次報告（已逐行核對）</button>
       <span id="copyStatus" class="hint"></span>
     </div>
   </section>
@@ -662,8 +666,10 @@
               posteriorInferior: lv.inf.p, anteriorInferior: lv.inf.a } });
         }
       }
-      // 標註工具匯入時會跳過缺角點的椎體，所以有 null 角點就標成未完成
-      const complete = vertebrae.every(v => Object.values(v.points).every(p => p !== null && p !== undefined));
+      // 標註工具匯入時會跳過缺角點的椎體，所以有 null 角點就標成未完成；
+      // L1–L5 或 S1 整節不存在（不在畫面或命名範圍外）也是未完成（I4a）
+      const complete = vertebrae.every(v => Object.values(v.points).every(p => p !== null && p !== undefined))
+        && [...LUMBAR, 'S1'].every(n => vertebrae.some(v => v.name === n));
       return {
         version: '2.3',
         exportDate: review.exportDate || new Date().toISOString(),
@@ -1374,6 +1380,48 @@
         && requiredCorners(n).some(([end, side]) => !okPt(levels[n][end] && levels[n][end][side])));
     }
 
+    // ---------- I4：未評估清單（缺節段、需人工、方向不合理、只有一張量得到）----------
+    const ROLE_TEXT = { neutral: '側照', flexion: 'Flexion', extension: 'Extension' };
+    const REQUIRED_LEVELS = ['L1', 'L2', 'L3', 'L4', 'L5', 'S1'];
+    const REQUIRED_VERTS = ['L1', 'L2', 'L3', 'L4', 'L5'];
+    const REQUIRED_SEGMENTS = ['L1/2', 'L2/3', 'L3/4', 'L4/5', 'L5/S1'];
+    function missingLevels(levels) {
+      return REQUIRED_LEVELS.filter(n => !(levels && levels[n]));
+    }
+    // per：[{ role, levels, analysis }]；dyn：ReportCore.dynamicFindings 的結果（兩張模式）。
+    // 回傳給醫師看的文字行；空陣列才代表報告涵蓋了所有必要的椎體與節段
+    function uncheckedLines({ mode, per, dyn }) {
+      const lines = [];
+      const j = a => a.join('、');
+      for (const { role, levels, analysis } of per || []) {
+        const who = ROLE_TEXT[role] || role;
+        const a = analysis || {};
+        const miss = missingLevels(levels);
+        if (miss.length) lines.push(`${who}：缺少 ${j(miss)}（整節未標出，未評估）`);
+        const manual = computeNeedsManual(levels);
+        if (manual.length) lines.push(`${who}：需人工補點 ${j(manual)}`);
+        const swapped = [...(a.reviewLevels || []), ...(a.reviewSegments || [])];
+        if (swapped.length) lines.push(`${who}：前後角點方向不合理（可能前後點對調）${j(swapped)}，未判讀`);
+        if (mode !== 'dynamic' && a.lordosisUnevaluable) lines.push(`${who}：T12 與 L5 下終板方向相反，未評估前凸角（lordosis）`);
+        const ev = a.evaluatedLevels || [], seg = a.segments || {};
+        const uv = REQUIRED_VERTS.filter(n => !ev.includes(n));
+        const us = REQUIRED_SEGMENTS.filter(n => !Object.prototype.hasOwnProperty.call(seg, n));
+        const parts = [];
+        if (uv.length) parts.push(`未評估的椎體 ${j(uv)}`);
+        if (us.length) parts.push(`未評估的椎間節段 ${j(us)}`);
+        if (parts.length) lines.push(`${who}：${parts.join('；')}`);
+      }
+      for (const s of (dyn && dyn.singleViewSlips) || []) {
+        lines.push(`${s.segName}：滑脫只在 ${ROLE_TEXT[s.measuredIn]} 量得到；${ROLE_TEXT[s.unmeasuredIn]} 同節段無法量測`
+          + `（報告的「during ${s.measuredIn}」不代表 ${s.unmeasuredIn} 沒有滑脫）`);
+      }
+      return lines;
+    }
+    // 報告閘門：節數都確認且未評估清單為空，才顯示通過（綠色）
+    function reportGateClass(ready, unchecked) {
+      return ready && (!unchecked || unchecked.length === 0) ? 'ok' : 'warn';
+    }
+
     // ---------- qualitative ----------
     function qualitativeToLevels(q, labels) {
       const src = q || {};
@@ -1431,18 +1479,26 @@
     const stage1Qual = im => (im && im.stage1 && im.stage1.qualitative) || null;
     function composeReport({ mode, images }) {
       const P = PipelineCore, R = ReportCore;
-      const analyses = [], quals = [], needsManual = [];
+      const analyses = [], quals = [], needsManual = [], per = [];
       for (const im of images) {
         const levels = P.toLevels(im.bodies, im.labels);
         const manual = computeNeedsManual(levels);
         const { qualitative, instrumentedLevels } = qualitativeToLevels(stage1Qual(im), im.labels);
-        analyses.push(R.analyzeImage(levels, { mode: im.role, instrumentedLevels, needsManual: manual }));
+        const analysis = R.analyzeImage(levels, { mode: im.role, instrumentedLevels, needsManual: manual });
+        analyses.push(analysis);
         quals.push(qualitative);
         needsManual.push(manual);
+        per.push({ role: im.role, levels, analysis });
       }
       const dynamic = mode === 'dynamic';
-      const text = R.buildReport({ mode: dynamic ? 'dynamic' : 'single', analyses, qualitative: mergeQualitative(quals) });
-      return { text, analyses, needsManual };
+      let dyn;
+      if (dynamic) {
+        const flex = analyses.find(a => a.mode === 'flexion') || analyses[0] || {};
+        const ext = analyses.find(a => a.mode === 'extension') || analyses[1] || {};
+        dyn = R.dynamicFindings(flex, ext);
+      }
+      const text = R.buildReport({ mode: dynamic ? 'dynamic' : 'single', analyses, qualitative: mergeQualitative(quals), dyn });
+      return { text, analyses, needsManual, unchecked: uncheckedLines({ mode, per, dyn }) };
     }
     function allConfirmed(images) {
       return Array.isArray(images) && images.length > 0 && images.every(im => im && im.status === 'done' && im.confirmed);
@@ -1491,18 +1547,64 @@
     }
 
     // ---------- R21b：報告文字框狀態（醫師改過的文字不可被默默清掉）----------
-    function reportView({ ready, dirty, currentText, generatedText }) {
+    // carried（C1）：這段手動修改的文字來自換影像／換模式／整批重跑之前（上一份檢查）。
+    // 不論節數是否確認都不能複製或匯出，直到醫師按「重新產生報告」或「保留為本次報告」。
+    function reportView({ ready, dirty, carried, currentText, generatedText }) {
       const cur = typeof currentText === 'string' ? currentText : '';
+      const base = { readOnly: false, carried: false, showKeep: false };
+      if (dirty && carried && cur.trim() && !(ready && cur === generatedText)) {
+        return { ...base, text: cur, dirty: true, carried: true, notice: 'carried', showRegen: Boolean(ready), showKeep: Boolean(ready),
+          copyEnabled: false, exportEnabled: false };
+      }
       if (ready) {
         if (dirty && cur !== generatedText) {
-          return { text: cur, readOnly: false, dirty: true, notice: 'changed', showRegen: true, copyEnabled: true, exportEnabled: true };
+          return { ...base, text: cur, dirty: true, notice: 'changed', showRegen: true, copyEnabled: true, exportEnabled: true };
         }
-        return { text: generatedText, readOnly: false, dirty: false, notice: 'none', showRegen: false, copyEnabled: true, exportEnabled: true };
+        return { ...base, text: generatedText, dirty: false, notice: 'none', showRegen: false, copyEnabled: true, exportEnabled: true };
       }
       if (dirty && cur.trim()) {
-        return { text: cur, readOnly: false, dirty: true, notice: 'outdated', showRegen: false, copyEnabled: false, exportEnabled: false };
+        return { ...base, text: cur, dirty: true, notice: 'outdated', showRegen: false, copyEnabled: false, exportEnabled: false };
       }
-      return { text: '', readOnly: true, dirty: false, notice: 'none', showRegen: false, copyEnabled: false, exportEnabled: false };
+      return { ...base, text: '', readOnly: true, dirty: false, notice: 'none', showRegen: false, copyEnabled: false, exportEnabled: false };
+    }
+    // C1：換影像、換模式或整批重跑前呼叫。ask 是 window.confirm（測試可替換）。
+    // discard=true：呼叫端清空文字框；carried=true：文字保留但標成上一份檢查的報告
+    const REPORT_DISCARD_TEXT = '清除上一份手動修改的報告？\n'
+      + '按「確定」清除；按「取消」保留文字，但在按「重新產生報告」或「保留為本次報告」之前不能複製或匯出。';
+    function studyChangeReport({ dirty, carried, currentText }, ask) {
+      const cur = typeof currentText === 'string' ? currentText : '';
+      if (!dirty) return { asked: false, discard: false, dirty: false, carried: false };
+      if (!cur.trim()) return { asked: false, discard: true, dirty: false, carried: false };
+      if (ask(REPORT_DISCARD_TEXT)) return { asked: true, discard: true, dirty: false, carried: false };
+      return { asked: true, discard: false, dirty: true, carried: true };
+    }
+
+    // ---------- I1：startRun 的防呆 ----------
+    function runStartCheck({ running, mode, count }) {
+      if (running) return { action: 'noop' };
+      const need = mode === 'dynamic' ? 2 : 1;
+      if (count !== need) {
+        return { action: 'error', userMessage: mode === 'dynamic' ? '請先選擇 flexion 與 extension 兩張影像。' : '請先選擇影像。' };
+      }
+      return { action: 'ok' };
+    }
+    // list：[{ masks, W, H }]；回傳未完整覆蓋預設區域的 targets 與遮罩快照
+    function maskCheck(list, targets, maskDefaults) {
+      return {
+        uncovered: targets.filter(i => !maskCoverage(list[i].masks, maskDefaults, list[i].W, list[i].H).complete),
+        sig: JSON.stringify(targets.map(i => list[i].masks)),
+      };
+    }
+    // makeClient() 等待期間遮罩可能被改：現在仍不完整，而且（先前是完整的，或遮罩有變動）→ 要再問一次
+    function needsMaskReconfirm(before, after) {
+      if (!after.uncovered.length) return false;
+      return before.uncovered.length === 0 || before.sig !== after.sig;
+    }
+    // 寫入第 2 階段結果：節數取第一階段 suggestedS1Index（R16），節數確認一律清除
+    function stage2ResultFields(stage1, v2) {
+      return { bodies: v2.bodies, rejected: v2.needsManual,
+        labels: PipelineCore.assignLabels(v2.bodies.length, stage1.suggestedS1Index, 'S1'),
+        confirmed: false, confirmedAt: null, status: 'done', phase: '' };
     }
     function baseName(filename) {
       const s = String(filename || '').split(/[\\/]/).pop();
@@ -1537,8 +1639,9 @@
     return { EPS, DEFAULT_MODEL, MODELS, MAX_TOKENS, STEPS, roundHalfEven,
       defaultMasksPx, normalizeRect, maskAt, fitsApi, renderSize, stage1Plan, stage2Plan, gridTicks, gridFontSize,
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
-      stageParams, requiredCorners, computeNeedsManual, qualitativeToLevels, mergeQualitative, composeReport,
+      stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
+      REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
       baseName, nearestCorner, bodyAt };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = UiCore;
@@ -1569,6 +1672,8 @@
     running: false,
     runModel: UiCore.DEFAULT_MODEL,
     reportDirty: false,
+    reportCarried: false, // C1：文字框是換影像／換模式／整批重跑之前的手動修改
+    unchecked: [],        // I4：報告未涵蓋的椎體與節段（給醫師看的文字行）
     placing: null,
     globalError: null,
   };
@@ -1664,6 +1769,7 @@
       setGlobalError({ userMessage: '只支援 PNG 或 JPG 影像。' });
       return;
     }
+    applyStudyChange(); // C1：新影像＝新的一份檢查
     const url = URL.createObjectURL(file);
     try {
       const img = new Image();
@@ -1806,6 +1912,8 @@
       const v1 = PipelineCore.validateStage1(r1.json, im.W, im.H);
       if (!v1.ok) throw new LocalError('第 1 階段回傳的椎體清單不合格，請重試。', v1.errors.join('；'));
       im.stage1 = r1.json;
+      im.confirmed = false; // I1：寫入新結果時一律清除節數確認
+      im.confirmedAt = null;
       im.phase = 'stage2';
       im.phaseStart = Date.now();
       renderProgress();
@@ -1819,12 +1927,8 @@
       const r2 = await call('stage2', UiCore.stageParams(PROMPTS, 'stage2', model, content2));
       im.calls.push({ stage: 'stage2', latencyMs: r2.latencyMs, usage: r2.usage, model: r2.model });
       const v2 = PipelineCore.validateStage2(r2.json, boxes, im.stage1);
-      im.bodies = v2.bodies;
-      im.rejected = v2.needsManual;
-      // 節數取第一階段 suggestedS1Index（R16：不以第二階段覆寫）
-      im.labels = PipelineCore.assignLabels(im.bodies.length, im.stage1.suggestedS1Index, 'S1');
-      im.status = 'done';
-      im.phase = '';
+      // 節數取第一階段 suggestedS1Index（R16：不以第二階段覆寫）；節數確認一律清除（I1）
+      Object.assign(im, UiCore.stage2ResultFields(im.stage1, v2));
       if (images()[state.active] === im) state.tool = 'review';
     } catch (e) {
       im.status = 'failed';
@@ -1839,35 +1943,46 @@
     renderAll();
   }
 
+  // C1：換影像、換模式或整批重跑時，手動修改過的報告要問醫師（確定＝清除；取消＝保留但不能複製匯出）
+  function applyStudyChange() {
+    const ta = $('reportText');
+    const r = UiCore.studyChangeReport({ dirty: state.reportDirty, carried: state.reportCarried, currentText: ta.value },
+      m => window.confirm(m));
+    if (r.discard) ta.value = '';
+    state.reportDirty = r.dirty;
+    state.reportCarried = r.carried;
+  }
+
   async function startRun(onlyIndex = null) {
-    if (state.running) return;
     const list = images();
-    if (list.length !== rolesFor(state.mode).length) {
-      setGlobalError({ userMessage: state.mode === 'dynamic' ? '請先選擇 flexion 與 extension 兩張影像。' : '請先選擇影像。' });
-      return;
-    }
+    const chk = UiCore.runStartCheck({ running: state.running, mode: state.mode, count: list.length });
+    if (chk.action === 'noop') return; // 執行中再按：什麼都不做
+    if (chk.action === 'error') { setGlobalError({ userMessage: chk.userMessage }); return; }
     const targets = onlyIndex === null ? list.map((im, i) => i) : [onlyIndex];
+    const cancelled = idx => setGlobalError({ userMessage: `已取消送出：${idx.map(i => ROLE_TEXT[list[i].role]).join('、')}影像的遮罩未完整覆蓋預設區域。可按「遮罩恢復預設」後再試。` });
     // R21a：預設的病歷號／日期區域沒有完整蓋住時，任何 API 呼叫前都要醫師明確確認
-    const uncovered = targets.filter(i => !UiCore.maskCoverage(list[i].masks, PROMPTS.maskDefaults, list[i].W, list[i].H).complete);
-    if (uncovered.length && !window.confirm(UiCore.MASK_CONFIRM_TEXT)) {
-      setGlobalError({ userMessage: `已取消送出：${uncovered.map(i => ROLE_TEXT[list[i].role]).join('、')}影像的遮罩未完整覆蓋預設區域。可按「遮罩恢復預設」後再試。` });
-      return;
-    }
-    let made;
-    try { made = await makeClient(); } catch (e) {
-      setGlobalError(ApiClient.classifyError(e, [$('apiKey').value || '']));
-      return;
-    }
-    setGlobalError(null);
+    const first = UiCore.maskCheck(list, targets, PROMPTS.maskDefaults);
+    if (first.uncovered.length && !window.confirm(UiCore.MASK_CONFIRM_TEXT)) { cancelled(first.uncovered); return; }
+    if (onlyIndex === null) applyStudyChange();
+    // I1：第一個 await 之前就鎖住（開始鈕與重試鈕隨 renderAll 停用），避免重複付費呼叫
     state.running = true;
     state.runModel = $('modelSelect').value || UiCore.DEFAULT_MODEL;
     state.placing = null;
+    setGlobalError(null);
     renderAll();
-    const timer = setInterval(renderProgress, 1000);
+    let made = null, timer = null;
     try {
+      try { made = await makeClient(); } catch (e) {
+        setGlobalError(ApiClient.classifyError(e, [$('apiKey').value || '']));
+        return;
+      }
+      // I1／R21a：等待 SDK 載入時遮罩可能被改；送出前（同步、緊接著建立塗黑影像）再檢查一次
+      const again = UiCore.maskCheck(list, targets, PROMPTS.maskDefaults);
+      if (UiCore.needsMaskReconfirm(first, again) && !window.confirm(UiCore.MASK_CONFIRM_TEXT)) { cancelled(again.uncovered); return; }
+      timer = setInterval(renderProgress, 1000);
       await Promise.all(targets.map(i => runImage(list[i], i, made.client, state.runModel, made.secrets)));
     } finally {
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       state.running = false;
       made = null;
       renderAll();
@@ -2041,13 +2156,22 @@
         for (const side of ['a', 'p']) {
           const p = e && e[side];
           if (p) {
+            // I3：前角實心、後角空心，前後放反時一眼看得出來
             g.beginPath();
             g.arc(p.x, p.y, (sel ? 6 : 5) * s, 0, Math.PI * 2);
-            g.fillStyle = sel ? '#ffd400' : color;
-            g.fill();
-            g.lineWidth = 1 * s;
-            g.strokeStyle = '#000';
-            g.stroke();
+            if (side === 'a') {
+              g.fillStyle = sel ? '#ffd400' : color;
+              g.fill();
+              g.lineWidth = 1 * s;
+              g.strokeStyle = '#000';
+              g.stroke();
+            } else {
+              g.fillStyle = 'rgba(0,0,0,0.65)';
+              g.fill();
+              g.lineWidth = 2.5 * s;
+              g.strokeStyle = sel ? '#ffd400' : color;
+              g.stroke();
+            }
           } else if (bb && req.some(([re, rs]) => re === end && rs === side)) {
             // 缺的必要角點：在外框對應角畫紅色虛線圈提示
             const gx = (side === 'a') === antRight ? bb[2] : bb[0], gy = end === 'sup' ? bb[1] : bb[3];
@@ -2277,9 +2401,21 @@
       chips.appendChild(c);
     });
     el.appendChild(chips);
+    const missing = UiCore.missingLevels(levels);
     el.appendChild(h('p', manual.length
       ? `需人工補點（紅框）：${manual.join('、')}。補齊前這些節段不判讀，報告也不會寫 No definite compression fracture。`
-      : '所有報告節段的必要角點都已齊全。', manual.length ? 'missing' : 'hint'));
+      : missing.length ? '現有節段的必要角點都已齊全（但有缺少的節段，見下行）。' : '所有報告節段的必要角點都已齊全。', manual.length ? 'missing' : 'hint'));
+    // I4a：整節不存在的 L1–L5／S1
+    if (missing.length) {
+      el.appendChild(h('p', `缺少節段（整節未標出）：${missing.join('、')}。這些節段不判讀，報告旁會列出；匯出 JSON 的 annotationComplete 為 false。若是節數錯了，請用下方「設為此名稱」修正。`, 'missing'));
+    }
+    // I3：四點都在但前後方向不合理（可能前後點對調）
+    const an = ReportCore.analyzeImage(levels, { mode: im.role, needsManual: manual });
+    const swapped = [...an.reviewLevels, ...an.reviewSegments];
+    if (swapped.length) {
+      el.appendChild(h('p', `前後角點方向不合理（可能前後點對調）：${swapped.join('、')}。這些不判讀；請檢查實心（前角）與空心（後角）是否放反。`, 'missing'));
+    }
+    el.appendChild(h('p', '圖例：實心圓＝前角（anterior）；空心圓＝後角（posterior）；紅框＝需人工補點。', 'hint'));
     if (im.selected < 0 || !im.bodies[im.selected]) {
       el.appendChild(h('p', '點選影像上的椎體或上方節段以改名、補點。點位可直接拖動。', 'hint'));
       return;
@@ -2369,18 +2505,41 @@
     const list = images();
     const ready = UiCore.allConfirmed(list) && list.length === rolesFor(state.mode).length;
     const gate = $('reportGate'), ta = $('reportText'), notice = $('reportNotice');
-    const generated = ready ? UiCore.composeReport({ mode: state.mode, images: list }).text : null;
-    // R21b：醫師改過的報告在閘門關閉時保留並標示可能過時，不默默清掉
-    const v = UiCore.reportView({ ready, dirty: state.reportDirty, currentText: ta.value, generatedText: generated });
+    const composed = ready ? UiCore.composeReport({ mode: state.mode, images: list }) : null;
+    const generated = composed ? composed.text : null;
+    // R21b：醫師改過的報告在閘門關閉時保留並標示可能過時，不默默清掉；C1：上一份檢查的手動報告不能複製匯出
+    const v = UiCore.reportView({ ready, dirty: state.reportDirty, carried: state.reportCarried, currentText: ta.value, generatedText: generated });
     state.reportDirty = v.dirty;
+    state.reportCarried = v.carried;
     if (ta.value !== v.text) ta.value = v.text;
     ta.readOnly = v.readOnly;
     $('copyBtn').disabled = !v.copyEnabled;
     $('exportBtn').disabled = !v.exportEnabled;
     $('regenBtn').classList.toggle('hidden', !v.showRegen);
+    $('keepBtn').classList.toggle('hidden', !v.showKeep);
+    // I4b：報告未涵蓋的椎體與節段，列在複製鈕上方
+    state.unchecked = composed ? composed.unchecked : [];
+    const box = $('reportUnchecked');
+    box.textContent = '';
+    if (ready && state.unchecked.length) {
+      box.className = 'banner warn';
+      const head = document.createElement('div');
+      head.className = 'missing';
+      head.textContent = '下列椎體／節段未評估，報告沒有涵蓋（複製前請自行判讀，或補點、改節數後重算）：';
+      box.appendChild(head);
+      const ul = document.createElement('ul');
+      for (const line of state.unchecked) {
+        const li = document.createElement('li');
+        li.textContent = line;
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    } else box.className = 'banner warn hidden';
     if (ready) {
-      gate.className = 'banner ok';
-      gate.textContent = '節數皆已確認。報告可直接修改；點位變動時會自動重算。';
+      gate.className = 'banner ' + UiCore.reportGateClass(ready, state.unchecked);
+      gate.textContent = state.unchecked.length
+        ? '節數皆已確認，但有椎體或節段未評估（清單在複製鈕上方）。報告只涵蓋已評估的部分；點位變動時會自動重算。'
+        : '節數皆已確認。報告可直接修改；點位變動時會自動重算。';
     } else {
       const pending = list.filter(im => !(im.status === 'done' && im.confirmed)).map(im => ROLE_TEXT[im.role]);
       gate.className = 'banner warn';
@@ -2388,12 +2547,16 @@
         ? `報告尚未產生：待核對節數（${pending.join('、')}）。每張都按下「節數已確認」後才會產生報告，並開放複製與匯出。`
         : '報告會在每張影像都完成標註並按下「節數已確認」後產生。';
     }
-    if (v.notice === 'changed') {
+    if (v.notice === 'carried') {
+      notice.className = 'banner warn';
+      notice.textContent = '下方是換影像、換模式或重新標註之前手動修改的報告，可能屬於上一份檢查，所以不能複製或匯出。'
+        + (v.showKeep ? '請按「重新產生報告」改用本次結果，或逐行核對後按「保留為本次報告」。' : '本次影像每張按下「節數已確認」後，可重新產生或保留。');
+    } else if (v.notice === 'changed') {
       notice.className = 'banner warn';
       notice.textContent = '報告有手動修改，點位或節數變動時不會自動覆蓋，內容可能與目前點位不符。需要時按「重新產生報告」（會覆蓋手動修改）。';
     } else if (v.notice === 'outdated') {
       notice.className = 'banner warn';
-      notice.textContent = '下方是您手動修改過的報告，已保留未清除；但節數尚未確認（或已取消確認、改名、重跑、換影像），內容可能已過時。每張重新按「節數已確認」後，可按「重新產生報告」更新。確認前不能複製或匯出。';
+      notice.textContent = '下方是您手動修改過的報告，已保留未清除；但節數尚未確認（或已取消確認、改名、重試），內容可能已過時。每張重新按「節數已確認」後，可按「重新產生報告」更新。確認前不能複製或匯出。';
     } else {
       notice.className = 'banner hidden';
       notice.textContent = '';
@@ -2455,7 +2618,9 @@
         $(state.mode === 'dynamic' ? 'modeDynamic' : 'modeSingle').checked = true;
         return;
       }
-      state.mode = e.target.value === 'dynamic' ? 'dynamic' : 'single';
+      const next = e.target.value === 'dynamic' ? 'dynamic' : 'single';
+      if (next !== state.mode) applyStudyChange(); // C1：換模式＝另一份檢查
+      state.mode = next;
       state.active = 0;
       state.placing = null;
       renderAll();
@@ -2487,7 +2652,9 @@
   window.addEventListener('beforeunload', e => {
     if (state.reportDirty && $('reportText').value.trim()) { e.preventDefault(); e.returnValue = ''; }
   });
-  $('regenBtn').addEventListener('click', () => { state.reportDirty = false; updateReport(); });
+  $('regenBtn').addEventListener('click', () => { state.reportDirty = false; state.reportCarried = false; updateReport(); });
+  // C1：醫師明確表示這段手動報告就是本次檢查的報告
+  $('keepBtn').addEventListener('click', () => { state.reportCarried = false; updateReport(); });
   $('copyBtn').addEventListener('click', copyReport);
   $('exportBtn').addEventListener('click', exportJson);
 
@@ -2497,7 +2664,11 @@
       return JSON.parse(JSON.stringify({
         mode: state.mode, active: state.active, tool: state.tool, running: state.running, runModel: state.runModel,
         globalError: state.globalError, reportText: $('reportText').value, reportDirty: state.reportDirty,
-        reportNotice: $('reportNotice').textContent,
+        reportCarried: state.reportCarried, reportNotice: $('reportNotice').textContent,
+        reportGateClass: $('reportGate').className, reportGateText: $('reportGate').textContent,
+        unchecked: state.unchecked, uncheckedText: $('reportUnchecked').textContent,
+        uncheckedVisible: !$('reportUnchecked').classList.contains('hidden'),
+        regenVisible: !$('regenBtn').classList.contains('hidden'), keepVisible: !$('keepBtn').classList.contains('hidden'),
         copyEnabled: !$('copyBtn').disabled, exportEnabled: !$('exportBtn').disabled,
         images: images().map(im => ({ role: im.role, W: im.W, H: im.H, imageInfo: im.imageInfo, masks: im.masks,
           status: im.status, phase: im.phase, error: im.error, calls: im.calls, model: im.model,

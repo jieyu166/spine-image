@@ -472,3 +472,16 @@ test('toV23Export 輸出可被 spinal-annotation-web.html 匯入（7 節，自�
   assert.deepEqual(editor.snapshot('vertebrae.map(v => v.name)'), ['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1']);
   assert.deepEqual(editor.snapshot("vertebrae.find(v => v.name === 'L3').points.length"), 6);
 });
+
+test('toV23Export：L1–L5 或 S1 整節不存在時 annotationComplete 為 false（I4a）', () => {
+  const bodies = bodiesForLevels(9);
+  // 第 8 節（index 8）叫 L5：沒有 S1
+  const noS1 = plain(C.toV23Export(C.toLevels(bodies, C.assignLabels(9, 8, 'L5')), null, { model: 'm' }));
+  assert.ok(noS1.vertebrae.every(v => Object.values(v.points).every(p => p !== null)));
+  assert.ok(!noS1.vertebrae.some(v => v.name === 'S1'));
+  assert.equal(noS1.caseFlags.annotationComplete, false);
+  assert.equal(noS1.caseFlags.truncatedReason, 'other');
+  // 只有 T12–L3（L4、L5、S1 都不在畫面）
+  const short = plain(C.toV23Export(C.toLevels(bodiesForLevels(4), C.assignLabels(4, 3, 'L3')), null, { model: 'm' }));
+  assert.equal(short.caseFlags.annotationComplete, false);
+});
