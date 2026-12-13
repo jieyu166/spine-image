@@ -1610,7 +1610,7 @@
   // RulesCore（vertebraHeights、segmentGeometry）、CervicalRules。句型逐字照 spec §6.2／§6.3（醫師 2026-12-13 核定），
   // 順序照 spec §6.1；沒有核定句型的所見不輸出句子，資料留在回傳物件給未涵蓋清單（Task 6）。
   // 刻意重複（計畫 R6/R7）：rules-core／report-core 凍結，analyzeImage 的椎體／節段迴圈與 dynamicFindings 的
-  // 滑脫合併無法共用，在此依頸椎規則重寫一份；okPt／corners 這兩個小 helper 同理。
+  // 滑脫合併無法共用，在此依頸椎規則重寫一份；okPt／corners／sentence／hasOwn 這幾個小 helper 同理。
   const CervicalReport = (function () {
     'use strict';
     const PC = PipelineCore, R = RulesCore, CRL = CervicalRules;
@@ -1690,9 +1690,13 @@
       const lowIdx = lowest === null ? -1 : LEVELS.indexOf(lowest);
       const invisible = n => !t1Visible && lowIdx >= 0 && LEVELS.indexOf(n) > lowIdx && noCorners(lv[n]);
 
+      // 從 C2 到「T1（可見時）或 lowestCompleteLevel」的每一對相鄰節都算 existingSegments，即使中間整節缺漏
+      // （缺漏的節段沒有幾何 → 擋 Unremarkable、動態列入 unjudged）；再往下的只在兩節都存在且看得到時才算
+      const mustIdx = t1Visible ? LEVELS.indexOf('T1') : lowIdx;
       for (let i = 0; i < LEVELS.length - 1; i++) {
         const up = LEVELS[i], lo = LEVELS[i + 1];
-        if (!exists(up) || !exists(lo) || invisible(up) || invisible(lo)) continue;
+        const must = i + 1 <= mustIdx;
+        if (!must && (!exists(up) || !exists(lo) || invisible(up) || invisible(lo))) continue;
         const name = CRL.cervicalSegmentName(up, lo);
         out.existingSegments.push(name);
         const isFixed = fixed.has(up) && fixed.has(lo);
@@ -1766,9 +1770,14 @@
         } else changes[n] = null;
       }
       const hm = CRL.cervicalHypermobility(changes);
+      // R15：每張的狹窄（含 C2/3–C4/5 基準）都排除兩張 fixedSegments 的聯集，撐高的融合椎間盤不當基準
+      const excluded = SEG_ORDER.filter(n => fixed.has(n));
+      const narrowingByView = { flexion: CRL.cervicalNarrowing(fs, excluded), extension: CRL.cervicalNarrowing(es, excluded) };
+      const nset = new Set(narrowingByView.flexion.narrowed.concat(narrowingByView.extension.narrowed));
+      const narrowing = SEG_ORDER.filter(n => nset.has(n));
       return { listheses, largeSlips, hypermobility: hm.positives, judged: hm.judged, unjudged: hm.unjudged,
         allMeasurable: hm.unjudged.length === 0 && hm.judged.length > 0, singleViewSlips, changes,
-        fixedSegments: SEG_ORDER.filter(n => fixed.has(n)) };
+        fixedSegments: excluded, narrowing, narrowingByView };
     }
 
     // ---------- 報告 ----------
@@ -1796,12 +1805,11 @@
 
     const emptyArr = x => Array.isArray(x) && x.length === 0;
     // (a) 完整評估：fail closed，缺欄位一律視為未完整
-    // extraFixed：兩張模式下另一張固定的節段（R15 聯集）也不算未評估
-    function fullyEvaluatedImage(a, extraFixed) {
+    function fullyEvaluatedImage(a) {
       if (!a || !emptyArr(a.needsManual) || !emptyArr(a.reviewLevels) || !emptyArr(a.reviewSegments)) return false;
       if (a.narrowingBaseline === null || a.narrowingBaseline === undefined) return false;
       if (!Array.isArray(a.existingSegments) || !a.segments) return false;
-      const fixed = new Set(arr(a.fixedSegments).concat(arr(extraFixed)));
+      const fixed = new Set(arr(a.fixedSegments));
       return a.existingSegments.every(n => fixed.has(n) || Boolean(a.segments[n]));
     }
     // (b) 任何一處來源有所見就算有所見
@@ -1814,15 +1822,18 @@
         && q.facetArthrosis === false && q.aorticCalcification === false && q.dish === false
         && emptyArr(q.hardware) && Boolean(q.opll) && q.opll.present === false
         && Boolean(q.ankylosis) && q.ankylosis.present === false
-        && !arr(q.otherIncidental).some(s => s && String(s).trim())
-        && q.atlantoaxialNormal !== false && q.retropharyngealWidened !== true;
+        && Array.isArray(q.otherIncidental) && !q.otherIncidental.some(s => s && String(s).trim())
+        && (q.atlantoaxialNormal === true || q.atlantoaxialNormal === 'unclear')
+        && (q.retropharyngealWidened === false || q.retropharyngealWidened === 'unclear');
     }
-    function unremarkable({ dynamic, analyses, q, dyn, curveA, fixedUnion }) {
-      if (!analyses.length || !analyses.every(a => fullyEvaluatedImage(a, fixedUnion))) return false;
+    // 任一張有 fixedSegments 時 imageHasFinding 已擋下，所以這裡不需要另外處理 R15 聯集
+    function unremarkable({ dynamic, analyses, q, dyn, curveA }) {
+      if (!analyses.length || !analyses.every(fullyEvaluatedImage)) return false;
       if (analyses.some(imageHasFinding)) return false;
       if (!curveA || !curveA.lordosis || curveA.lordosis.finding) return false;
       if (dynamic) {
         if (!dyn || dyn.allMeasurable !== true) return false;
+        if (dyn.narrowingByView && Object.values(dyn.narrowingByView).some(v => !v || v.baseline == null)) return false;
         if (!emptyArr(dyn.hypermobility) || !emptyArr(dyn.listheses) || !emptyArr(dyn.largeSlips)) return false;
       }
       return qualitativeClean(q);
@@ -1853,7 +1864,9 @@
         slips = arr(a.listheses).map(f => Object.assign({}, f, { suffix: '' }));
         curveA = analyses.length === 1 ? analyses[0] : null;
       }
-      for (const a of (dynamic ? analyses : analyses.slice(0, 1))) for (const n of arr(a.narrowing)) narrowSet.add(n);
+      // 動態：cervicalDynamic 已依 R15 重算的狹窄優先；手寫的 dyn 沒有時才取兩張 narrowing 的聯集
+      if (dynamic && Array.isArray(dyn.narrowing)) for (const n of dyn.narrowing) narrowSet.add(n);
+      else for (const a of (dynamic ? analyses : analyses.slice(0, 1))) for (const n of arr(a.narrowing)) narrowSet.add(n);
       for (const n of fixedUnion) narrowSet.delete(n);
 
       // 2. 重要陽性：滑脫 → collapse → 術後 → OPLL → ankylosis → DISH
@@ -1880,7 +1893,7 @@
         lines.push(`${bodyChain(q.ankylosis.levels)} ankylosis/fusion suspected.`);
       }
       if (q.dish === true) lines.push('Suspect diffuse idiopathic skeletal hyperostosis (DISH).');
-      if (unremarkable({ dynamic, analyses, q, dyn, curveA, fixedUnion })) lines.push('Unremarkable bony structure.');
+      if (unremarkable({ dynamic, analyses, q, dyn, curveA })) lines.push('Unremarkable bony structure.');
 
       // 3. 骨密度
       if (q.boneDensity === 'diminished') lines.push('Generalized diminished bone density.');

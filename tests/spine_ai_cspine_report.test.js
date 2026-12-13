@@ -645,3 +645,70 @@ test('R15：腰椎 dynamicFindings 語意不變（只在一張固定的節段仍
   deepEqual(d.listheses, [{ segName: 'L4/5', text: 'Grade 1 spondylolisthesis of L4 on L5, during extension.' }]);
   deepEqual(d.hypermobility, []);
 });
+
+// ===================== Fix round 1 =====================
+
+test('中間整節缺漏（沒有 C5）：單張 → C4/5、C5/6 為沒有幾何的 existingSegments，不輸出 Unremarkable', () => {
+  const lv = stack({ names: ['C2', 'C3', 'C4', 'C6', 'C7', 'T1'] });
+  const a = CR.analyzeCervical(lv, { mode: 'neutral' });
+  a.lordosis = { deg: 15, finding: null, to: 'C7' }; // 排除直立堆疊 0° 的 loss
+  assert.ok(a.existingSegments.includes('C4/5') && a.existingSegments.includes('C5/6'));
+  assert.ok(!a.segments['C4/5'] && !a.segments['C5/6']);
+  assert.equal(a.belowNote, null);
+  const t = single(a, cleanQ());
+  assert.ok(!t.includes(UNREMARKABLE), t);
+});
+
+test('中間整節缺漏（沒有 C5）：動態 → C4/5、C5/6 在 unjudged，沒有 No obvious hypermobility', () => {
+  const lv = stack({ names: ['C2', 'C3', 'C4', 'C6', 'C7', 'T1'] });
+  const flex = CR.analyzeCervical(lv, { mode: 'flexion' });
+  const ext = CR.analyzeCervical(lv, { mode: 'extension' });
+  ext.lordosis = { deg: 15, finding: null, to: 'C7' };
+  const d = CR.cervicalDynamic(flex, ext);
+  assert.ok(d.unjudged.includes('C4/5') && d.unjudged.includes('C5/6'));
+  assert.equal(d.allMeasurable, false);
+  const t = build({ mode: 'dynamic', analyses: [flex, ext], qualitative: cleanQ(), dyn: d });
+  assert.ok(!t.includes('No obvious hypermobility.'), t);
+  assert.ok(!t.includes(UNREMARKABLE), t);
+});
+
+test('整節缺漏只補到 T1（可見時）或 lowestCompleteLevel；R11 與 Review Focus 1 不受影響', () => {
+  // T1 不可見、最下完整節 C6：C6/7（C7 只有上終板）仍是有幾何的節段，C7/T1 不列
+  const lv = stack({ names: ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'] });
+  lv.C7.inf = nullEnd();
+  const a = CR.analyzeCervical(lv, {});
+  deepEqual(a.existingSegments, ['C2/3', 'C3/4', 'C4/5', 'C5/6', 'C6/7']);
+  assert.ok(a.segments['C6/7']);
+  // 最下只到 C5（C6 以下沒有鍵）：不補 C5/6 以下
+  const b = CR.analyzeCervical(stack({ names: ['C2', 'C3', 'C4', 'C5'] }), {});
+  deepEqual(b.existingSegments, ['C2/3', 'C3/4', 'C4/5']);
+  assert.equal(b.belowNote, 'C5');
+});
+
+test('動態：狹窄基準排除兩張 fixedSegments 聯集（撐高的融合椎間盤不當基準）', () => {
+  // C3/4 有 cage 撐高（40），其他 20；flexion 的 hardware 涵蓋 C3–C4，extension 沒有
+  const lv = stack({ disc: { 'C3/4': 40 } });
+  const flex = CR.analyzeCervical(lv, { mode: 'flexion', fixedLevels: ['C3', 'C4'] });
+  const ext = CR.analyzeCervical(lv, { mode: 'extension' });
+  assert.equal(ext.narrowingBaseline, 'C3/4', '對照：單張分析以 C3/4 為基準');
+  assert.ok(ext.narrowing.length > 0, '對照：單張會把其他節段判成狹窄');
+  const d = CR.cervicalDynamic(flex, ext);
+  assert.notEqual(d.narrowingByView.extension.baseline, 'C3/4');
+  assert.notEqual(d.narrowingByView.extension.baseline, null);
+  deepEqual(d.narrowingByView.extension.narrowed, []);
+  deepEqual(d.narrowing, []);
+  const q = cleanQ({ hardware: [{ description: 'anterior fixation', levels: ['C3', 'C4'] }] });
+  const t = build({ mode: 'dynamic', analyses: [flex, ext], qualitative: q, dyn: d });
+  assert.ok(!t.includes('disc space narrowing'), t);
+});
+
+test('Unremarkable：atlantoaxial／retropharyngeal／otherIncidental 缺值或非預期值都擋', () => {
+  const overrides = [{ atlantoaxialNormal: undefined }, { retropharyngealWidened: undefined },
+    { otherIncidental: undefined }, { atlantoaxialNormal: 'yes' }, { retropharyngealWidened: null }];
+  for (const o of overrides) assert.ok(!single(cleanA(), cleanQ(o)).includes(UNREMARKABLE), JSON.stringify(o));
+  const noKeys = cleanQ();
+  delete noKeys.atlantoaxialNormal; delete noKeys.retropharyngealWidened; delete noKeys.otherIncidental;
+  assert.ok(!single(cleanA(), noKeys).includes(UNREMARKABLE));
+  // 'unclear' 仍可輸出
+  assert.ok(single(cleanA(), cleanQ({ atlantoaxialNormal: 'unclear', retropharyngealWidened: 'unclear' })).includes(UNREMARKABLE));
+});
