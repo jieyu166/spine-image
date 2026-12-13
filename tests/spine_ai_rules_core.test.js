@@ -48,6 +48,7 @@ test('RULES 常數', () => {
   assert.equal(R.RULES.fracture.definite, 0.75);
   assert.equal(R.RULES.hypermobilityDeg, 12);
   assert.equal(R.RULES.wedgeAngle.default, 20);
+  assert.equal(R.RULES.wedgeAngle['L5/S1'], 25);
 });
 
 test('fractureFinding：矩形不判；0.78 possible；0.70 definite；缺點 null', () => {
@@ -123,6 +124,13 @@ test('narrowingFindings', () => {
   assert.ok(R.narrowingFindings(o).includes('L2/3'));
   // 鄰居比例規則（①）：中間節段遠小於兩側
   assert.deepEqual(plain(R.narrowingFindings(segs([50, 20, 50, 50, 30]))), ['L2/3']);
+});
+
+test('wedgeAngleFinding：L5/S1 門檻為 >25°（White & Panjabi），L4/5 仍為 >20°', () => {
+  assert.equal(R.wedgeAngleFinding('L5/S1', { angleDeg: 21.6 }), null);
+  assert.equal(R.wedgeAngleFinding('L5/S1', { angleDeg: 25 }), null);
+  assert.deepEqual(plain(R.wedgeAngleFinding('L5/S1', { angleDeg: 26 })), { segName: 'L5/S1', deg: 26 });
+  assert.deepEqual(plain(R.wedgeAngleFinding('L4/5', { angleDeg: 21 })), { segName: 'L4/5', deg: 21 });
 });
 
 test('wedgeAngleFinding', () => {
