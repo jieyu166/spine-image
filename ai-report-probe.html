@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>AI 報告：瀏覽器呼叫 API 可行性探針</title>
+</head>
+<body>
+<h1>AI 報告：瀏覽器呼叫 API 可行性探針</h1>
+<p>以無效金鑰送出最小請求，預期回應 401（代表瀏覽器可直接連到 API）。</p>
+<pre id="result">執行中…</pre>
+<script>
+const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.20.0/+esm';
+(async () => {
+  const out = document.getElementById('result');
+  const show = (code, text) => {
+    document.body.dataset.probe = code;
+    out.textContent = text;
+  };
+  let Anthropic;
+  try {
+    const mod = await import(SDK_URL);
+    Anthropic = mod.default || mod.Anthropic;
+    if (!Anthropic) throw new Error('模組未匯出 Anthropic');
+  } catch (e) {
+    show('sdk-load-failed', 'SDK 載入失敗：' + (e && e.message || e));
+    return;
+  }
+  try {
+    const client = new Anthropic({ apiKey: 'sk-ant-invalid-probe', dangerouslyAllowBrowser: true, maxRetries: 0 });
+    await client.messages.create({ model: 'claude-sonnet-4-5', max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] });
+    show('unexpected-ok', '非預期：無效金鑰竟然成功');
+  } catch (e) {
+    if (e && e.status === 401) show('401', '401（預期，代表可行）');
+    else if (e && e.status) show('http-' + e.status, 'HTTP ' + e.status + '：' + (e.message || ''));
+    else show('cors-or-network', 'CORS 或網路錯誤：' + (e && e.message || e));
+  }
+})();
+</script>
+</body>
+</html>
