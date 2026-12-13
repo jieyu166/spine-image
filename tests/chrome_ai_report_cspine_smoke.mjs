@@ -9,6 +9,7 @@
 //   C7. 腰椎模式、suggestedS1Index -1 → 「找不到薦椎（S1）」訊息。
 //   C8. 執行中點部位 → 部位不變。
 //   C9. GPT-6.3 Astra（mock OpenAI）＋頸椎：strict schema 帶 suggestedC2Index、命名 C2..C7、報告同 C2。
+//   C10. 補一節 T1（側欄按鈕＋真實滑鼠點兩下）：R12 使 C7 成為必要節 → needsManual [C7]；補齊 C7 下終板後報告沒有 *Below。
 //
 // R6：CDP 啟動、evaluate、poll、匯出攔截、對話框自動接受的樣板刻意從 tests/chrome_ai_report_smoke.mjs 複製
 // （該檔凍結不改）；mock 為頸椎自寫。
@@ -279,6 +280,24 @@ try {
   const typeReport = text => evaluate(`(() => { const t = document.getElementById('reportText'); t.value = ${JSON.stringify(text)};
     t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   const tab = i => evaluate(`document.querySelectorAll('#imageTabs button')[${i}].click(); true`);
+  // 真實滑鼠（同腰椎 smoke）：影像座標 → canvas 的 CSS 座標 → CDP Input.dispatchMouseEvent
+  const toScreen = async pts => evaluate(`(() => {
+    const c = document.getElementById('viewer'); c.scrollIntoView({ block: 'center' });
+    const r = c.getBoundingClientRect(), S = window.SpineAiApp.snapshot(), v = S.images[S.active].view;
+    return { zoom: v.zoom, vw: innerWidth, vh: innerHeight,
+      pts: ${JSON.stringify(pts)}.map(p => ({ x: r.left + v.panX + p.x * v.zoom, y: r.top + v.panY + p.y * v.zoom })) };
+  })()`).then(r => {
+    for (const p of r.pts) if (!(p.x >= 0 && p.y >= 0 && p.x < r.vw && p.y < r.vh)) throw Object.assign(new Error('目標點在視窗外 ' + JSON.stringify({ p, vw: r.vw, vh: r.vh })), { fatal: true });
+    return r;
+  });
+  const mouse = (type, x, y, buttons) => send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'left', buttons: buttons || 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
+  const mouseClickImg = async pt => {
+    const { pts } = await toScreen([pt]);
+    await mouse('mouseMoved', pts[0].x, pts[0].y, 0);
+    await mouse('mousePressed', pts[0].x, pts[0].y, 1);
+    await mouse('mouseReleased', pts[0].x, pts[0].y, 0);
+  };
+  const near = (p, q) => Boolean(p && q && Math.abs(p.x - q.x) <= 3 && Math.abs(p.y - q.y) <= 3);
 
   // ================= C1–C3. 單張頸椎 =================
   await open('');
@@ -311,6 +330,36 @@ try {
     exp.spineType === 'C' && vC2 && vC2.boundaryType === 'lower' && exp.imageInfo.pixelSha256 === origHash,
     { spineType: exp.spineType, vC2, hash: exp.imageInfo.pixelSha256, origHash });
 
+  // ---------- 補一節：T1（頸胸交界被擋住時醫師自己標）----------
+  const banner = await evaluate(`document.getElementById('numberingBanner').textContent`);
+  const hasT1Btn = await evaluate(`!!document.querySelector('#sidePanel [data-add-level="T1"]')`);
+  check('C10a 側欄有「補這一節：T1」、橫幅有「模型判斷最下完整可見：C6」', hasT1Btn && banner.includes('模型判斷最下完整可見：C6'), { hasT1Btn, banner });
+  const B = spec.body, t1Top = B.tops.at(-1) + B.heights.at(-1) + 40;   // C7 下方再隔 40 px
+  const t1A = { x: B.xAnterior, y: t1Top }, t1P = { x: B.xPosterior, y: t1Top };
+  await evaluate(`document.querySelector('#sidePanel [data-add-level="T1"]').click(); true`);
+  await mouseClickImg(t1A);
+  await mouseClickImg(t1P);
+  const sT1 = await snap();
+  const t1 = sT1.images[0].bodies.at(-1);
+  // R12：T1 上終板可見 → C7 成為必要節，C7 下終板缺點 → 需人工；加節清除節數確認
+  check('C10b 真實點兩下放好 T1 上終板：命名結尾為 T1、兩角在點擊處、needsManual 變成 [C7]、節數確認清除、新增結束',
+    JSON.stringify(sT1.images[0].labels) === JSON.stringify([...C_LABELS, 'T1']) && near(t1.sup.a, t1A) && near(t1.sup.p, t1P)
+    && JSON.stringify(sT1.images[0].needsManual) === '["C7"]' && sT1.images[0].confirmed === false && sT1.reportText === '' && sT1.adding === null,
+    { labels: sT1.images[0].labels, sup: t1.sup, nm: sT1.images[0].needsManual, confirmed: sT1.images[0].confirmed, adding: sT1.adding });
+  await click('confirmBtn');
+  const sT1c = await snap();
+  const noBelow = EXPECTED_REPORT.split('\n').filter(l => !l.startsWith('*Below')).join('\n');
+  check('C10c 重新確認：報告沒有 *Below 行（其餘同 C2），未評估清單列出需人工補點 C7 與 C6/7、C7/T1',
+    sT1c.reportText === noBelow && JSON.stringify(sT1c.unchecked) === JSON.stringify(['側照：需人工補點 C7', '側照：未評估的椎間節段 C6/7、C7/T1']),
+    { r: sT1c.reportText, unchecked: sT1c.unchecked });
+  const c7 = 5;
+  await evaluate(`window.SpineAiApp.setCorner(0, ${c7}, 'inf', 'a', ${JSON.stringify({ x: B.xAnterior, y: B.tops[c7] + B.heights[c7] })});
+    window.SpineAiApp.setCorner(0, ${c7}, 'inf', 'p', ${JSON.stringify({ x: B.xPosterior, y: B.tops[c7] + B.heights[c7] })}); true`);
+  const sC7 = await snap();
+  check('C10d 補齊 C7 下終板：needsManual 為 []、未評估清單為空、報告同 C2 但沒有 *Below 行',
+    JSON.stringify(sC7.images[0].needsManual) === '[]' && sC7.unchecked.length === 0 && sC7.reportText === noBelow,
+    { nm: sC7.images[0].needsManual, unchecked: sC7.unchecked, r: sC7.reportText });
+
   // ================= C4–C5. 兩張頸椎 =================
   await open('');
   await inject(['flexion', 'extension']);
@@ -326,8 +375,8 @@ try {
   await tab(1);
   await click('confirmBtn');
   const d2 = await snap();
-  check('C4 兩張都確認後報告第一行為 Mild C4/5 hypermobility, angle change about 20 degree.',
-    firstLine(d2.reportText) === 'Mild C4/5 hypermobility, angle change about 20 degree.', d2.reportText);
+  check('C4 兩張都確認後報告第一行為 Mild C4/5 hypermobility, angle change about 20 degree.，全文沒有 Unremarkable bony structure.',
+    firstLine(d2.reportText) === 'Mild C4/5 hypermobility, angle change about 20 degree.' && !d2.reportText.includes('Unremarkable bony structure.'), d2.reportText);
   await typeReport('EDITED CERVICAL REPORT');
   const discardText = await evaluate('UiCore.REPORT_DISCARD_TEXT');
   const nDialogs = dialogs.length;

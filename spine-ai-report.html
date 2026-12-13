@@ -3453,7 +3453,7 @@
 
   async function runImage(im, idx, client, model, secrets) {
     const region = state.region;
-    im.region = region;
+    im.region = region; // 只是紀錄：這份結果是在哪個部位下產生的；正確性靠換部位時重設所有 slot 的結果
     const P = UiCore.promptsFor(PROMPTS, region), cfg = PipelineCore.regionConfig(region);
     const meta = stage => ({ stage, imageIndex: idx, role: im.role });
     const call = (stage, params) => callStageImpl(clientFor(client, meta(stage)), params);
