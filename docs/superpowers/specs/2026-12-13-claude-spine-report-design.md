@@ -92,7 +92,7 @@
 | Disc narrowing ② | 下方椎間盤應 ≥ 上方；下方比上方小超過 10% 時，判下方那節 narrowing。永遠和上方的實測值比較（不因上方已判 narrowing 而調整），所以不會連鎖誤判。L5/S1 可以比 L4/5 小 | 醫師（容差 10%）；比較方式是本設計的決定 |
 | Disc narrowing ③ | L4/5 應是 L1/2–L4/5 中最大的；比最大那節小超過 10% 時，判 L4/5 narrowing | 醫師（容差 10%） |
 | Narrowing 措辭 | 程式只看得到高度，所以寫 `L4/5 disc space narrowing.`；第一階段若同時看到退化性終板變化，合併為 `Degenerative disc disease with L4/5 disc space narrowing.`，多節合併成一句 | spine.md；合併方式是本設計的決定 |
-| Wedge angle | 有正負號，前開（lordotic）為正（spine.md segmentAngleDeg）。門檻：L1/2 > 8°、L2/3 > 14°、L3/4 > 18°（平均 +2SD），其他節段（T12/L1、L4/5、L5/S1）> 20°。超過時輸出 `Increased L4/5 wedge angle, 23 degree.`（角度取整數）。只在單張 neutral 模式報 | 醫師 2026-12-13 選定；+2SD 依 Mi Le 2022 |
+| Wedge angle | 有正負號，前開（lordotic）為正（spine.md segmentAngleDeg）。門檻：L1/2 > 8°、L2/3 > 14°、L3/4 > 18°（平均 +2SD），L5/S1 > 25°（White & Panjabi 的 L5/S1 分級；Mi Le 2022 平均 21.6°，原本 >20° 會讓平均值的脊椎也被報；2026-12-13 醫師決定），其他節段（T12/L1、L4/5）> 20°。超過時輸出 `Increased L4/5 wedge angle, 23 degree.`（角度取整數）。只在單張 neutral 模式報 | 醫師 2026-12-13 選定；+2SD 依 Mi Le 2022 |
 | 動態 listhesis | 兩張都有：`Grade 1 spondylolisthesis of L3 on L4.`；只有 flexion：`Grade 1 spondylolisthesis of L3 on L4, during flexion.`；只有 extension 同理。每節一行；單張模式用同樣句型、不加後綴 | 醫師 |
 | Hypermobility | 同一節 \|flexion 角度 − extension 角度\| > 12°，所有節段一致。輸出 `L4/5 hypermobility, with approximately 14-degree angular change.`。所有節段都量得到且都 ≤ 12° 時，才輸出 `No obvious hypermobility.` | 醫師維持 12°（文獻無直接依據，White & Panjabi 為分節段 15/20/25°） |
 | 兩張模式的靜態所見 | 每張各跑兩階段（共 4 次呼叫），兩張都要核對節數。骨折、narrowing 取兩張聯集；不報靜態 wedge angle | 本設計的決定 |
