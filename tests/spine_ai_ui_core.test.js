@@ -310,7 +310,9 @@ test('buildExport：v2.3 帶 imageInfo、醫師確認時間、hardware 註記，
   const info = { filename: 'x.png', width: 1240, height: 3408, size: 1, lastModified: 2, sha256: 'a', pixelSha256: 'b', pixelHashMethod: 'r-channel-v1' };
   const img = { role: 'neutral', bodies: b, labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: QUAL },
     imageInfo: info, confirmed: true, confirmedAt: '2026-12-13T00:00:00.000Z' };
-  const d = plain(U.buildExport(img, 'claude-opus-5-5', '2026-12-13T01:00:00.000Z'));
+  img.model = 'claude-opus-5-5';
+  img.calls = [{ stage: 'stage1', model: 'claude-opus-5-5' }, { stage: 'stage2', model: 'claude-opus-5-5' }];
+  const d = plain(U.buildExport(img, '2026-12-13T01:00:00.000Z'));
   assert.equal(d.version, '2.3');
   assert.deepEqual(d.imageInfo, info);
   assert.equal(d.annotationReview.physicianReviewed, true);
@@ -321,7 +323,75 @@ test('buildExport：v2.3 帶 imageInfo、醫師確認時間、hardware 註記，
   assert.deepEqual(d.vertebrae.map(v => v.name), ['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1']);
   assert.ok(d.vertebrae.every(v => v.hasMiddlePoints === false));
   assert.equal(d.exportDate, '2026-12-13T01:00:00.000Z');
+  assert.deepEqual(d.annotationReview.servedModels, ['claude-opus-5-5']);
 });
+
+test('buildExport：method 取該張影像自己的 im.model；servedModels 記錄實際回應的模型（含備援）', () => {
+  const img = { role: 'flexion', bodies: makeBodies(), labels: P.assignLabels(10, 7, 'S1'), stage1: { qualitative: QUAL },
+    imageInfo: null, confirmed: true, confirmedAt: 't', model: 'claude-sonnet-5-5',
+    calls: [{ stage: 'stage1', model: 'claude-sonnet-5-5' }, { stage: 'stage2', model: 'claude-sonnet-5' }] };
+  const d = plain(U.buildExport(img, 'now'));
+  assert.equal(d.annotationReview.method, 'Claude two-stage (claude-sonnet-5-5)');
+  assert.deepEqual(d.annotationReview.servedModels, ['claude-sonnet-5-5', 'claude-sonnet-5']);
+});
+
+test('otherServedModels：只列出與該張要求模型不同的實際回應模型', () => {
+  assert.deepEqual(plain(U.otherServedModels({ model: 'claude-opus-5-5',
+    calls: [{ model: 'claude-opus-5-5' }, { model: 'claude-opus-5' }, { model: 'claude-opus-5' }, { model: null }] })), ['claude-opus-5']);
+  assert.deepEqual(plain(U.otherServedModels({ model: 'claude-sonnet-5-5', calls: [{ model: 'claude-sonnet-5-5' }] })), []);
+  assert.deepEqual(plain(U.otherServedModels({ calls: [] })), []);
+  assert.deepEqual(plain(U.servedModels([{ model: 'a' }, { model: 'b' }, { model: 'a' }, {}])), ['a', 'b']);
+});
+
+// ---------- R21a：遮罩覆蓋 ----------
+
+test('maskCoverage：預設區域被完整覆蓋才算 complete（多個遮罩拼起來也可以）', () => {
+  const W = 1000, H = 2000, defs = prompts.maskDefaults;
+  const dflt = U.defaultMasksPx(defs, W, H);
+  assert.deepEqual(plain(U.maskCoverage(dflt, defs, W, H)), { complete: true, uncovered: [] });
+  // 刪掉左下
+  assert.deepEqual(plain(U.maskCoverage([dflt[0]], defs, W, H)), { complete: false, uncovered: [1] });
+  // 縮小左上
+  const shrunk = [{ ...dflt[0], x1: dflt[0].x1 - 1 }, dflt[1]];
+  assert.deepEqual(plain(U.maskCoverage(shrunk, defs, W, H)), { complete: false, uncovered: [0] });
+  // 兩塊拼起來覆蓋左上、再加更大的一塊蓋住左下
+  const a = dflt[0];
+  const pieces = [{ x0: 0, y0: 0, x1: 150, y1: a.y1 }, { x0: 150, y0: 0, x1: a.x1, y1: a.y1 }, { x0: 0, y0: 1500, x1: 1000, y1: 2000 }];
+  assert.deepEqual(plain(U.maskCoverage(pieces, defs, W, H)), { complete: true, uncovered: [] });
+  // 拼起來中間留一條縫
+  const gap = [{ x0: 0, y0: 0, x1: 150, y1: a.y1 }, { x0: 151, y0: 0, x1: a.x1, y1: a.y1 }, dflt[1]];
+  assert.deepEqual(plain(U.maskCoverage(gap, defs, W, H)), { complete: false, uncovered: [0] });
+  assert.deepEqual(plain(U.maskCoverage([], defs, W, H)), { complete: false, uncovered: [0, 1] });
+  assert.equal(U.MASK_CONFIRM_TEXT, '遮罩未完整覆蓋預設的病歷號／日期區域，仍要送出嗎？');
+});
+
+// ---------- R21b：醫師改過的報告不可被默默清掉 ----------
+
+test('reportView：未確認且沒改過 → 清空唯讀；確認後產生報告', () => {
+  assert.deepEqual(plain(U.reportView({ ready: false, dirty: false, currentText: 'x', generatedText: null })),
+    { text: '', readOnly: true, dirty: false, notice: 'none', showRegen: false, copyEnabled: false, exportEnabled: false });
+  assert.deepEqual(plain(U.reportView({ ready: true, dirty: false, currentText: '', generatedText: 'R' })),
+    { text: 'R', readOnly: false, dirty: false, notice: 'none', showRegen: false, copyEnabled: true, exportEnabled: true });
+});
+
+test('reportView：已確認且醫師改過、與重算結果不同 → 保留文字並提示可重新產生', () => {
+  assert.deepEqual(plain(U.reportView({ ready: true, dirty: true, currentText: 'edited', generatedText: 'R2' })),
+    { text: 'edited', readOnly: false, dirty: true, notice: 'changed', showRegen: true, copyEnabled: true, exportEnabled: true });
+  // 改過但剛好與重算結果相同 → 不再算手動修改
+  assert.equal(U.reportView({ ready: true, dirty: true, currentText: 'R2', generatedText: 'R2' }).dirty, false);
+});
+
+test('reportView：閘門關閉（取消確認、改名、重跑、換模式）時醫師改過的報告保留，標示可能過時，仍不可複製匯出', () => {
+  const v = plain(U.reportView({ ready: false, dirty: true, currentText: 'edited', generatedText: null }));
+  assert.deepEqual(v, { text: 'edited', readOnly: false, dirty: true, notice: 'outdated', showRegen: false, copyEnabled: false, exportEnabled: false });
+  // 重新確認後：仍保留手動文字，提示可重新產生
+  const v2 = plain(U.reportView({ ready: true, dirty: v.dirty, currentText: v.text, generatedText: 'R3' }));
+  assert.equal(v2.text, 'edited');
+  assert.equal(v2.showRegen, true);
+  // 醫師把文字清空：視為沒有需要保留的內容
+  assert.equal(U.reportView({ ready: false, dirty: true, currentText: '  \n', generatedText: null }).dirty, false);
+});
+
 
 test('baseName：去掉副檔名與路徑', () => {
   assert.equal(U.baseName('C:\\a\\b\\img01.PNG'), 'img01');

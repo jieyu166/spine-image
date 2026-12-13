@@ -1403,14 +1403,62 @@
     function allConfirmed(images) {
       return Array.isArray(images) && images.length > 0 && images.every(im => im && im.status === 'done' && im.confirmed);
     }
-    function buildExport(im, model, exportDate) {
+    // 每張影像各自記錄要求的模型（im.model）與每次呼叫實際回應的模型（im.calls[].model）
+    function servedModels(calls) {
+      const out = [];
+      for (const c of calls || []) if (c && typeof c.model === 'string' && c.model && !out.includes(c.model)) out.push(c.model);
+      return out;
+    }
+    function otherServedModels(im) {
+      return servedModels(im && im.calls).filter(m => m !== (im && im.model));
+    }
+    function buildExport(im, exportDate) {
       const P = PipelineCore;
       const { qualitative } = qualitativeToLevels(stage1Qual(im), im.labels);
       const hw = qualitative.hardware || [];
-      return P.toV23Export(P.toLevels(im.bodies, im.labels), im.imageInfo, {
-        model, exportDate, physicianReviewed: Boolean(im.confirmed), reviewedAt: im.confirmed ? (im.confirmedAt || null) : null,
+      const data = P.toV23Export(P.toLevels(im.bodies, im.labels), im.imageInfo, {
+        model: im.model, exportDate, physicianReviewed: Boolean(im.confirmed), reviewedAt: im.confirmed ? (im.confirmedAt || null) : null,
         hasImplant: hw.length > 0, implantNote: hw.map(h => h.description).join('; '),
       });
+      data.annotationReview.servedModels = servedModels(im.calls);
+      return data;
+    }
+
+    // ---------- R21a：預設遮罩區域是否仍被完整覆蓋 ----------
+    const MASK_CONFIRM_TEXT = '遮罩未完整覆蓋預設的病歷號／日期區域，仍要送出嗎？';
+    function rectCovered(d, masks) {
+      const clip = (masks || []).map(m => ({ x0: Math.max(d.x0, m.x0), y0: Math.max(d.y0, m.y0), x1: Math.min(d.x1, m.x1), y1: Math.min(d.y1, m.y1) }))
+        .filter(m => m.x1 > m.x0 && m.y1 > m.y0);
+      const xs = [...new Set([d.x0, d.x1, ...clip.flatMap(m => [m.x0, m.x1])])].sort((a, b) => a - b);
+      const ys = [...new Set([d.y0, d.y1, ...clip.flatMap(m => [m.y0, m.y1])])].sort((a, b) => a - b);
+      for (let i = 0; i + 1 < xs.length; i++) for (let j = 0; j + 1 < ys.length; j++) {
+        const cx = (xs[i] + xs[i + 1]) / 2, cy = (ys[j] + ys[j + 1]) / 2;
+        if (!clip.some(m => cx > m.x0 && cx < m.x1 && cy > m.y0 && cy < m.y1)) return false;
+      }
+      return true;
+    }
+    function maskCoverage(masks, maskDefaults, w, h) {
+      const uncovered = [];
+      (maskDefaults || []).forEach((m, i) => {
+        const [d] = defaultMasksPx([m], w, h);
+        if (d && !rectCovered(d, masks)) uncovered.push(i);
+      });
+      return { complete: uncovered.length === 0, uncovered };
+    }
+
+    // ---------- R21b：報告文字框狀態（醫師改過的文字不可被默默清掉）----------
+    function reportView({ ready, dirty, currentText, generatedText }) {
+      const cur = typeof currentText === 'string' ? currentText : '';
+      if (ready) {
+        if (dirty && cur !== generatedText) {
+          return { text: cur, readOnly: false, dirty: true, notice: 'changed', showRegen: true, copyEnabled: true, exportEnabled: true };
+        }
+        return { text: generatedText, readOnly: false, dirty: false, notice: 'none', showRegen: false, copyEnabled: true, exportEnabled: true };
+      }
+      if (dirty && cur.trim()) {
+        return { text: cur, readOnly: false, dirty: true, notice: 'outdated', showRegen: false, copyEnabled: false, exportEnabled: false };
+      }
+      return { text: '', readOnly: true, dirty: false, notice: 'none', showRegen: false, copyEnabled: false, exportEnabled: false };
     }
     function baseName(filename) {
       const s = String(filename || '').split(/[\\/]/).pop();
@@ -1446,7 +1494,8 @@
       defaultMasksPx, normalizeRect, maskAt, fitsApi, renderSize, stage1Plan, stage2Plan, gridTicks, gridFontSize,
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
       stageParams, requiredCorners, computeNeedsManual, qualitativeToLevels, mergeQualitative, composeReport,
-      allConfirmed, buildExport, baseName, nearestCorner, bodyAt };
+      allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
+      baseName, nearestCorner, bodyAt };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = UiCore;
 </script>
@@ -1558,7 +1607,7 @@
       masks: UiCore.defaultMasksPx(PROMPTS.maskDefaults, W, H),
       selMask: -1,
       view: { zoom: 1, panX: 0, panY: 0, fitted: false },
-      status: 'idle', phase: '', phaseStart: 0, error: null, calls: [],
+      status: 'idle', phase: '', phaseStart: 0, error: null, calls: [], model: null,
       stage1: null, bodies: null, labels: null, rejected: [], selected: -1,
       confirmed: false, confirmedAt: null,
     };
@@ -1582,7 +1631,6 @@
       state.active = Math.max(0, rolesFor(state.mode).indexOf(role));
       state.tool = 'mask';
       state.placing = null;
-      state.reportDirty = false;
       setGlobalError(null);
     } catch (e) {
       setGlobalError({ userMessage: '影像無法開啟，請確認檔案是 PNG 或 JPG。' });
@@ -1697,7 +1745,8 @@
   async function runImage(im, idx, client, model, secrets) {
     const meta = stage => ({ stage, imageIndex: idx, role: im.role });
     const call = (stage, params) => callStageImpl(clientFor(client, meta(stage)), params);
-    Object.assign(im, { status: 'running', phase: 'stage1', phaseStart: Date.now(), error: null, calls: [],
+    // 要求的模型記在這張影像上：重試另一張時改了下拉選單，不會影響這張的進度與匯出
+    Object.assign(im, { status: 'running', phase: 'stage1', phaseStart: Date.now(), error: null, calls: [], model,
       stage1: null, bodies: null, labels: null, rejected: [], selected: -1, confirmed: false, confirmedAt: null });
     renderAll();
     let masked = null;
@@ -1753,6 +1802,13 @@
       setGlobalError({ userMessage: state.mode === 'dynamic' ? '請先選擇 flexion 與 extension 兩張影像。' : '請先選擇影像。' });
       return;
     }
+    const targets = onlyIndex === null ? list.map((im, i) => i) : [onlyIndex];
+    // R21a：預設的病歷號／日期區域沒有完整蓋住時，任何 API 呼叫前都要醫師明確確認
+    const uncovered = targets.filter(i => !UiCore.maskCoverage(list[i].masks, PROMPTS.maskDefaults, list[i].W, list[i].H).complete);
+    if (uncovered.length && !window.confirm(UiCore.MASK_CONFIRM_TEXT)) {
+      setGlobalError({ userMessage: `已取消送出：${uncovered.map(i => ROLE_TEXT[list[i].role]).join('、')}影像的遮罩未完整覆蓋預設區域。可按「遮罩恢復預設」後再試。` });
+      return;
+    }
     let made;
     try { made = await makeClient(); } catch (e) {
       setGlobalError(ApiClient.classifyError(e, [$('apiKey').value || '']));
@@ -1761,12 +1817,10 @@
     setGlobalError(null);
     state.running = true;
     state.runModel = $('modelSelect').value || UiCore.DEFAULT_MODEL;
-    state.reportDirty = false;
     state.placing = null;
     renderAll();
     const timer = setInterval(renderProgress, 1000);
     try {
-      const targets = onlyIndex === null ? list.map((im, i) => i) : [onlyIndex];
       await Promise.all(targets.map(i => runImage(list[i], i, made.client, state.runModel, made.secrets)));
     } finally {
       clearInterval(timer);
@@ -1798,7 +1852,8 @@
       const tout = im.calls.reduce((s, c) => s + ((c.usage && c.usage.output_tokens) || 0), 0);
       txt.textContent = `完成：第 1 階段 ${sec(c1 && c1.latencyMs)}、第 2 階段 ${sec(c2 && c2.latencyMs)}；`
         + `輸入 ${tin.toLocaleString()}／輸出 ${tout.toLocaleString()} tokens。`;
-      const served = [...new Set(im.calls.map(c => c.model).filter(m => m && m !== state.runModel))];
+      txt.textContent += `（要求模型 ${im.model}）`;
+      const served = UiCore.otherServedModels(im);
       if (served.length) txt.textContent += `（部分由備援模型 ${served.join('、')} 回應）`;
     } else if (im.status === 'failed') {
       txt.className = 'error';
@@ -2133,6 +2188,8 @@
     };
     add(el, 'div', `請核對節數：模型的節數信心「${CONF_TEXT[s1.numberingConfidence] || s1.numberingConfidence || '未提供'}」`, 'big');
     add(el, 'div', '實測顯示信心高低無法分辨節數是否正確；每張都必須自行核對，最常見的錯誤是把短小的 L5 當成 S1。', 'hint');
+    const served = UiCore.otherServedModels(im);
+    if (served.length) add(el, 'div', `注意：這張要求 ${im.model}，但部分呼叫由備援模型 ${served.join('、')} 回應。`, 'missing');
     add(el, 'div', `判斷依據：${s1.numberingEvidence || '（未提供）'}`);
     add(el, 'div', `替代假設：${s1.alternativeHypothesis || '（未提供）'}`);
     add(el, 'div', `目前命名（由上到下）：${im.labels.map((l, i) => l || `#${i}`).join(' → ')}`, 'hint');
@@ -2267,35 +2324,35 @@
   function updateReport() {
     const list = images();
     const ready = UiCore.allConfirmed(list) && list.length === rolesFor(state.mode).length;
-    const gate = $('reportGate'), ta = $('reportText');
-    $('copyBtn').disabled = !ready;
-    $('exportBtn').disabled = !ready;
-    if (!ready) {
+    const gate = $('reportGate'), ta = $('reportText'), notice = $('reportNotice');
+    const generated = ready ? UiCore.composeReport({ mode: state.mode, images: list }).text : null;
+    // R21b：醫師改過的報告在閘門關閉時保留並標示可能過時，不默默清掉
+    const v = UiCore.reportView({ ready, dirty: state.reportDirty, currentText: ta.value, generatedText: generated });
+    state.reportDirty = v.dirty;
+    if (ta.value !== v.text) ta.value = v.text;
+    ta.readOnly = v.readOnly;
+    $('copyBtn').disabled = !v.copyEnabled;
+    $('exportBtn').disabled = !v.exportEnabled;
+    $('regenBtn').classList.toggle('hidden', !v.showRegen);
+    if (ready) {
+      gate.className = 'banner ok';
+      gate.textContent = '節數皆已確認。報告可直接修改；點位變動時會自動重算。';
+    } else {
       const pending = list.filter(im => !(im.status === 'done' && im.confirmed)).map(im => ROLE_TEXT[im.role]);
       gate.className = 'banner warn';
       gate.textContent = list.length === rolesFor(state.mode).length && list.every(im => im.status === 'done')
         ? `報告尚未產生：待核對節數（${pending.join('、')}）。每張都按下「節數已確認」後才會產生報告，並開放複製與匯出。`
         : '報告會在每張影像都完成標註並按下「節數已確認」後產生。';
-      ta.value = '';
-      ta.readOnly = true;
-      state.reportDirty = false;
-      $('regenBtn').classList.add('hidden');
-      $('reportNotice').classList.add('hidden');
-      return;
     }
-    const r = UiCore.composeReport({ mode: state.mode, images: list });
-    gate.className = 'banner ok';
-    gate.textContent = '節數皆已確認。報告可直接修改；點位變動時會自動重算。';
-    ta.readOnly = false;
-    if (state.reportDirty && ta.value !== r.text) {
-      $('reportNotice').classList.remove('hidden');
-      $('reportNotice').textContent = '點位已變更，但報告有手動修改，未自動覆蓋。需要時按「重新產生報告」。';
-      $('regenBtn').classList.remove('hidden');
+    if (v.notice === 'changed') {
+      notice.className = 'banner warn';
+      notice.textContent = '報告有手動修改，點位或節數變動時不會自動覆蓋，內容可能與目前點位不符。需要時按「重新產生報告」（會覆蓋手動修改）。';
+    } else if (v.notice === 'outdated') {
+      notice.className = 'banner warn';
+      notice.textContent = '下方是您手動修改過的報告，已保留未清除；但節數尚未確認（或已取消確認、改名、重跑、換影像），內容可能已過時。每張重新按「節數已確認」後，可按「重新產生報告」更新。確認前不能複製或匯出。';
     } else {
-      ta.value = r.text;
-      state.reportDirty = false;
-      $('reportNotice').classList.add('hidden');
-      $('regenBtn').classList.add('hidden');
+      notice.className = 'banner hidden';
+      notice.textContent = '';
     }
   }
   async function copyReport() {
@@ -2314,7 +2371,7 @@
     if (!UiCore.allConfirmed(images())) return;
     const now = new Date().toISOString();
     for (const im of images()) {
-      const data = UiCore.buildExport(im, state.runModel, now);
+      const data = UiCore.buildExport(im, now);
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -2357,7 +2414,6 @@
       state.mode = e.target.value === 'dynamic' ? 'dynamic' : 'single';
       state.active = 0;
       state.placing = null;
-      state.reportDirty = false;
       renderAll();
     });
   }
@@ -2382,7 +2438,11 @@
     const im = activeImage();
     if (im) { im.masks = UiCore.defaultMasksPx(PROMPTS.maskDefaults, im.W, im.H); im.selMask = -1; renderAll(); }
   });
-  $('reportText').addEventListener('input', () => { state.reportDirty = true; });
+  $('reportText').addEventListener('input', () => { state.reportDirty = true; updateReport(); });
+  // R21b：重新整理或關閉分頁會丟失手動修改的報告，先讓瀏覽器詢問
+  window.addEventListener('beforeunload', e => {
+    if (state.reportDirty && $('reportText').value.trim()) { e.preventDefault(); e.returnValue = ''; }
+  });
   $('regenBtn').addEventListener('click', () => { state.reportDirty = false; updateReport(); });
   $('copyBtn').addEventListener('click', copyReport);
   $('exportBtn').addEventListener('click', exportJson);
@@ -2392,10 +2452,12 @@
     snapshot() {
       return JSON.parse(JSON.stringify({
         mode: state.mode, active: state.active, tool: state.tool, running: state.running, runModel: state.runModel,
-        globalError: state.globalError, reportText: $('reportText').value,
+        globalError: state.globalError, reportText: $('reportText').value, reportDirty: state.reportDirty,
+        reportNotice: $('reportNotice').textContent,
         copyEnabled: !$('copyBtn').disabled, exportEnabled: !$('exportBtn').disabled,
         images: images().map(im => ({ role: im.role, W: im.W, H: im.H, imageInfo: im.imageInfo, masks: im.masks,
-          status: im.status, phase: im.phase, error: im.error, calls: im.calls, stage1: im.stage1, bodies: im.bodies,
+          status: im.status, phase: im.phase, error: im.error, calls: im.calls, model: im.model,
+          otherServedModels: UiCore.otherServedModels(im), stage1: im.stage1, bodies: im.bodies,
           labels: im.labels, rejected: im.rejected, confirmed: im.confirmed, confirmedAt: im.confirmedAt,
           needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels)) : [] })),
       }));
@@ -2412,6 +2474,12 @@
       const im = images()[imageIndex];
       im.bodies[pos][end][side] = pt ? clampPt(im, pt) : null;
       afterEdit();
+    },
+    setMasks(imageIndex, masks) {
+      const im = images()[imageIndex];
+      im.masks = masks.map(m => UiCore.normalizeRect(m.x0, m.y0, m.x1, m.y1, im.W, im.H));
+      im.selMask = -1;
+      renderAll();
     },
     setCallStageImpl(fn) { callStageImpl = typeof fn === 'function' ? fn : (c, p) => ApiClient.callStage(c, p); },
   };
