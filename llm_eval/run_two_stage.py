@@ -258,8 +258,10 @@ def stage2_images(img, crop_boxes, prompts):
     out = []
     for c in crop_boxes:
         box = c["box"]
-        z = imaging.crop_zoom(box)
         w, h = box[2] - box[0], box[3] - box[1]
+        if w <= 0 or h <= 0:
+            raise ValueError(f"crop {c['key']} has zero width or height (overlapping bodies?)")
+        z = imaging.crop_zoom(box)
         rw, rh = imaging.api_resized_size(max(1, math.floor(w * z)), max(1, math.floor(h * z)))
         z = min(z, rw / w, rh / h)
         im = imaging.render_grid(base, box, z, CROP_STEP)
@@ -435,11 +437,14 @@ def run_case(client, case_id, img, prompts, model, save_dir=None):
     if not v1["ok"]:
         return fail("stage1 invalid: " + "; ".join(v1["errors"]), stage1=stage1)
 
-    boxes = imaging.stage2_crop_boxes(stage1["bodies"], W, H)
-    s2_imgs = stage2_images(img, boxes, prompts)
-    if save_dir:
-        _save(save_dir, case_id, s2_imgs)
-    req2, _ = build_stage2_request(img, stage1, prompts, model, s2_imgs)
+    try:
+        boxes = imaging.stage2_crop_boxes(stage1["bodies"], W, H)
+        s2_imgs = stage2_images(img, boxes, prompts)
+        if save_dir:
+            _save(save_dir, case_id, s2_imgs)
+        req2, _ = build_stage2_request(img, stage1, prompts, model, s2_imgs)
+    except Exception as e:  # noqa: BLE001 - keep stage-1 usage; message carries no path
+        return fail(f"stage2 build {type(e).__name__}: {e}", stage1=stage1)
     stage2, info = call_stage(client, req2)
     usage.append(info["usage"]); served.append(info["served_model"]); lat.append(info["latency_s"])
     print(f"  stage2 {info['latency_s']} s, served {info['served_model']}, stop {info['stop_reason']}")
@@ -602,8 +607,10 @@ def main(argv=None):
         try:
             img = load_case_image(os.path.join(a.images, aliases[cid] + ".png"), cid)
             rec = run_case(client, cid, img, prompts, a.model, a.save_images)
-        except (RuntimeError, ValueError) as e:
+        except (RuntimeError, ValueError) as e:  # our own messages: caseNN only
             rec = failed_record(cid, a.model, str(e))
+        except Exception as e:  # noqa: BLE001 - type name only, so no chart-number path leaks
+            rec = failed_record(cid, a.model, f"unexpected {type(e).__name__}")
         sub = a.out if rec["status"] == "ok" else os.path.join(a.out, "failed")
         with open(os.path.join(sub, cid + ".json"), "w", encoding="utf-8") as f:
             json.dump(rec, f, ensure_ascii=False, indent=1)

@@ -222,7 +222,7 @@ def test_stage1_images_in_fixed_order_and_masked():
     for i in imgs:
         assert imaging.fits_api(*i["image"].size)
     pano = imgs[0]["image"]
-    assert pano.size == (1155, 2576) or imaging.fits_api(*pano.size)
+    assert pano.size == (1154, 2576)  # floor of 1528 * 2576/3408; api_resized_size is 1155
     pw, ph = pano.size
     # 左下角（日期）在遮罩內：避開格線與刻度字取點
     assert pano.getpixel((int(0.15 * pw), int(0.98 * ph))) == (0, 0, 0)
@@ -388,3 +388,153 @@ def test_summarize_costs():
     assert s["failed"] == ["case02"]
     assert s["served_model_mismatch"] == ["case02"]
     assert s["mean_latency_s"] == pytest.approx((30.0 + 4.0) / 2)
+
+
+# ---------- paid path, exercised with a stub client (no network) ----------
+
+class _Obj:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+    def to_dict(self):
+        return {k: v for k, v in self.__dict__.items()}
+
+
+def _msg(stop_reason="end_turn", payload=None, stop_details=None, model="claude-opus-5-5"):
+    content = [_Obj(type="thinking", thinking="")]
+    if payload is not None:
+        content.append(_Obj(type="text", text=json.dumps(payload)))
+    return _Obj(model=model, stop_reason=stop_reason, stop_details=stop_details, content=content,
+                usage=_Obj(input_tokens=100, output_tokens=10))
+
+
+class _Stream:
+    def __init__(self, msg):
+        self.msg = msg
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get_final_message(self):
+        return self.msg
+
+
+class _FakeMessages:
+    def __init__(self, script):
+        self.script, self.calls = list(script), []
+
+    def stream(self, **req):
+        self.calls.append(req)
+        return _Stream(self.script.pop(0))
+
+
+def _s1_payload(n=8):
+    bodies = [{"index": i, "bbox": [200, 100 + i * 150, 400, 220 + i * 150]} for i in range(n)]
+    return {"bodies": bodies, "suggestedS1Index": min(6, n - 2), "numberingConfidence": "high",
+            "numberingEvidence": "e", "alternativeHypothesis": "a", "anteriorDirection": "left",
+            "qualitative": {}}
+
+
+def _s2_payload(s1):
+    out = []
+    for b in s1["bodies"]:
+        x0, y0, x1, y1 = b["bbox"]
+        out.append({"index": b["index"],
+                    "superior": {"anterior": _pt(x0 + 5, y0 + 2), "posterior": _pt(x1 - 5, y0 + 2)},
+                    "inferior": {"anterior": _pt(x0 + 5, y1 - 2), "posterior": _pt(x1 - 5, y1 - 2)},
+                    "uncertain": []})
+    return {"bodies": out}
+
+
+def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
+    import anthropic
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    aliases = {}
+    for k in range(1, 5):
+        Image.new("RGBA", (600, 1400), (128, 128, 128, 255)).save(img_dir / f"chart{k}.png")
+        aliases[f"case0{k}"] = f"chart{k}"
+    (tmp_path / "case_aliases.json").write_text(json.dumps({"aliases": aliases}), encoding="utf-8")
+
+    s1 = _s1_payload()
+    refusal = _Obj(type="refusal", category="cyber", explanation="x")
+    script = [
+        _msg(payload=s1), _msg(payload=_s2_payload(s1)),            # case01 ok
+        _msg(stop_reason="refusal", stop_details=refusal),           # case02 stage-1 refusal
+        _msg(payload=s1), _msg(stop_reason="max_tokens"),            # case03 stage-2 max_tokens
+        _msg(payload=_s1_payload(3)),                                # case04 stage-1 invalid
+    ]
+    fake = _FakeMessages(script)
+    monkeypatch.setattr(anthropic, "Anthropic", lambda api_key: _Obj(beta=_Obj(messages=fake)))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-not-a-key")
+    out = tmp_path / "run"
+    assert rts.main(["--images", str(img_dir), "--out", str(out)]) == 0
+    assert len(fake.calls) == 6 and fake.script == []
+    printed = capsys.readouterr().out
+    assert "test-not-a-key" not in printed and "chart" not in printed
+
+    ok = json.loads((out / "case01.json").read_text(encoding="utf-8"))
+    assert ok["status"] == "ok" and ok["needsManual"] == []
+    assert ok["labels"] == ["T12", "L1", "L2", "L3", "L4", "L5", "S1", "S2"]
+    assert ok["served_model"] == ["claude-opus-5-5"] * 2 and len(ok["usage"]) == 2
+    assert ok["bodies"][0]["sup"]["a"] == _pt(205, 102)
+    assert ok["bodies"][-1]["inf"] == {"a": None, "p": None}
+
+    f2 = json.loads((out / "failed" / "case02.json").read_text(encoding="utf-8"))
+    assert f2["error"] == "stage1 refusal" and f2["stop_details"]["category"] == "cyber"
+    assert len(f2["served_model"]) == 1
+    f3 = json.loads((out / "failed" / "case03.json").read_text(encoding="utf-8"))
+    assert f3["error"] == "stage2 max_tokens" and len(f3["served_model"]) == 2 and f3["stage1"] == s1
+    f4 = json.loads((out / "failed" / "case04.json").read_text(encoding="utf-8"))
+    assert f4["error"].startswith("stage1 invalid") and len(f4["served_model"]) == 1
+    assert not (out / "case02.json").exists()
+
+    summ = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summ["ok"] == ["case01"] and summ["failed"] == ["case02", "case03", "case04"]
+    assert summ["input_tokens"] == 600 and summ["served_model_mismatch"] == []
+
+    # every request has the agreed shape
+    for req in fake.calls:
+        assert req["betas"] == ["server-side-fallback-2026-07-01"] and req["fallbacks"] == "default"
+        assert "thinking" not in req and "tool_choice" not in req
+
+
+def test_main_without_key_exits_without_calling(tmp_path, monkeypatch):
+    import anthropic
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    (tmp_path / "case_aliases.json").write_text(json.dumps({"aliases": {"case01": "c"}}), encoding="utf-8")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: pytest.fail("client must not be built"))
+    rc = rts.main(["--images", str(img_dir), "--out", str(tmp_path / "o"),
+                   "--env", str(tmp_path / "none.env")])
+    assert rc == 2
+
+
+def test_zero_height_crop_fails_case_but_keeps_stage1_usage():
+    img = Image.new("RGB", (600, 1400), (128, 128, 128))
+    s1 = _s1_payload()
+    # upper [.,100,.,300], lower [.,160,.,360] -> junction y 230..230 after R5 normalization
+    s1["bodies"][0]["bbox"] = [200, 100, 400, 300]
+    s1["bodies"][1]["bbox"] = [200, 160, 400, 360]
+    assert rts.validate_stage1(s1, 600, 1400)["ok"]
+    fake = _FakeMessages([_msg(payload=s1)])
+    rec = rts.run_case(_Obj(beta=_Obj(messages=fake)), "case09", img, rts.load_prompts(), "claude-opus-5-5")
+    assert rec["status"] == "failed" and "zero width or height" in rec["error"]
+    assert len(fake.calls) == 1 and len(rec["usage"]) == 1
+
+
+def test_sdk_accepts_every_request_kwarg():
+    import inspect
+    import anthropic
+    client = anthropic.Anthropic(api_key="test-not-a-key")  # constructing sends nothing
+    img = Image.new("RGB", (600, 1400), (128, 128, 128))
+    p = rts.load_prompts()
+    req1 = rts.build_stage1_request(img, p, "claude-opus-5-5")
+    req2, _ = rts.build_stage2_request(img, _s1_payload(), p, "claude-opus-5-5")
+    sig = inspect.signature(client.beta.messages.stream)
+    sig.bind(**req1)
+    sig.bind(**req2)
