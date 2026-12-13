@@ -245,6 +245,24 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #          node tests/chrome_medsam_browser_smoke.mjs <chrome.exe> <onnx 資料夾> <png> <json> <參考答案.json> <暫存資料夾> [holdout.png]
 #          （參考答案：python tests/medsam_reference_points.py <png> <json> <decoder.pth> <參考答案.json>）
 
+# 1e. AI 輔助報告頁（2026-12，實驗功能）：用 Claude 看 1–2 張腰椎側位 X 光，先標每節椎體 4 角點，再產生電報體英文報告。
+#    直接用 Chrome 打開 spine-ai-report.html（不需要 Python）。流程：
+#    (1) 輸入自己的 Anthropic API Key（只存在這個分頁的記憶體，不提供「記住」，重新整理就要重填）。
+#    (2) 上傳 1–2 張影像，遮罩病歷號與日期區塊（遮罩後的影像才會送出）。
+#    (3) 兩階段標註：第一階段判斷節段命名與各節大致位置，第二階段在放大裁切圖上逐節標 4 角點。
+#    (4) 每張影像都必須由醫師核對節段命名（數到 S1／L5 是否正確），確認後才會產生報告；
+#        信心高低不能當成略過檢查的理由（評估時第一階段信心無法分辨命名錯誤）。
+#    (5) 可拖曳、新增角點；被拒絕的椎體會顯示紅色「需人工標點」；匯出 JSON（v2.3）與電報體英文報告。
+#    成本與表現（claude-opus-5-5，11 張調整集，排除 2 張）：每張約 54 秒、約 0.19 美元；
+#    節段命名 5/9 正確、角點誤差中位數 19.5 px、約 48% 的角點誤差 ≤ 25 px。關卡未達標，醫師於 2026-12-13 接受此做法，
+#    所以輸出一律是「草稿」，節段命名與每個角點都要人工看過。第二階段裁切範圍於最後一次評估後加寬，尚未重新量測。
+#    首次在醫院電腦使用前：先開 ai-report-probe.html 一次，確認顯示 401（代表該電腦連得到 API；用假 key，不會產生費用）。
+#    驗證：node --test tests/spine_ai_api_client.test.js tests/spine_ai_pipeline_core.test.js tests/spine_ai_report_core.test.js tests/spine_ai_rules_core.test.js tests/spine_ai_ui_core.test.js
+#          CDP_PORT=9242 node tests/chrome_ai_report_smoke.mjs <chrome.exe> <暫存資料夾>        （mock Claude，真滑鼠操作的端到端）
+#          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾>   （file:// 對 API 的 CORS 探測）
+#          python -m pytest tests/test_score_corners.py tests/test_html_blocks.py tests/test_llm_eval_imaging.py
+#    離線評估（含計分）見 llm_eval/README.md；設計與計畫見 docs/superpowers/specs/ 與 docs/superpowers/plans/。
+
 # 2. 重生 train/val split（從 Images/ 掃描配對）
 python regenerate_splits.py --group-regex '(?:^|/)(\d{8}|[CL]\d{5})[^/]*$'
 
@@ -353,6 +371,11 @@ Spine/
 │   ├── medsam_onnx_bench.html       # 瀏覽器 MedSAM 測速頁（可帶到醫院電腦）
 │   └── pkl-contour-editor.html      # 外部 mask → 終板輪廓點編輯器
 │
+├── AI 輔助報告（Claude）
+│   ├── spine-ai-report.html         # 單檔頁面：上傳、遮罩、兩階段標註、命名確認、拖曳修正、電報體報告、JSON v2.3
+│   ├── ai-report-probe.html         # 假 key 探測頁（顯示 401 代表該電腦連得到 API）
+│   └── llm_eval/                    # 離線評估：score_corners.py、run_two_stage.py、imaging.py、html_blocks.py、grid.py
+│
 ├── 部署
 │   ├── Dockerfile / docker-compose.yml   # Synology NAS 部署
 │   └── spine_inference_colab.ipynb       # Colab 推論 (Gradio)
@@ -416,6 +439,7 @@ Spine/
 
 | 版本 | 重點 | overall_mean |
 |------|------|--------------|
+| 實驗 (12-13) | spine-ai-report.html：Claude 兩階段角點標註 + 電報體報告（命名 5/9、@best 中位數 19.5 px，醫師接受但須人工核對） | — |
 | **生產 (06-11)** | baseline + fold3 ensemble + 全後處理鏈 | **97.6 px** |
 | 06-10 | 推論優化鏈：命名錨定 / TTA / DARK / reliability | 103.5 px |
 | V3.4 (06-06) | keep-aspect resize + aspect-fix v2 | 144 px |

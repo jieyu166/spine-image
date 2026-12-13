@@ -18,6 +18,17 @@ python llm_eval/score_corners.py --gt-dir Images/202611 --pred-dir llm_eval/base
     --aliases Images/case_aliases.json --exclude case04,case06
 ```
 
+兩階段評估（API 金鑰讀環境變數或 repo 根目錄 `.env`；每張約 54 秒、約 0.19 美元，11 張約 2 美元）：
+
+```
+pip install -r llm_eval/requirements.txt
+python llm_eval/run_two_stage.py --images Images/202611 --out llm_eval/runs/<name> --dry-run   # 只組請求，不呼叫 API
+python llm_eval/run_two_stage.py --images Images/202611 --out llm_eval/runs/<name>
+python llm_eval/score_corners.py --gt-dir Images/202611 --pred-dir llm_eval/runs/<name> \
+    --aliases Images/case_aliases.json --exclude case04,case06
+python -m pytest tests/test_score_corners.py tests/test_html_blocks.py tests/test_llm_eval_imaging.py
+```
+
 預測檔與輸出一律用 caseNN；計分器只在開啟 GT 時才透過對照表換成原檔名。
 
 ## 計分規則
