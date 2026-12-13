@@ -42,6 +42,8 @@ python llm_eval/score_corners.py --gt-dir Images/202611 --pred-dir llm_eval/base
 | 輪次 | 執行 | prompt 變更 | 節數 | @best 中位數 / P90 | coverage | 費用 | 每張延遲 |
 |---|---|---|---|---|---|---|---|
 | v1 | `runs/2026-12-13_opus55_high` | Task 2 原版；effort 兩階段都是 high | 4/9 | 19.2 / 74.7 px | 182/216（84.3%） | 2.24 美元 | 70.3 s |
-| r1 | `runs/2026-12-13_opus55_r1` | R12：第一階段每節加 `discBelow`、`ribAttached`、`shapeNote`。S1 定為由上往下第一節「下方椎間盤 fused_or_absent 且位於薦椎弧度」者；下方椎間盤為 normal 或 narrow 者不可能是 S1；第一個融合節上方的短或楔形椎體是 L5。第一階段 effort 改為 xhigh | （待填） | | | | |
+| r1 | `runs/2026-12-13_opus55_r1` | R12：第一階段每節加 `discBelow`、`ribAttached`、`shapeNote`。S1 定為由上往下第一節「下方椎間盤 fused_or_absent 且位於薦椎弧度」者；下方椎間盤為 normal 或 narrow 者不可能是 S1；第一個融合節上方的短或楔形椎體是 L5。第一階段 effort 改為 xhigh | 4/9（5 張失敗） | 19.0 / 55.2 px（只算 4 張成功的） | 86/216（39.8%） | 3.92 美元 | 157.2 s |
+
+r1：第一階段在 xhigh 下有 5/11（case03、05、07、10、11）用完 `max_tokens=16000`，這幾張無效，所以 r1 不能當成對 prompt 的判定。成功的 6 張中：case08 由 shift −1 改正為 0，case06（排除）仍是 −1，case01、02、04、09 維持 0。
 
 v1 失敗型態：5/11 把 L5 當成 S1（shift −1），1/11 反方向錯一節。case03 的第一階段 bbox 偏前約 200 px，裁切圖沒有涵蓋後壁，所有後角都是 null。
