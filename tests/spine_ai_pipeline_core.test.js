@@ -399,3 +399,34 @@ test('pipeline-prompts：prompt 含必要指示', () => {
   }
   assert.ok(!/<\/script/i.test(JSON.stringify(p)));
 });
+
+test('toV23Export：有 null 角點時 caseFlags.annotationComplete 為 false', () => {
+  const bodies = bodiesForLevels(9);
+  const complete = plain(C.toV23Export(C.toLevels(bodies, C.assignLabels(9, 8, 'S1')), null,
+    { model: 'm', physicianReviewed: false }));
+  assert.deepEqual(complete.caseFlags, { hasImplant: false, implantNote: '', annotationComplete: true, truncatedReason: null });
+  bodies[5].inf.p = null;
+  const partial = plain(C.toV23Export(C.toLevels(bodies, C.assignLabels(9, 8, 'S1')), null,
+    { model: 'm', physicianReviewed: false }));
+  assert.equal(partial.caseFlags.annotationComplete, false);
+  assert.equal(partial.caseFlags.truncatedReason, 'other');
+  assert.equal(partial.vertebrae.find(v => v.name === 'L3').points.posteriorInferior, null);
+});
+
+test('toV23Export 輸出可被 spinal-annotation-web.html 匯入（7 節，自動補中點）', () => {
+  const { loadHtmlScript } = require('./html_script_harness');
+  const editor = loadHtmlScript(path.join(__dirname, '..', 'spinal-annotation-web.html'));
+  editor.initialize();
+  editor.evaluate(`commitLoadedImage(
+    { width: 800, height: 1000, naturalWidth: 800, naturalHeight: 1000 },
+    { name: 'case.png', size: 1234, lastModified: 42 },
+    'abc123'
+  )`);
+  const levels = C.toLevels(bodiesForLevels(9), C.assignLabels(9, 8, 'S1'));
+  editor.context.__exp = plain(C.toV23Export(levels,
+    { filename: 'case.png', width: 800, height: 1000, sha256: 'abc123' },
+    { model: 'claude-opus-5-5', physicianReviewed: false }));
+  assert.equal(editor.evaluate("importAnnotationJson(__exp, { jsonFilename: 'case.json', silent: true })"), true);
+  assert.deepEqual(editor.snapshot('vertebrae.map(v => v.name)'), ['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1']);
+  assert.deepEqual(editor.snapshot("vertebrae.find(v => v.name === 'L3').points.length"), 6);
+});
