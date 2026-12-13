@@ -96,7 +96,7 @@
 
 | 所見 | 量法 | 門檻與輸出 | 依據 |
 |---|---|---|---|
-| 頸椎前凸 | C2 下終板與「最下可見椎體」下終板的夾角（Cobb，前凸為正）。C7 下終板可見時就是 C2–C7；被肩膀擋住時用 C2 到最下可見節，門檻相同 | < 10°：`Loss of lordosis of spine.`；≤ −10°：`Reversal of lordosis of spine.` | 醫師核定。文獻沒有 straightening 門檻；無症狀成人平均 0–14°，SD 約 12°。醫師實際報告在有 *Below Cn 註記時仍會寫曲度 |
+| 頸椎前凸 | C2 下終板與「最下可見椎體」下終板的夾角（Cobb，前凸為正）。C7 下終板可見時就是 C2–C7；被肩膀擋住時用 C2 到最下可見節，門檻相同。兩張模式用 extension 那張量（醫師 2026-12-13 核定），flexion 不量曲度 | < 10°：`Loss of lordosis of spine.`；≤ −10°：`Reversal of lordosis of spine.` | 醫師核定。文獻沒有 straightening 門檻；無症狀成人平均 0–14°，SD 約 12°。醫師實際報告在有 *Below Cn 註記時仍會寫曲度 |
 | 靜態滑脫 | 沿用腰椎的後緣軸向投影法，以下節上終板寬的 % 表示 | 前滑脫 ≥ 10%：`Grade I spondylolisthesis of {C3/4}.`；後滑脫 ≥ 10%：`Mild retrolisthesis of {C3/4}.` | 醫師核定。文獻用 > 2 mm，以頸椎椎體前後徑約 15 mm 換算約 13%（推論） |
 | 椎間盤狹窄 | 每節椎間高度（前、後緣平均），和 C2/3–C4/5 中最高的那節比較 | < 0.75 × 最高節：判為狹窄。最高節本身不判；C2/3–C4/5 都量不到時，該張不判狹窄並列入未涵蓋清單 | 醫師核定。可避免連續多節狹窄（例如 C5/6/7）時，相鄰平均被拉低而漏判；邏輯類似腰椎「L4/5 應最大」 |
 | 壓迫變形 | C3–C7 的前高 ÷ 後高（Genant 精神）；C2 不判 | < 0.8：`Suspect mild {C5} collapse.`；< 0.75：`Mild {C5} collapse.` | 醫師核定。Genant 只驗證於胸腰椎；句型照醫師慣用的 collapse |

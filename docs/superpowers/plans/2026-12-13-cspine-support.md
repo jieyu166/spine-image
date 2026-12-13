@@ -161,7 +161,7 @@
     9. atlantoaxial：`true` → `The atlantoaxial distance is within normal limit.`；`false` → `Suspect widening of the atlantoaxial distance.`；`'unclear'` → 不輸出
     10. retropharyngeal：`false` → `No widening of retropharyngeal and retrotracheal space.`；`true` → `Suspect widening of retropharyngeal and retrotracheal space.`；`'unclear'` → 不輸出
     11. `Intimal calcification of aorta.`，再接 otherIncidental（去頭尾空白、補句點）。沒有空行。
-  - **Unremarkable 條件**：以下全部成立才輸出。(a) fullyEvaluated：每張的 needsManual、reviewLevels、reviewSegments 都是空的，`narrowingBaseline` 不是 null，每個非 fixed 的 existingSegment 都有幾何；單張時 `lordosis` 不是 null；動態時 `dyn.allMeasurable`。(b) 沒有任何所見：沒有陽性 hypermobility、滑脫、largeSlips、collapse、hardware、OPLL／ankylosis present、DISH；boneDensity 為 normal；沒有狹窄、沒有曲度所見；spondylosis、uncovertebral、facetArthrosis、aorticCalcification 都是 false；otherIncidental 為空；atlantoaxialNormal 不是 false；retropharyngealWidened 不是 true。
+  - **Unremarkable 條件**：以下全部成立才輸出。(a) fullyEvaluated：每張的 needsManual、reviewLevels、reviewSegments 都是空的，`narrowingBaseline` 不是 null，每個非 fixed 的 existingSegment 都有幾何；單張時 `lordosis` 不是 null；動態時 `dyn.allMeasurable` 且 extension 的 `lordosis` 不是 null。(b) 沒有任何所見：沒有陽性 hypermobility、滑脫、largeSlips、collapse、hardware、OPLL／ankylosis present、DISH；boneDensity 為 normal；沒有狹窄、沒有曲度所見；spondylosis、uncovertebral、facetArthrosis、aorticCalcification 都是 false；otherIncidental 為空；atlantoaxialNormal 不是 false；retropharyngealWidened 不是 true。
 
 - [ ] **Step 1：寫失敗測試**（`analyzeCervical` 用合成矩形堆疊；`buildCervicalReport` 用手寫的 CAnalysis／CDyn 物件；句子逐字比對）
   - `bodyChain`／`segmentChain` 的五個例子如上。
@@ -180,7 +180,7 @@
     Intimal calcification of aorta.
     Bilateral apical pleural fibrotic changes.
     ```
-  - 動態：沒有陽性、`allMeasurable` → 第一行 `No obvious hypermobility.`；C3/4 前滑只在 flexion → `Grade I spondylolisthesis of C3/4 during flexion.`；C4/5 後滑只在 extension → `Mild retrolisthesis of C4/5 during extension.`；C5/6 兩張都前滑 → `Grade I spondylolisthesis of C5/6.`；陽性 → 第一行 `Mild C4/5 hypermobility, angle change about 22 degree.`，而且沒有 `No obvious hypermobility.`；`allMeasurable:false` 且沒有陽性 → 兩句都沒有。動態不輸出曲度句。
+  - 動態：沒有陽性、`allMeasurable` → 第一行 `No obvious hypermobility.`；C3/4 前滑只在 flexion → `Grade I spondylolisthesis of C3/4 during flexion.`；C4/5 後滑只在 extension → `Mild retrolisthesis of C4/5 during extension.`；C5/6 兩張都前滑 → `Grade I spondylolisthesis of C5/6.`；陽性 → 第一行 `Mild C4/5 hypermobility, angle change about 22 degree.`，而且沒有 `No obvious hypermobility.`；`allMeasurable:false` 且沒有陽性 → 兩句都沒有。動態的曲度句只用 extension 那張的 lordosis（同單張門檻，醫師 2026-12-13 核定）：extension 為 5° → 輸出 `Loss of lordosis of spine.`；flexion 的曲度永遠不輸出（測試：flexion −20°、extension 15° → 沒有曲度句）。
   - 句型：reversal → `Reversal of lordosis of spine.`；osteoporotic；只有 uncovertebral；只有 facet → 沒有任何含 `facet` 的行；hardware＋OPLL＋ankylosis＋DISH 依序為 `Status post anterior fixation of C4/5/6.`、`Suspect ossification of posterior longitudinal ligament (OPLL) at C4/5/6 level.`、`C5/6 ankylosis/fusion suspected.`、`Suspect diffuse idiopathic skeletal hyperostosis (DISH).`；atlantoaxial false 與 retro true 的兩句；兩者為 `'unclear'` 時沒有這兩類句子；不連續狹窄 → `Degenerative disc disease with C3/4, C5/6 disc space narrowing.`；largeSlips C4/5 → 沒有含 `C4/5` 的滑脫句。
   - Unremarkable：全部正常、T1 可見、fullyEvaluated → 輸出完全等於 `Unremarkable bony structure.\nThe atlantoaxial distance is within normal limit.\nNo widening of retropharyngeal and retrotracheal space.`；動態時前面多一行 `No obvious hypermobility.`。T1 不可見（belowNote `'C6'`）而其他都正常 → `Unremarkable bony structure.`、`*Below C6 couldn't be evaluated at lateral view.`、atlantoaxial 句、retro 句四行（`*Below` 不擋 Unremarkable）；atlantoaxial 為 `'unclear'` → 仍輸出 Unremarkable，但沒有 atlantoaxial 句（未涵蓋清單會列出）。**Review Focus 5**：同樣條件下，needsManual `['C4']`、`narrowingBaseline:null`、reviewSegments `['C3/4']`、existingSegment 沒有幾何，四種情況各自都不輸出 `Unremarkable bony structure.`；只有 facetArthrosis true 時也不輸出。
   - 所有測試輸出都不符合 `/L-S Spine|mm\b|%/`。
@@ -248,7 +248,7 @@
     - `${who}：未評估的椎間節段 ${list}`（非 fixed 的 existingSegments 中沒有幾何者）
     - 單張：`${who}：無法量測 C2 到最下可見椎體的下終板，未評估曲度`
     - `${who}：${seg} 前滑脫超過 25%，沒有核定句型，未寫入報告`／`後滑脫超過 25%`
-    - 動態：`${seg}：滑脫只在 ${ROLE} 量得到；${ROLE} 同節段無法量測`；`hypermobility 無法判讀的節段：${list}`；固定一行 `兩張模式不評估曲度（flexion／extension 會改變曲度），需要時請自行判讀`（spec 沒有定義兩張模式的曲度；這一行會讓動態模式的閘門維持黃色）
+    - 動態：`${seg}：滑脫只在 ${ROLE} 量得到；${ROLE} 同節段無法量測`；`hypermobility 無法判讀的節段：${list}`；extension 的 lordosis 為 null 時一行 `曲度未評估（extension 影像的 C2 或最下可見節終板缺點）`（動態曲度用 extension，見 spec §5.4）
     - 定性：`C1-2（atlantoaxial）距離：模型判斷不清楚，未寫入報告`；`咽後／氣管後軟組織：模型判斷不清楚，未寫入報告`；`facet joint arthrosis（無 uncovertebral 肥厚）：沒有核定句型，未寫入報告`；`OPLL：模型未提供節段，未寫入報告`；`ankylosis：模型未提供節段，未寫入報告`
   - `composeReport({mode, images, region = 'L'})`：C 分支依序呼叫 `toLevels(...,'C')` → `computeNeedsManual(...,'C')` → `cervicalQualitativeToLevels` → `analyzeCervical({mode: im.role, fixedLevels, needsManual})` → （動態）`cervicalDynamic` → `mergeQualitativeCervical` → `buildCervicalReport` → `uncheckedLinesCervical`。回傳形狀同腰椎 `{text, analyses, needsManual, unchecked}`。
   - `buildExport(im, exportDate, region = 'L')`：C 用 `toLevels(...,'C')`、`toV23Export(...,'C')`，`hasImplant`／`implantNote` 取自頸椎 hardware。
@@ -342,7 +342,7 @@
 - Modify: `README.md`（`## 快速開始` 的 AI 報告頁步驟加「先選部位」；`## 專案結構` 加 Task 1–8 的新測試檔；`## 版本歷史` 加一行；AI 報告頁的說明加頸椎小節）
 - Modify: `llm_eval/README.md`
 
-- [ ] **Step 1：** README 頸椎小節寫明：兩張模式不評估曲度（flexion／extension 本身會改變曲度）；最下節被肩膀擋住時的處理與 `*Below Cn`；只有 facet 沒有 uncovertebral、滑脫超過 25%、unclear 項目都只列在未涵蓋清單；門檻表（照 Global Constraints）；頸椎提示詞第一版的評估狀態（Task 8 的數字，或「待醫師核准費用」）。不寫任何影像 ID。
+- [ ] **Step 1：** README 頸椎小節寫明：兩張模式的曲度用 extension 那張量；最下節被肩膀擋住時的處理與 `*Below Cn`；只有 facet 沒有 uncovertebral、滑脫超過 25%、unclear 項目都只列在未涵蓋清單；門檻表（照 Global Constraints）；頸椎提示詞第一版的評估狀態（Task 8 的數字，或「待醫師核准費用」）。不寫任何影像 ID。
 - [ ] **Step 2：完整回歸。** 跑 **R**、`python -m pytest tests/test_llm_eval_cspine.py -q`、兩個 Chrome smoke，全部 PASS。
 - [ ] **Step 3：個資檢查。** 讀 `Images/case_aliases.json` 與 `Images/cspine_aliases.json` 的所有值（取 basename），對 `git ls-files` 與暫存區的所有檔案（含 `docs/`）做字串比對，預期零命中。
 - [ ] **Step 4：** Commit `docs: cervical support usage and evaluation status`。
