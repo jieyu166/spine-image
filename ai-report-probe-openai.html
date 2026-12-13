@@ -16,7 +16,7 @@
 
 <section id="fakeSection">
   <h2>1. 假 key 探針（自動執行，免費）</h2>
-  <p>以無效金鑰（sk-invalid-probe）送出最小請求。顯示 401 代表瀏覽器讀得到 api.openai.com 的錯誤回應；顯示「CORS 或網路錯誤」代表讀不到（2026-12-13 實測：OpenAI 的 401 回應沒有帶 CORS 標頭，所以這裡讀不到，不一定代表真 key 也不行，請用第 2 部分確認）。</p>
+  <p>以無效金鑰（sk-invalid-probe）送出最小請求。顯示 401 代表瀏覽器讀得到 api.openai.com 的錯誤回應；顯示「CORS 或網路錯誤」是已知現象：OpenAI 的錯誤回應（包括這個 401）沒有帶 CORS 標頭，瀏覽器讀不到。只要不是「SDK 載入失敗」，就代表 SDK 載入正常、請求有送出；成功的回應讀不讀得到，請用第 2 部分確認（2026-12-13 已確認讀得到）。</p>
   <pre id="result">執行中…</pre>
 </section>
 
@@ -52,7 +52,7 @@ function loadSdk() {
 function redact(s, key) {
   let out = String(s == null ? '' : s);
   if (typeof key === 'string' && key.length >= 4) out = out.split(key).join('[已遮蔽]');
-  return out.replace(/sk-[A-Za-z0-9_\-*.]*/g, '[已遮蔽]');
+  return out.replace(/\bsk-[A-Za-z0-9_\-*]*/g, '[已遮蔽]');
 }
 
 // ---------- 1. 假 key 探針 ----------

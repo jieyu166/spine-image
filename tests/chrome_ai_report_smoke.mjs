@@ -7,6 +7,8 @@
 //      → 一節缺角點時複製鈕旁列出未評估節段、閘門不為綠色（I4）；換影像時手動修改的報告要詢問（確定清除／取消保留但不能複製，C1）；
 //      連點開始鈕只送出一次（I1）。
 //   B. 兩張：flexion＋extension，一節角度差 ≥ 12° → hypermobility；兩張都確認後才有報告，第一行 L-S Spine (Flex.+Ext.):
+//   G. GPT-6.3 Astra（mock OpenAI Responses API）：選 GPT 才顯示 OpenAI key 欄；請求形狀（input_image original、strict、high、store:false）；
+//      送出影像的遮罩區仍為黑色；完整跑完並產生報告；匯出 servedModels 為 gpt-6.3-astra；帶日期的 id 不顯示備援；Connection error 的訊息。
 //
 // 用法：node tests/chrome_ai_report_smoke.mjs <chrome.exe> <work-dir>      （CDP_PORT 可指定埠，預設 9242）
 // 結果寫到 <work-dir>/ai_report_smoke_result.json。
@@ -111,15 +113,30 @@ function installMock(S, variantsKey, servedSuffix) {
   window.__calls = [];
   window.__pixel = [];
   window.__pixel2 = [];
-  const msg = (req, obj) => ({ content: [{ type: 'text', text: JSON.stringify(obj) }], stop_reason: 'end_turn',
-    usage: { input_tokens: 1000, output_tokens: 500 }, model: req.model + (servedSuffix || '') });
+  // 依 provider 回應：Anthropic Message，或 OpenAI Response（不帶 output_text 便利屬性，走頁面的退回解析）
+  const msg = (req, obj, meta) => (meta.provider === 'openai'
+    ? { id: 'resp_mock', object: 'response', status: 'completed', model: req.model + (servedSuffix || ''),
+      output: [{ type: 'reasoning', summary: [] }, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: JSON.stringify(obj) }] }],
+      usage: { input_tokens: 1000, output_tokens: 500, output_tokens_details: { reasoning_tokens: 200 } } }
+    : { content: [{ type: 'text', text: JSON.stringify(obj) }], stop_reason: 'end_turn',
+      usage: { input_tokens: 1000, output_tokens: 500 }, model: req.model + (servedSuffix || '') });
+  // OpenAI 請求（input／input_image 的 data URL）換成與 Anthropic 相同的區塊形狀，後面的像素檢查共用
+  const blocksOf = req => (req.input
+    ? req.input[0].content.map(b => (b.type === 'input_image'
+      ? { type: 'image', detail: b.detail, source: { type: 'base64', data: b.image_url.slice(b.image_url.indexOf(',') + 1) } }
+      : b.type === 'input_text' ? { type: 'text', text: b.text } : b))
+    : req.messages[0].content);
   window.__SPINE_AI_MOCK__ = {
     async respond(req, meta) {
       const v = variants[meta.imageIndex];
-      const content = req.messages[0].content;
+      const content = blocksOf(req);
       const imgs = content.filter(b => b.type === 'image');
-      window.__calls.push({ stage: meta.stage, imageIndex: meta.imageIndex, role: meta.role, model: req.model,
-        max_tokens: req.max_tokens, blocks: content.map(b => b.type), nImages: imgs.length });
+      window.__calls.push({ stage: meta.stage, imageIndex: meta.imageIndex, role: meta.role, model: req.model, provider: meta.provider,
+        max_tokens: req.input ? req.max_output_tokens : req.max_tokens, blocks: content.map(b => b.type), nImages: imgs.length,
+        details: imgs.map(b => b.detail || null), store: req.store, effort: req.input ? req.reasoning?.effort : req.output_config?.effort,
+        strict: req.text?.format?.strict ?? null, strictRequiredOk: req.text ? JSON.stringify(req.text.format.schema.required) === JSON.stringify(Object.keys(req.text.format.schema.properties)) : null,
+        hasInstructions: typeof req.instructions === 'string' && req.instructions.length > 0,
+        extraKeys: Object.keys(req).filter(k => ['temperature', 'betas', 'fallbacks', 'output_config', 'messages'].includes(k) && req.input) });
       const bodies = [];
       for (let i = 0; i < v.bodyCount; i++) bodies.push({ i, c: H.corners(v, i) });
       if (meta.stage === 'stage1') {
@@ -156,7 +173,7 @@ function installMock(S, variantsKey, servedSuffix) {
           qualitative: { spondylosis: true, facetArthrosis: 'none', baastrup: false, boneDensity: 'normal',
             degenerativeEndplateChange: false, hardware: hw, vertebroplastyBodyIndices: [], aorticCalcification: false,
             otherIncidental: [] },
-        });
+        }, meta);
       }
       // 第 2 階段：每張 crop 與燒入文字區的交集（原圖座標）換算到 crop 像素，必須已塗黑
       {
@@ -181,7 +198,7 @@ function installMock(S, variantsKey, servedSuffix) {
       return msg(req, { bodies: bodies.map(b => ({ index: b.i,
         superior: { anterior: { ...b.c.AS }, posterior: { ...b.c.PS } },
         inferior: b.i === last ? { anterior: null, posterior: null } : { anterior: { ...b.c.AI }, posterior: { ...b.c.PI } },
-        uncertain: [] })) });
+        uncertain: [] })) }, meta);
     },
   };
   return true;
@@ -888,6 +905,79 @@ try {
   await click('modeDynamic');
   const qs10 = await snap();
   check('R10 新增進行中切換模式：新增狀態清除、原影像沒有殘留未完成節段（節數回到新增前）', qs10.adding === null && qs10.images.every(i => !(i.bodies || []).length || (i.bodies.length === nB11 && i.bodies.every(b => !b.added || (b.sup.a && b.sup.p && b.inf.a && b.inf.p)))), { adding: qs10.adding, n: qs10.images.map(i => (i.bodies || []).length), nB11 });
+
+  // ================= G. GPT-6.3 Astra（mock OpenAI）=================
+  const GPT = 'gpt-6.3-astra';
+  const selModel = id => evaluate(`(() => { const m = document.getElementById('modelSelect'); m.value = ${JSON.stringify(id)};
+    m.dispatchEvent(new Event('change', { bubbles: true })); return m.value; })()`);
+  const progressText = () => evaluate(`document.getElementById('progressList').textContent`);
+  await open('');
+  await inject(['single']);
+  const g0 = await snap();
+  check('G1a 預設 Claude：只顯示 Anthropic key 欄', g0.keyRows.anthropic && !g0.keyRows.openai, g0.keyRows);
+  const optList = await evaluate(`[...document.getElementById('modelSelect').options].map(o => o.value + '|' + o.textContent)`);
+  check('G1b 模型下拉第三個選項為 GPT-6.3 Astra（OpenAI）', optList.length === 3 && optList[2] === `${GPT}|GPT-6.3 Astra（OpenAI）`, optList);
+  // 假 key（mock 不會用到），只檢查兩欄各自保留、snapshot 不帶出
+  await evaluate(`document.getElementById('apiKey').value = 'sk-ant-smoke-fake-a'; true`);
+  await selModel(GPT);
+  const g1 = await snap();
+  check('G1c 選 GPT：顯示 OpenAI key 欄、隱藏 Anthropic key 欄', g1.keyRows.openai && !g1.keyRows.anthropic, g1.keyRows);
+  await evaluate(`document.getElementById('openaiKey').value = 'sk-proj-smoke-fake-o'; true`);
+  await selModel('claude-opus-5-5');
+  const g1b = await snap();
+  await selModel(GPT);
+  const kept = await evaluate(`document.getElementById('apiKey').value === 'sk-ant-smoke-fake-a' && document.getElementById('openaiKey').value === 'sk-proj-smoke-fake-o'`);
+  check('G1d 切回 Claude 時欄位跟著換；來回切換兩個 key 欄互不覆蓋', g1b.keyRows.anthropic && !g1b.keyRows.openai && kept, g1b.keyRows);
+  check('G1e snapshot 不含任何 key', !JSON.stringify(await snap()).includes('sk-'), 'snapshot');
+  await setFile('fileNeutral', 0, 'case_gpt.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'gpt image loaded');
+  await click('startBtn');
+  const gDone = await waitDone(1);
+  const gCalls = await evaluate('window.__calls');
+  check('G2 兩階段都走 OpenAI（responses.create），模型 gpt-6.3-astra', gCalls.length === 2 && gCalls[0].stage === 'stage1' && gCalls[1].stage === 'stage2'
+    && gCalls.every(c => c.provider === 'openai' && c.model === GPT) && gDone.runModel === GPT, gCalls);
+  check('G3 max_output_tokens 第 1 階段 48000、第 2 階段 24000（含推理 token，多 50%）', gCalls[0].max_tokens === 48000 && gCalls[1].max_tokens === 24000, gCalls.map(c => c.max_tokens));
+  check('G4 reasoning high、store:false、strict schema（required 列全部屬性）、有 instructions、沒有 Anthropic 專用參數',
+    gCalls.every(c => c.effort === 'high' && c.store === false && c.strict === true && c.strictRequiredOk && c.hasInstructions && c.extraKeys.length === 0), gCalls);
+  check('G5 第 1 階段 3 張影像在前、文字在後；第 2 階段 9 張；全部 detail original',
+    JSON.stringify(gCalls[0].blocks) === JSON.stringify(['image', 'image', 'image', 'text']) && gCalls[1].nImages === 9
+    && gCalls.every(c => c.details.length === c.nImages && c.details.every(d => d === 'original')), gCalls);
+  const gpx = (await evaluate('window.__pixel'))[0];
+  check('G6 送給 GPT 的影像：燒入文字區已塗黑（全景上下、腰薦、胸腰），椎體區仍有內容',
+    [gpx.panoramaTop, gpx.panoramaBottom, gpx.lumbosacralBottom, gpx.thoracolumbarTop].every(r => r.gray === 0 && r.total > 100) && gpx.panoramaBodies.gray > 0, gpx);
+  const gpx2 = await evaluate('window.__pixel2');
+  check('G7 送給 GPT 的第 2 階段 crop 重疊區也已塗黑', gpx2.length > 0 && gpx2.every(c => c.gray === 0), gpx2.filter(c => c.gray !== 0));
+  const gProg = await progressText();
+  check('G8 進度區記錄要求模型 gpt-6.3-astra、token 數，沒有備援提示', gProg.includes(`要求模型 ${GPT}`) && gProg.includes('1,000') && !gProg.includes('備援'), gProg);
+  await click('confirmBtn');
+  const gConf = await snap();
+  check('G9 確認節數後產生報告（第一行 L-S Spine (Lat.):）、可匯出', firstLine(gConf.reportText) === 'L-S Spine (Lat.):' && gConf.exportEnabled, gConf.reportText);
+  await click('exportBtn');
+  const gExp = await lastExport();
+  check('G10 匯出 servedModels 為 gpt-6.3-astra、method 為 GPT two-stage (gpt-6.3-astra)',
+    JSON.stringify(gExp.annotationReview.servedModels) === JSON.stringify([GPT]) && gExp.annotationReview.method === `GPT two-stage (${GPT})`, gExp.annotationReview);
+  check('G11 匯出 JSON 不含 key', !JSON.stringify(gExp).includes('sk-'), 'export');
+
+  // 帶日期後綴的 servedModel：是同一個模型，不顯示備援
+  await open('');
+  await inject(['single'], '-2026-12-11');
+  await selModel(GPT);
+  await setFile('fileNeutral', 0, 'case_gpt2.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'gpt image 2 loaded');
+  await click('startBtn');
+  const gDated = await waitDone(1);
+  const gProg2 = await progressText();
+  check('G12 OpenAI 回 gpt-6.3-astra-2026-12-11：不判為備援模型', gDated.images[0].otherServedModels.length === 0 && !gProg2.includes('備援')
+    && gDated.images[0].calls.every(c => c.model === `${GPT}-2026-12-11`), { other: gDated.images[0].otherServedModels, gProg2 });
+
+  // 錯誤回應讀不到（實測：CORS）：SDK 只拋 Connection error → 固定一句中文
+  await evaluate(`window.__SPINE_AI_MOCK__.respond = async () => { throw Object.assign(new Error('Connection error.'), { name: 'APIConnectionError' }); }; true`);
+  await click('startBtn');
+  const gFail = await poll(async () => { const s = await snap(); return !s.running && s.images[0].status === 'failed' ? s : null; }, 20000, 'gpt failure');
+  const gProg3 = await progressText();
+  check('G13 Connection error 顯示「無法讀取 OpenAI 的回應…請到 OpenAI 後台查看」，且有「重試這張」',
+    gFail.images[0].error.kind === 'network' && /^無法讀取 OpenAI 的回應。/.test(gFail.images[0].error.userMessage)
+    && gFail.images[0].error.userMessage.includes('OpenAI 後台') && gProg3.includes('無法讀取 OpenAI 的回應') && gProg3.includes('重試這張'), gFail.images[0].error);
 
   check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);

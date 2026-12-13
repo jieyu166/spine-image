@@ -247,7 +247,14 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 
 # 1e. AI 輔助報告頁（2026-12，實驗功能）：用 Claude 看 1–2 張腰椎側位 X 光，先標每節椎體 4 角點，再產生電報體英文報告。
 #    直接用 Chrome 打開 spine-ai-report.html（不需要 Python）。流程：
-#    (1) 輸入自己的 Anthropic API Key（只存在這個分頁的記憶體，不提供「記住」，重新整理就要重填）。
+#    (1) 選模型（Claude Opus 5.5 預設、Claude Sonnet 5.5，或 GPT-6.3 Astra（OpenAI）），輸入對應的 API Key：
+#        選 Claude 顯示 Anthropic API Key 欄，選 GPT 顯示另一個 OpenAI API Key 欄；兩欄各自保留、切換模型不互相覆蓋，
+#        都只存在這個分頁的記憶體（不提供「記住」，重新整理就要重填），錯誤訊息一律遮蔽 key。
+#        GPT-6.3 Astra 是醫師每次自己選的另一個選項：沒有經過本專案評估（下方的成本與表現數字都是 Claude 的），
+#        提示詞與 schema 是為 Claude 調的。價格：輸入每百萬 token 8 美元、輸出（含推理 token）每百萬 token 40 美元。
+#        送 OpenAI 的是同一批遮罩後影像（detail: original，不讓 OpenAI 縮圖）、store: false（不把這次請求存成可再取用的 response 物件）、失敗不自動重試。
+#        限制：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器讀不到；key 無效、專案未開通 gpt-6.3-astra、額度不足或斷網，
+#        頁面都只能顯示同一句「無法讀取 OpenAI 的回應…」，詳細原因只能到 OpenAI 後台（platform.openai.com 的 Usage／Logs）查。
 #    (2) 上傳 1–2 張影像（也可在頁面按 Ctrl+V 貼上截圖，或按各欄的「從剪貼簿貼上」），遮罩病歷號與日期區塊（遮罩後的影像才會送出）。
 #    (3) 兩階段標註：第一階段判斷節段命名與各節大致位置，第二階段在放大裁切圖上逐節標 4 角點。
 #    (4) 每張影像都必須由醫師核對節段命名（數到 S1／L5 是否正確），確認後才會產生報告；
@@ -260,19 +267,19 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #    兩者相同 13 行、只出現在 AI 角點報告 13 行、只出現在醫師角點報告 40 行。這次比對的節段命名是用已知答案校正過的，
 #    而且是在最新一次裁切範圍調整之前跑的（實際使用時節段命名也可能出錯）。所以報告只是草稿，每一行所見都必須由醫師自行核對。
 #    首次在醫院電腦使用前：先開 ai-report-probe.html 一次，確認顯示 401（代表該電腦連得到 API；用假 key，不會產生費用）。
-#    OpenAI 連線測試（評估中，GPT 選項尚未加入報告頁）：ai-report-probe-openai.html 分兩部分。
-#      第 1 部分自動用假 key 探測（免費）。2026-12-13 實測顯示「CORS 或網路錯誤」：OpenAI 的 401 回應沒有 CORS 標頭，瀏覽器讀不到，
-#      這不代表成功的回應也讀不到。
+#    要用 GPT-6.3 Astra 的醫院電腦，另外開 ai-report-probe-openai.html 一次。它分兩部分：
+#      第 1 部分自動用假 key 探測（免費）。正常結果是「CORS 或網路錯誤」：OpenAI 的 401 回應沒有 CORS 標頭，瀏覽器讀不到（已知現象）；
+#      若顯示「SDK 載入失敗」，代表連不到 cdn.jsdelivr.net。
 #      第 2 部分「真 key 最小測試」要醫師自己貼 OpenAI key，按「送出最小測試」（gpt-6.3-astra、一句英文、最多 64 tokens、
 #      store: false、不重試、不送影像；會產生真實費用，低於 0.01 美元；只在自己的電腦上用，key 送出後就清空、不會儲存）。
-#      結果代表：「成功」＝瀏覽器讀得到 OpenAI 的成功回應，GPT 選項可行（但錯誤回應仍讀不到，錯誤只能顯示成連線錯誤）；
+#      結果代表：「成功」＝瀏覽器讀得到 OpenAI 的成功回應，GPT 選項可行（2026-12-13 醫師已在自己電腦確認；但錯誤回應仍讀不到）；
 #      「被 CORS 擋」＝瀏覽器連成功回應都讀不到，頁面直接呼叫 OpenAI 不可行；「OpenAI 回錯誤」＝讀得到錯誤內容
 #      （例如 404 model_not_found 代表這把 key 的專案未啟用 gpt-6.3-astra）。
 #    驗證：node --test tests/spine_ai_api_client.test.js tests/spine_ai_pipeline_core.test.js tests/spine_ai_report_core.test.js tests/spine_ai_rules_core.test.js tests/spine_ai_ui_core.test.js
 #          CDP_PORT=9242 node tests/chrome_ai_report_smoke.mjs <chrome.exe> <暫存資料夾>        （mock Claude，真滑鼠操作的端到端）
 #          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾>   （file:// 對 API 的 CORS 探測）
 #          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾> ai-report-probe-openai.html
-#            （OpenAI 版：只用假 key；也檢查真 key 區塊存在、假 key 按下後分類為「被 CORS 擋」或「OpenAI 回錯誤」）
+#            （OpenAI 版：只用假 key，預期 cors-or-network；也檢查真 key 區塊存在、假 key 按下後分類為「被 CORS 擋」或「OpenAI 回錯誤」）
 #          python -m pytest tests/test_score_corners.py tests/test_html_blocks.py tests/test_llm_eval_imaging.py
 #    離線評估（含計分）見 llm_eval/README.md；設計與計畫見 docs/superpowers/specs/ 與 docs/superpowers/plans/。
 
@@ -353,7 +360,7 @@ python api_server_vertebra.py   # http://localhost:8001
 | `pipeline-core` | API 縮圖尺寸、裁切範圍、回傳驗證、命名、v2.3 匯出 | `apiResizedSize`、`stage2CropBoxes`、`cropZoom`、`validateStage1`、`validateStage2`、`assignLabels`、`toLevels`、`toV23Export` |
 | `rules-core` | 判讀規則與門檻 `RULES`（只用角點計算） | `axesOpposed`、`vertebraHeights`、`fractureFinding`、`segmentGeometry`、`listhesisFinding`、`narrowingFindings`、`wedgeAngleFinding`、`lordosisFinding` |
 | `report-core` | 把每張影像的判讀結果組成電報體報告 | `analyzeImage`、`dynamicFindings`、`buildReport` |
-| `api-client` | 載入 SDK、組請求、串流呼叫、錯誤分類與遮蔽 | `createClient`、`buildRequest`、`callStage`、`classifyError`、`redact` |
+| `api-client` | 依模型分流到 Anthropic／OpenAI、載入 SDK、組請求、呼叫、schema 轉換、錯誤分類與遮蔽 | `providerOf`、`createClient`、`buildRequest`、`buildOpenAIRequest`、`toStrictSchema`、`denullOptional`、`callStage`、`classifyError`、`redact` |
 | `ui-core` | 遮罩覆蓋檢查、影像規劃與拉對比、請求內容、未評估清單、報告文字框狀態、匯出組裝 | `stage1Plan`、`stage2Plan`、`stretchLut`、`computeNeedsManual`、`uncheckedLines`、`composeReport`、`mergeQualitative`、`buildExport`、`maskCoverage`、`reportView`、`studyChangeReport`、`runStartCheck`、`pasteTargetRole`、`isTextInputTarget`、`contextTargetBody`、`contextMenuItems`、`contextAddItems`、`insertPosition`、`insertLevel`、`removeLevel`、`refitBox`、`addPrompt` |
 | `app-main` | DOM、Canvas、拖曳與流程控制 | `maskedCanvas`、`renderGrid`、`runImage`、`startRun`、`relabel`、`setConfirmed`、`updateReport`、`exportJson` |
 
@@ -366,6 +373,17 @@ python api_server_vertebra.py   # http://localhost:8001
 - `buildRequest` 組出請求，`callStage` 以 `client.beta.messages.stream(...).finalMessage()` 送出。請求用 `output_config.format`（`json_schema`）強制結構化輸出，`output_config.effort` 取自 `pipeline-prompts`。`max_tokens` 第一階段 32000、第二階段 16000，不送 thinking 參數。另帶 server-side fallback beta（`fallbacks: 'default'`），主要模型無法服務時，可能由伺服器端改用備援模型回應。
 - 影像以 base64 PNG 送出，並設定 `oversized_image: 'error'`，不讓 API 自行縮圖。送出前先在本機檢查尺寸（長邊 ≤ 2576 px、以 28 px 為一格估算不超過 4784 格），超過就停止，不會送出。
 - `callStage` 遇到 `stop_reason` 為 `refusal` 時顯示拒絕類別，建議換模型或改人工標註；`max_tokens` 視為截斷；沒有文字區塊或 JSON 無法解析視為 `invalid_json`。頁面不會自動重跑失敗的階段，失敗的影像有個別的「重試這張」鈕，由醫師決定是否再付費呼叫。
+
+#### Provider 分流（GPT-6.3 Astra）
+
+- `providerOf(model)`：`gpt-` 開頭走 OpenAI，其餘走 Anthropic。`createClient(key, importFn, provider)` 依 provider 載入釘選的 `@anthropic-ai/sdk@1.20.0` 或 `openai@7.74.0`（jsdelivr `+esm`）；OpenAI client 設 `maxRetries: 0`（SDK 不自動重送付費請求）與 20 分鐘 timeout（非串流呼叫，推理 high 可能要好幾分鐘）。
+- `callStage` 依 `params.model` 分流，兩條路徑都回傳 `{ json, usage, model, stopReason, latencyMs }`，錯誤都交給 `classifyError`，所以 `pipeline-core`、`rules-core`、`report-core` 完全不用改。`model` 是實際回應的模型（servedModel），記入進度區與匯出的 `servedModels`；OpenAI 若回帶日期的 snapshot id（例如 `gpt-6.3-astra-2026-12-11`），以前綴比對視為同一個模型，不會標成備援。匯出的 `method` 寫 `GPT two-stage (gpt-6.3-astra)`。
+- OpenAI 路徑用 `client.responses.create`（Responses API，非串流）：`system` 改放 `instructions`；影像區塊轉成 `input_image`（data URL、`detail: 'original'`），文字轉成 `input_text`；`reasoning.effort` 取自 `pipeline-prompts`（兩階段都是 high）；`max_output_tokens` 為 Claude 版的 1.5 倍（第一階段 48000、第二階段 24000，因為推理 token 也算在內）；`store: false`；不送 temperature。
+- 影像沿用送 Claude 的同一批（已依 Claude 上限縮過，長邊 ≤ 2576 px）。送出前從 PNG 標頭讀寬高，以 32 px 為一個 patch 檢查不超過 OpenAI original 模式的 30,000 patches，超過就停止，不讓 OpenAI 縮圖。
+- `toStrictSchema(schema)`：純函式，送 OpenAI 前把 `pipeline-prompts` 的 schema 轉成 strict 相容格式（不改動原物件，Claude 照舊用原 schema）：每層 object 的所有屬性列入 `required`、加 `additionalProperties: false`；原本可選的屬性改成可為 null（`type` 加 `'null'`、`enum` 加 `null`，`$ref`／`anyOf` 包成 `anyOf: [..., {type:'null'}]`）；遇到 `allOf`、`not`、`if/then/else`、`dependentRequired` 等不支援的關鍵字直接拋錯。現有兩份 schema 本來就全部 required，轉換後內容不變。
+- `denullOptional(json, schema)`：OpenAI 回傳後、交給 `validateStage1`／`validateStage2` 之前，只刪除「原本可選、被改成可為 null」且值為 null 的欄位（視同欄位不存在）。原本就允許 null 的欄位（第二階段無法判定的角點）保留。
+- 回應解析順序：`status: 'incomplete'`（`max_output_tokens` → 截斷；`content_filter` → 拒答）→ 內容有 `refusal` → 拒答（顯示拒答文字）→ 取 `output_text`（沒有便利屬性時串接 `output[].content[]` 的 `output_text`）並解析 JSON。
+- 錯誤：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器只看得到 Connection error，所以 SDK 已載入、請求已送出後的所有連線類失敗都顯示同一句「無法讀取 OpenAI 的回應。可能原因：API key 無效、專案未開通 gpt-6.3-astra、額度不足，或網路中斷…」；CDN 載不到 SDK 另有專屬訊息。401／403／404 `model_not_found`／429 的中文訊息仍保留，供將來讀得到錯誤回應時使用。
 
 ### 判讀規則
 
@@ -387,7 +405,7 @@ python api_server_vertebra.py   # http://localhost:8001
 
 ### 安全與隱私
 
-- **API Key**：只存在這個分頁的記憶體（輸入框為 password 型別），不寫入 localStorage、sessionStorage、IndexedDB 或 cookie，也沒有「記住」選項，重新整理就要重填。錯誤訊息由固定字串加 HTTP 狀態碼組成；API 回傳的說明經 `redact` 遮蔽 `sk-ant-` 開頭的字串與目前的金鑰，最多保留 300 字。
+- **API Key**：Anthropic 與 OpenAI 各一個欄位，都只存在這個分頁的記憶體（輸入框為 password 型別），不寫入 localStorage、sessionStorage、IndexedDB 或 cookie，也沒有「記住」選項，重新整理就要重填。錯誤訊息由固定字串加 HTTP 狀態碼組成；API 回傳的說明經 `redact` 遮蔽 `sk-` 開頭的字串（含 `sk-ant-`、`sk-proj-` 與 OpenAI 訊息裡半遮的 `sk-xxxx****yyyy`）與兩個欄位目前的金鑰，最多保留 300 字。
 - **只送塗黑後的影像**：`maskedCanvas` 先把遮罩區塊塗黑，所有全景圖與裁切圖都從這張塗黑影像切出，用完即清除。預設遮罩是左上與左下角的病歷號／日期區域，可拖曳調整或「遮罩恢復預設」。
 - **遮罩確認**：送出前檢查預設區域是否仍被完整覆蓋（只檢查覆蓋範圍，不會辨識影像上的文字）；未完整覆蓋時跳出確認視窗。等待 SDK 載入期間遮罩若被改動，送出前會再問一次。
 - **重複送出防呆**：執行中再按開始鈕不會有動作，避免重複付費呼叫。
@@ -399,8 +417,8 @@ python api_server_vertebra.py   # http://localhost:8001
 指令見「工作流程」1e 的「驗證」：
 - **node 單元測試**：`tests/spine_ai_*.test.js` 共 5 個檔，對應 `api-client`、`pipeline-core`、`report-core`、`rules-core`、`ui-core`，直接載入 HTML 裡的區塊測試。
 - **pytest**：計分器、HTML 區塊讀取、`llm_eval/imaging.py`（與瀏覽器版的裁切和縮圖數學逐值相同）。
-- **Chrome 端到端測試**：`tests/chrome_ai_report_smoke.mjs` 用合成影像，以 `window.__SPINE_AI_MOCK__` 取代 Claude（不連網、不需金鑰），在真實 Chrome 走完標註、確認節數、改名、拖曳角點、報告與匯出，並檢查實際送出的影像已塗黑、連點開始鈕只送出一次、C1 詢問與兩張模式的 hypermobility。
-- **CORS 探測**：`tests/chrome_ai_report_cors_probe.mjs` 確認 `file://` 頁面能連到 API；醫院電腦上則手動開 `ai-report-probe.html`，看到 401 即代表連得到。
+- **Chrome 端到端測試**：`tests/chrome_ai_report_smoke.mjs` 用合成影像，以 `window.__SPINE_AI_MOCK__` 取代 Claude（不連網、不需金鑰），在真實 Chrome 走完標註、確認節數、改名、拖曳角點、報告與匯出，並檢查實際送出的影像已塗黑、連點開始鈕只送出一次、C1 詢問與兩張模式的 hypermobility。mock 依 `meta.provider` 回應 Anthropic Message 或 OpenAI Response；G 系列檢查選 GPT 才顯示 OpenAI key 欄、請求形狀、送出影像的遮罩區仍為黑色、完整跑完並產生報告、匯出 `servedModels`、帶日期 id 不顯示備援，以及 Connection error 的訊息。
+- **CORS 探測**：`tests/chrome_ai_report_cors_probe.mjs` 確認 `file://` 頁面能連到 API（Anthropic 預期 401；加參數 `ai-report-probe-openai.html` 探 OpenAI，預期 cors-or-network，原因見上）；醫院電腦上則手動開 `ai-report-probe.html`，看到 401 即代表連得到。
 
 ### llm_eval（離線評估）
 

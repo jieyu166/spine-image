@@ -1,5 +1,6 @@
 // AI 報告可行性探針：真實 Chrome、file:// 開探針頁，確認無效金鑰得到 HTTP 401（不是 CORS／網路／SDK 載入失敗）。
-// 預設探 ai-report-probe.html（Anthropic）；第三個參數給 ai-report-probe-openai.html 則探 OpenAI。
+// 預設探 ai-report-probe.html（Anthropic，預期 401）；第三個參數給 ai-report-probe-openai.html 則探 OpenAI
+// （預期 cors-or-network：OpenAI 的錯誤回應沒有 CORS 標頭，見下方註解）。
 //
 // 用法：node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <work-dir> [probe-page]
 import assert from 'node:assert/strict';
@@ -79,7 +80,17 @@ try {
     assert.equal(keyLeft, '', '送出後 key 輸入框應清空');
     process.stdout.write('PASS 真 key 區塊存在；假 key 按鈕分類正確、key 已遮蔽、輸入框已清空\n');
   }
-  assert.equal(code, '401', `探針結果應為 401，實際：${code}（${text}）`);
+  if (probePage === 'ai-report-probe-openai.html') {
+    // OpenAI 的錯誤回應（含假 key 的 401）沒有 Access-Control-Allow-Origin 標頭，瀏覽器讀不到，屬已知現象
+    // （2026-12-13 實測；預檢 OPTIONS 與成功的 200 回應都有 CORS 標頭，醫師已用真 key 確認 200 讀得到）。
+    // 所以這裡預期 cors-or-network；若變成 401，代表 OpenAI 補上了錯誤回應的 CORS 標頭，頁面的錯誤分類就能用上。
+    assert.ok(['cors-or-network', '401'].includes(code), `OpenAI 假 key 探針應為 cors-or-network（已知）或 401，實際：${code}（${text}）`);
+    process.stdout.write(code === '401'
+      ? 'PASS 假 key 得到 401：OpenAI 的錯誤回應已可讀取\n'
+      : 'PASS 假 key 得到 cors-or-network：OpenAI 錯誤回應沒有 CORS 標頭（已知現象），SDK 載入正常、請求有送出\n');
+  } else {
+    assert.equal(code, '401', `探針結果應為 401，實際：${code}（${text}）`);
+  }
 } finally {
   try { socket?.close(); } catch { /* 忽略 */ }
   chrome.kill();
