@@ -2562,6 +2562,13 @@
         else if (bodies.includes(lv)) limit = Math.max(limit, bodies.indexOf(lv));
         // final I1：第 2 階段驗證器拒絕過的節也是必要節；仍只在必要角點缺漏時列出（醫師補齊後就不再是紅框）
         const rejected = new Set((Array.isArray(o.rejected) ? o.rejected : []).map(bodyOf).filter(n => bodies.includes(n)));
+        // 醫師標示 hiddenFrom 那節（含）以下下終板看不到（2026-12-14）：模型宣稱與拒絕都不再使其成為必要節；
+        // 上限不低於 lowestCompleteLevel。R12（T1 上終板兩角都有）優先，此時忽略標示
+        const hid = t1Sup || !lowest ? -1 : bodies.indexOf(bodyOf(o.hiddenFrom));
+        if (hid >= 0) {
+          limit = Math.max(bodies.indexOf(lowest), Math.min(limit, hid - 1));
+          for (const n of bodies.slice(hid)) rejected.delete(n);
+        }
         return bodies.filter((n, i) => levels && levels[n] && (i <= limit || rejected.has(n))
           && requiredCorners(n, 'C').some(([end, side]) => !okPt(levels[n][end] && levels[n][end][side])));
       }
@@ -2569,7 +2576,17 @@
         && requiredCorners(n).some(([end, side]) => !okPt(levels[n][end] && levels[n][end][side])));
     }
     // 頁面影像狀態 → computeNeedsManual 的頸椎 opts（腰椎忽略）；所有呼叫端共用，紅框、清單、報告才一致
-    const manualOpts = im => ({ stage1: im ? im.stage1 : null, labels: im ? im.labels : null, rejected: im ? im.rejected : null });
+    const manualOpts = im => ({ stage1: im ? im.stage1 : null, labels: im ? im.labels : null, rejected: im ? im.rejected : null,
+      hiddenFrom: im && Number.isInteger(im.hiddenFrom) ? im.hiddenFrom : null });
+    // 頸椎「下終板看不到」按鈕的對象：紅框且在 lowestCompleteLevel 之下的節（因模型宣稱可見或被第 2 階段拒絕才成為必要節）；
+    // R12（T1 上終板兩角都有）時不提供。腰椎回 []
+    function hideCandidates(levels, opts) {
+      const lowest = PipelineCore.lowestCompleteLevel(levels);
+      const t1 = levels && levels.T1;
+      if (!lowest || (t1 && t1.sup && okPt(t1.sup.a) && okPt(t1.sup.p))) return [];
+      const bodies = ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'], low = bodies.indexOf(lowest);
+      return computeNeedsManual(levels, 'C', opts).filter(n => bodies.indexOf(n) > low);
+    }
 
     // ---------- I4：未評估清單（缺節段、需人工、方向不合理、只有一張量得到）----------
     const ROLE_TEXT = { neutral: '側照', flexion: 'Flexion', extension: 'Extension' };
@@ -3112,6 +3129,8 @@
       return out;
     }
     function shiftList(list, k, d) { return Array.isArray(list) ? list.map(i => (Number.isInteger(i) && i >= k ? i + d : i)) : list; }
+    // 頸椎 hiddenFrom（醫師標示下終板看不到的椎體索引）跟著同一節椎體位移；沒有標示時為 null
+    const shiftHidden = (i, k, d) => (Number.isInteger(i) ? (i >= k ? i + d : i) : null);
     function reindexBodies(bodies) { bodies.forEach((b, i) => { b.index = i; }); return bodies; }
     // im：{ bodies, labels, stage1 }；point：第一個角點（requiredCorners(name)[0]）的位置。回傳新的 { bodies, labels, stage1, pos }，不改動輸入
     function insertLevel(im, name, point, region = 'L') {
@@ -3129,13 +3148,16 @@
       body[end][side] = { x: point.x, y: point.y };
       const bodies = reindexBodies([...old.slice(0, pos), body, ...old.slice(pos)]);
       const labels = PipelineCore.assignLabels(bodies.length, pos, name, region);
-      return { bodies, labels, stage1: shiftStage1(im.stage1, pos, 1), rejected: shiftList(im.rejected, pos, 1), pos };
+      return { bodies, labels, stage1: shiftStage1(im.stage1, pos, 1), rejected: shiftList(im.rejected, pos, 1),
+        hiddenFrom: shiftHidden(im.hiddenFrom, pos, 1), pos };
     }
     // insertLevel 的反向（Esc 取消未完成的新節段）；其餘節段名稱與位置不變
     function removeLevel(im, pos) {
       const bodies = reindexBodies(im.bodies.filter((_, i) => i !== pos));
       const labels = im.labels.filter((_, i) => i !== pos);
-      return { bodies, labels, stage1: shiftStage1(im.stage1, pos + 1, -1), rejected: shiftList(im.rejected, pos + 1, -1) };
+      // 移除的正是標示的那節 → 標示失效，清除
+      return { bodies, labels, stage1: shiftStage1(im.stage1, pos + 1, -1), rejected: shiftList(im.rejected, pos + 1, -1),
+        hiddenFrom: im.hiddenFrom === pos ? null : shiftHidden(im.hiddenFrom, pos + 1, -1) };
     }
     // 手動新增的節段：角點 ≥3 個時，外框依角點重算（右鍵判定與畫框都用它）；其他節段維持 stage1 bbox
     function refitBox(b) {
@@ -3167,7 +3189,7 @@
     // 換部位時套用到每張影像的結果欄位（遮罩與影像保留）
     function resultResetFields() {
       return { status: 'idle', phase: '', error: null, calls: [], model: null, stage1: null, bodies: null, labels: null,
-        rejected: [], selected: -1, confirmed: false, confirmedAt: null };
+        rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null };
     }
     // 頸椎模式下第 1 階段自報部位不符時的提示；其餘回 null
     function regionMismatchMessage(region, stage1Json) {
@@ -3187,7 +3209,7 @@
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
       stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
       cervicalQualitativeToLevels, mergeQualitativeCervical, uncheckedLinesCervical,
-      manualOpts, stage1ImageNames, cervicalQualitativeProblems,
+      manualOpts, hideCandidates, stage1ImageNames, cervicalQualitativeProblems,
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
       baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
@@ -3312,7 +3334,7 @@
       selMask: -1,
       view: { zoom: 1, panX: 0, panY: 0, fitted: false },
       status: 'idle', phase: '', phaseStart: 0, error: null, calls: [], model: null,
-      stage1: null, bodies: null, labels: null, rejected: [], selected: -1,
+      stage1: null, bodies: null, labels: null, rejected: [], hiddenFrom: null, selected: -1,
       confirmed: false, confirmedAt: null,
     };
   }
@@ -3520,7 +3542,7 @@
     const call = (stage, params) => callStageImpl(clientFor(client, meta(stage)), params);
     // 要求的模型記在這張影像上：重試另一張時改了下拉選單，不會影響這張的進度與匯出
     Object.assign(im, { status: 'running', phase: 'stage1', phaseStart: Date.now(), error: null, calls: [], model,
-      stage1: null, bodies: null, labels: null, rejected: [], selected: -1, confirmed: false, confirmedAt: null });
+      stage1: null, bodies: null, labels: null, rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null });
     renderAll();
     let masked = null;
     try {
@@ -4061,7 +4083,7 @@
     state.placing = null;
     state.tool = 'review';
     state.adding = { name, pos: null, done: 0, imageIndex: state.active,
-      backup: { stage1: im.stage1, labels: im.labels.slice(), rejected: Array.isArray(im.rejected) ? im.rejected.slice() : im.rejected, selected: im.selected, confirmed: im.confirmed, confirmedAt: im.confirmedAt } };
+      backup: { stage1: im.stage1, labels: im.labels.slice(), rejected: Array.isArray(im.rejected) ? im.rejected.slice() : im.rejected, hiddenFrom: im.hiddenFrom, selected: im.selected, confirmed: im.confirmed, confirmedAt: im.confirmedAt } };
     if (firstPoint) addCorner(im, firstPoint);
     else { renderToolbar(); renderSide(); }
   }
@@ -4072,7 +4094,7 @@
     const pt = clampPt(im, p);
     if (a.pos == null) {
       const r = UiCore.insertLevel(im, a.name, pt, state.region);
-      im.bodies = r.bodies; im.labels = r.labels; im.stage1 = r.stage1; im.rejected = r.rejected;
+      im.bodies = r.bodies; im.labels = r.labels; im.stage1 = r.stage1; im.rejected = r.rejected; im.hiddenFrom = r.hiddenFrom;
       a.pos = r.pos;
       // 節數變了，必須重新確認
       im.confirmed = false; im.confirmedAt = null;
@@ -4102,6 +4124,7 @@
     if (im && im.bodies && a.pos != null) {
       const r = UiCore.removeLevel(im, a.pos);
       im.bodies = r.bodies; im.labels = a.backup.labels; im.stage1 = a.backup.stage1; im.rejected = a.backup.rejected;
+      im.hiddenFrom = Number.isInteger(a.backup.hiddenFrom) ? a.backup.hiddenFrom : null;
       im.selected = a.backup.selected; im.confirmed = a.backup.confirmed; im.confirmedAt = a.backup.confirmedAt;
     }
     if (im && im === activeImage()) { afterEdit(); renderToolbar(); }
@@ -4118,6 +4141,15 @@
     if (pos < 0) return;   // 要改名的正是未完成的新節段：已隨取消移除
     // 只改命名，所有點位留在原處；改名後必須重新確認節數
     im.labels = PipelineCore.assignLabels(im.bodies.length, pos, label, state.region);
+    im.confirmed = false;
+    im.confirmedAt = null;
+    afterEdit();
+  }
+  // 頸椎：醫師標示 pos 那節（含）以下下終板看不到（null＝取消）。評估範圍改變，與改名相同要重新確認節數
+  function setHidden(imageIndex, pos) {
+    const im = images()[imageIndex];
+    if (!im || !im.bodies || state.adding) return;
+    im.hiddenFrom = Number.isInteger(pos) && pos >= 0 && pos < im.bodies.length ? pos : null;
     im.confirmed = false;
     im.confirmedAt = null;
     afterEdit();
@@ -4203,6 +4235,30 @@
         : `需人工補點（紅框）：${manual.join('、')}。補齊前這些節段不判讀，報告也不會寫 No definite compression fracture。`)
       : missing.length ? '現有節段的必要角點都已齊全（但有缺少的節段，見下行）。' : '所有報告節段的必要角點都已齊全。', manual.length ? 'missing' : 'hint'));
     if (isC) {
+      // 醫師標示「下終板看不到」（2026-12-14）：模型宣稱可見或第 2 階段拒絕而成為紅框的下段節，可改為 *Below 上一節
+      for (const n of UiCore.hideCandidates(levels, UiCore.manualOpts(im))) {
+        const row = h('div', undefined, 'row');
+        row.appendChild(h('span', `${n}：`));
+        const bt = h('button', '下終板看不到（被肩膀擋住）');
+        bt.dataset.hideLevel = n;
+        bt.disabled = Boolean(state.adding);
+        bt.title = `${n}（含）以下不再要求補點，報告改寫 *Below 上一節；需重新按「節數已確認」`;
+        bt.addEventListener('click', () => setHidden(state.active, im.labels.indexOf(n)));
+        row.appendChild(bt);
+        el.appendChild(row);
+      }
+      if (Number.isInteger(im.hiddenFrom) && im.bodies[im.hiddenFrom]) {
+        const row = h('div', undefined, 'row');
+        row.appendChild(h('span', `已標示 ${im.labels[im.hiddenFrom] || `#${im.hiddenFrom}`} 以下看不到。`));
+        const bt = h('button', '取消（重新要求補點）');
+        bt.dataset.unhide = '1';
+        bt.disabled = Boolean(state.adding);
+        bt.addEventListener('click', () => setHidden(state.active, null));
+        row.appendChild(bt);
+        el.appendChild(row);
+        const t1 = levels.T1;
+        if (t1 && t1.sup && t1.sup.a && t1.sup.p) el.appendChild(h('p', 'T1 上終板已標出：C7 仍為必要節，此標示不適用於 C7。', 'hint'));
+      }
       // 頸椎：整節不存在的必要節（C2–C4）；「補這一節」依 reportLevels 判斷，下段 C7／T1 被擋住也能補
       if (missing.length) {
         el.appendChild(h('p', `缺少節段（整節未標出）：${missing.join('、')}。這些節段不判讀，報告旁會列出。若是節數錯了，請用下方「設為此名稱」修正；若模型漏列了這一節，按「補這一節」自己標。`, 'missing'));
@@ -4541,8 +4597,8 @@
         images: images().map(im => ({ role: im.role, W: im.W, H: im.H, imageInfo: im.imageInfo, masks: im.masks,
           status: im.status, phase: im.phase, error: im.error, calls: im.calls, model: im.model,
           otherServedModels: UiCore.otherServedModels(im), stage1: im.stage1, bodies: im.bodies,
-          labels: im.labels, rejected: im.rejected, confirmed: im.confirmed, confirmedAt: im.confirmedAt,
-          view: im.view, selected: im.selected,
+          labels: im.labels, rejected: im.rejected, hiddenFrom: Number.isInteger(im.hiddenFrom) ? im.hiddenFrom : null,
+          confirmed: im.confirmed, confirmedAt: im.confirmedAt, view: im.view, selected: im.selected,
           needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels, state.region), state.region, UiCore.manualOpts(im)) : [] })),
       }));
     },

@@ -142,7 +142,7 @@ test('Review Focus 4：插入／移除節段時 stage1 索引一起位移', () =
 
 test('resultResetFields', () => {
   deepEqual(U.resultResetFields(), { status: 'idle', phase: '', error: null, calls: [], model: null, stage1: null,
-    bodies: null, labels: null, rejected: [], selected: -1, confirmed: false, confirmedAt: null });
+    bodies: null, labels: null, rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null });
   assert.notEqual(U.resultResetFields().calls, U.resultResetFields().calls);
 });
 
@@ -582,4 +582,104 @@ test('final M4：stage1ImageNames 依部位，頸椎錯誤訊息不出現腰薦�
   deepEqual(U.stage1ImageNames('C'), ['全景', '顱頸', '頸胸']);
   deepEqual(U.stage1ImageNames(), ['全景', '腰薦', '胸腰']);
   assert.throws(() => U.buildStage1Content(['P'], 'x', U.stage1ImageNames('C')), e => /顱頸/.test(e.message) && !/腰薦|胸腰/.test(e.message));
+});
+
+// ---------- 醫師標示「下終板看不到」（hiddenFrom，2026-12-14）----------
+// 探針：C2–C6 完整、C7 只有上終板、沒有拒絕，但模型說 C7 完整可見（lowestVisibleLevel = 5）
+const probeIm = (over = {}) => cIm('neutral', 15, normalQ(), { stage1: { lowestVisibleLevel: 5, qualitative: normalQ() }, rejected: [], ...over });
+
+test('hiddenFrom：探針案例 C7 紅框；標示 C7 看不到 → needsManual []、報告同單張預期（*Below C6）、清單為空', () => {
+  const base = U.composeReport({ mode: 'single', images: [cIm('neutral', 15)], region: 'C' });
+  const before = U.composeReport({ mode: 'single', images: [probeIm()], region: 'C' });
+  deepEqual(before.needsManual, [['C7']]);
+  assert.match(before.text, /\*Below C7 couldn't be evaluated at lateral view\./);
+  deepEqual(before.unchecked, ['側照：需人工補點 C7', '側照：未評估的椎間節段 C6/7']);
+  const after = U.composeReport({ mode: 'single', images: [probeIm({ hiddenFrom: 5 })], region: 'C' });
+  deepEqual(after.needsManual, [[]]);
+  deepEqual(after.unchecked, []);
+  assert.match(after.text, /\*Below C6 couldn't be evaluated at lateral view\./);
+  assert.doesNotMatch(after.text, /\*Below C7/);
+  assert.equal(after.text, base.text);
+  assert.equal(after.analyses[0].belowNote, 'C6');
+  // null／undefined 不影響
+  deepEqual(U.composeReport({ mode: 'single', images: [probeIm({ hiddenFrom: null })], region: 'C' }).needsManual, [['C7']]);
+});
+
+test('hiddenFrom：manualOpts 帶入；被拒絕的 C7 也清除；C7 以上被拒絕的 C5 仍列出', () => {
+  deepEqual(plain(U.manualOpts(probeIm({ hiddenFrom: 5 }))).hiddenFrom, 5);
+  assert.equal(U.manualOpts(null).hiddenFrom, null);
+  // 只靠 rejected（模型說最下完整可見是 C6）
+  const rej = probeIm({ rejected: [5], stage1: { lowestVisibleLevel: 4, qualitative: normalQ() } });
+  deepEqual(U.composeReport({ mode: 'single', images: [rej], region: 'C' }).needsManual, [['C7']]);
+  const rejHidden = { ...rej, hiddenFrom: 5 };
+  const r = U.composeReport({ mode: 'single', images: [rejHidden], region: 'C' });
+  deepEqual(r.needsManual, [[]]);
+  assert.match(r.text, /\*Below C6 couldn't be evaluated/);
+  // C5 被拒絕且缺下終板（在 lowestCompleteLevel C6 之上）＋標示 C7 看不到 → C5 仍列出、C7 清除
+  const c5 = probeIm({ rejected: [3, 5] });
+  c5.bodies[3].inf = nul();
+  const lv = P.toLevels(c5.bodies, c5.labels, 'C');
+  deepEqual(U.computeNeedsManual(lv, 'C', U.manualOpts(c5)), ['C5', 'C7']);
+  deepEqual(U.computeNeedsManual(lv, 'C', U.manualOpts({ ...c5, hiddenFrom: 5 })), ['C5']);
+  // 標示點在 lowestCompleteLevel 之上（C5）：上限不低於 lowestCompleteLevel，C5 仍必要
+  deepEqual(U.computeNeedsManual(lv, 'C', U.manualOpts({ ...c5, hiddenFrom: 3 })), ['C5']);
+});
+
+test('hiddenFrom：C6、C7 都被模型說可見 → 標示 C6 看不到時兩節都清除、*Below C5', () => {
+  const im = nullBodies(cleanIm(), [4, 5]);
+  im.bodies[4].sup = cflat(480);   // C6 只有上終板，C7 全無
+  deepEqual(U.composeReport({ mode: 'single', images: [im], region: 'C' }).needsManual, [['C6', 'C7']]);
+  const r = U.composeReport({ mode: 'single', images: [{ ...im, hiddenFrom: 4 }], region: 'C' });
+  deepEqual(r.needsManual, [[]]);
+  assert.match(r.text, /\*Below C5 couldn't be evaluated/);
+  deepEqual(r.unchecked, []);
+  // 只標示 C7 → C6 仍列出
+  deepEqual(U.composeReport({ mode: 'single', images: [{ ...im, hiddenFrom: 5 }], region: 'C' }).needsManual, [['C6']]);
+});
+
+test('hiddenFrom：R12 T1 上終板兩角都有 → C7 仍必要，按鈕不提供', () => {
+  const lv = P.toLevels(nullBodies(cleanIm(), [4, 5]).bodies, LAB, 'C');
+  lv.C6 = full();
+  lv.C7.sup = { a: pt(0, 700), p: pt(40, 700) };
+  lv.T1 = { sup: { a: pt(0, 820), p: pt(40, 820) } };
+  const opts = { stage1: { lowestVisibleLevel: 5 }, labels: [...LAB, 'T1'], rejected: [], hiddenFrom: 5 };
+  deepEqual(U.computeNeedsManual(lv, 'C', opts), ['C7']);
+  deepEqual(U.hideCandidates(lv, opts), []);
+});
+
+test('hideCandidates：紅框且在 lowestCompleteLevel 之下的節（模型宣稱可見或被拒絕）；腰椎回 []', () => {
+  const probe = probeIm();
+  const lvOf = im => P.toLevels(im.bodies, im.labels, 'C');
+  deepEqual(U.hideCandidates(lvOf(probe), U.manualOpts(probe)), ['C7']);
+  deepEqual(U.hideCandidates(lvOf(probe), U.manualOpts({ ...probe, hiddenFrom: 5 })), []);
+  // 沒有模型宣稱、沒有拒絕 → C7 本來就不是紅框
+  deepEqual(U.hideCandidates(lvOf(cIm('neutral', 15)), U.manualOpts(cIm('neutral', 15))), []);
+  // C6、C7 都紅
+  const two = nullBodies(cleanIm(), [4, 5]);
+  deepEqual(U.hideCandidates(lvOf(two), U.manualOpts(two)), ['C6', 'C7']);
+  // C5 被拒絕但在 lowestCompleteLevel（C6）之上 → 不提供（只提供 C7）
+  const c5 = probeIm({ rejected: [3, 5] });
+  c5.bodies[3].inf = nul();
+  deepEqual(U.hideCandidates(lvOf(c5), U.manualOpts(c5)), ['C7']);
+  deepEqual(U.hideCandidates({ L1: full() }, {}), []);
+});
+
+test('hiddenFrom：resultResetFields 為 null；插入／移除節段時跟著同一節椎體', () => {
+  assert.equal(U.resultResetFields().hiddenFrom, null);
+  const bodies = Array.from({ length: 5 }, (_, i) => ({ index: i, bbox: [0, i * 40, 80, i * 40 + 30],
+    sup: { a: null, p: null }, inf: { a: null, p: null }, uncertain: [] }));
+  const labels = P.assignLabels(5, 0, 'C3', 'C');   // C3..C7
+  const im = { bodies, labels, stage1: { suggestedC2Index: 0, lowestVisibleLevel: 4 }, rejected: [], hiddenFrom: 4 };
+  const r = U.insertLevel(im, 'C2', pt(10, 10), 'C');
+  assert.equal(r.hiddenFrom, 5);
+  assert.equal(r.labels[r.hiddenFrom], 'C7');
+  const back = U.removeLevel(r, r.pos);
+  assert.equal(back.hiddenFrom, 4);
+  assert.equal(back.labels[back.hiddenFrom], 'C7');
+  // 插在標示點之下不位移；移除的正是標示的那節 → 清除
+  const below = U.insertLevel({ ...im, hiddenFrom: 2 }, 'T1', pt(10, 400), 'C');
+  assert.equal(below.hiddenFrom, 2);
+  assert.equal(U.removeLevel({ ...im, hiddenFrom: 4 }, 4).hiddenFrom, null);
+  // 沒有標示時維持 null
+  assert.equal(U.insertLevel({ ...im, hiddenFrom: undefined }, 'C2', pt(10, 10), 'C').hiddenFrom, null);
 });

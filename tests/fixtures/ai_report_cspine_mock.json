@@ -82,6 +82,14 @@
     },
     "note": "final I1：模型說 C7 完整可見（lowestVisibleLevel 5）；第 2 階段 C6、C7（index 4、5）四角都回 crop 外 → 驗證器拒絕。C2 下終板繞中點前開 15°（曲度正常），定性全正常：補齊後才會是 Unremarkable"
   },
+  "claimC7": {
+    "kind": "cervical",
+    "regionCheck": "cervical",
+    "suggestedC2Index": 0,
+    "lowestVisibleLevel": 5,
+    "tiltBody": null,
+    "note": "同 cervical（C7 inferior 兩角在第 2 階段回 null），但模型說 C7 完整可見（lowestVisibleLevel 5）→ C7 紅框；醫師按「下終板看不到」後報告同 C2"
+  },
   "wrongRegion": {
     "kind": "cervical",
     "regionCheck": "lumbar",

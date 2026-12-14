@@ -12,6 +12,8 @@
 //   C10. 補一節 T1（側欄按鈕＋真實滑鼠點兩下）：R12 使 C7 成為必要節 → needsManual [C7]；補齊 C7 下終板後報告沒有 *Below。
 //   C11. final I1：模型說 C7 完整可見、第 2 階段 C6／C7 的點都在 crop 外被拒絕 → 紅框與 needsManual [C6, C7]、
 //        報告沒有 Unremarkable 也沒有 *Below C5；醫師補齊後才是 Unremarkable、*Below C7。
+//   C12. 模型說 C7 完整可見但 C7 下終板 null → C7 紅框；真實滑鼠點「下終板看不到（被肩膀擋住）」→ needsManual []、
+//        重新確認後報告等於 C2；點「取消（重新要求補點）」→ C7 再度紅框；重跑後 hiddenFrom 清除。
 //
 // R6：CDP 啟動、evaluate、poll、匯出攔截、對話框自動接受的樣板刻意從 tests/chrome_ai_report_smoke.mjs 複製
 // （該檔凍結不改）；mock 為頸椎自寫。
@@ -481,6 +483,68 @@ try {
     && g1 && g1.strict === true && g1.schema.includes('suggestedC2Index')
     && JSON.stringify(gDone.images[0].labels) === JSON.stringify(C_LABELS) && gConf.reportText === EXPECTED_REPORT,
     { calls: gCalls.map(c => ({ meta: c.meta, model: c.model, strict: c.strict, c2: c.schema.includes('suggestedC2Index') })), labels: gDone.images[0].labels, r: gConf.reportText });
+
+  // ================= C12. 醫師標示「下終板看不到」（模型說 C7 完整可見，但 C7 下終板被擋住）=================
+  await open('');
+  await inject(['claimC7']);
+  await click('regionCervical');
+  await setFile('fileNeutral', 0, 'cspine_claim_c7.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'claim image loaded');
+  await click('startBtn');
+  await waitDone(1);
+  await click('confirmBtn');
+  const HIDE_SEL = '#sidePanel [data-hide-level="C7"]', UNHIDE_SEL = '#sidePanel [data-unhide]';
+  const redChipsNow = () => evaluate(`Array.from(document.querySelectorAll('#sidePanel .chip.manual')).map(e => e.textContent)`);
+  const textOf = sel => evaluate(`(document.querySelector(${JSON.stringify(sel)}) || {}).textContent || null`);
+  // 真實滑鼠點側欄按鈕：元素中心 → CDP Input.dispatchMouseEvent
+  const mouseClickEl = async sel => {
+    const r = await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e || e.disabled) return null;
+      e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect();
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2, vw: innerWidth, vh: innerHeight }; })()`);
+    if (!r || !(r.x >= 0 && r.y >= 0 && r.x < r.vw && r.y < r.vh)) throw Object.assign(new Error('按鈕不存在或在視窗外 ' + sel + ' ' + JSON.stringify(r)), { fatal: true });
+    await mouse('mouseMoved', r.x, r.y, 0);
+    await mouse('mousePressed', r.x, r.y, 1);
+    await mouse('mouseReleased', r.x, r.y, 0);
+  };
+  const sCl = await snap();
+  const chipsCl = await redChipsNow();
+  const hideText = await textOf(HIDE_SEL);
+  check('C12a 模型說 C7 完整可見、C7 下終板 null：needsManual 與紅框 [C7]、報告有 *Below C7 沒有 *Below C6、清單列出 C7 與 C6/7、有「下終板看不到」按鈕',
+    JSON.stringify(sCl.images[0].needsManual) === '["C7"]' && JSON.stringify(chipsCl) === '["C7"]' && sCl.images[0].hiddenFrom === null
+    && sCl.reportText.includes("*Below C7 couldn't be evaluated at lateral view.") && !sCl.reportText.includes('*Below C6')
+    && !sCl.reportText.includes('Unremarkable bony structure.')
+    && JSON.stringify(sCl.unchecked) === JSON.stringify(['側照：需人工補點 C7', '側照：未評估的椎間節段 C6/7'])
+    && hideText === '下終板看不到（被肩膀擋住）',
+    { nm: sCl.images[0].needsManual, chipsCl, hiddenFrom: sCl.images[0].hiddenFrom, r: sCl.reportText, unchecked: sCl.unchecked, hideText });
+  await mouseClickEl(HIDE_SEL);
+  const sHid = await snap();
+  const hidLine = await evaluate(`document.getElementById('sidePanel').textContent`);
+  check('C12b 真實點「下終板看不到」：hiddenFrom 5、needsManual 與紅框 []、節數確認清除、顯示「已標示 C7 以下看不到。」與取消鈕、C7 按鈕消失',
+    sHid.images[0].hiddenFrom === 5 && JSON.stringify(sHid.images[0].needsManual) === '[]' && JSON.stringify(await redChipsNow()) === '[]'
+    && sHid.images[0].confirmed === false && sHid.reportText === '' && hidLine.includes('已標示 C7 以下看不到。')
+    && (await textOf(UNHIDE_SEL)) === '取消（重新要求補點）' && (await textOf(HIDE_SEL)) === null,
+    { hiddenFrom: sHid.images[0].hiddenFrom, nm: sHid.images[0].needsManual, confirmed: sHid.images[0].confirmed, r: sHid.reportText });
+  await click('confirmBtn');
+  const sHidC = await snap();
+  check('C12c 重新確認：報告完全等於 C2 核定句型（*Below C6）、未評估清單為空',
+    sHidC.reportText === EXPECTED_REPORT && sHidC.unchecked.length === 0, { r: sHidC.reportText, unchecked: sHidC.unchecked });
+  await mouseClickEl(UNHIDE_SEL);
+  const sUn = await snap();
+  check('C12d 真實點「取消（重新要求補點）」：hiddenFrom null、needsManual 與紅框回到 [C7]、按鈕重新出現、節數確認清除',
+    sUn.images[0].hiddenFrom === null && JSON.stringify(sUn.images[0].needsManual) === '["C7"]' && JSON.stringify(await redChipsNow()) === '["C7"]'
+    && (await textOf(HIDE_SEL)) === '下終板看不到（被肩膀擋住）' && (await textOf(UNHIDE_SEL)) === null && sUn.images[0].confirmed === false,
+    { hiddenFrom: sUn.images[0].hiddenFrom, nm: sUn.images[0].needsManual, confirmed: sUn.images[0].confirmed });
+  await click('confirmBtn');
+  const sUnC = await snap();
+  check('C12e 取消後再確認：報告回到 *Below C7、清單又列出 C7', sUnC.reportText.includes('*Below C7') && sUnC.unchecked.includes('側照：需人工補點 C7'),
+    { r: sUnC.reportText, unchecked: sUnC.unchecked });
+  // 重跑：hiddenFrom 不得殘留到新的椎體上
+  await mouseClickEl(HIDE_SEL);
+  const hidBeforeRerun = (await snap()).images[0].hiddenFrom;
+  await click('startBtn');
+  const sRe = await waitDone(1);
+  check('C12f 標示後重跑：hiddenFrom 回到 null、C7 再度紅框', hidBeforeRerun === 5 && sRe.images[0].hiddenFrom === null
+    && JSON.stringify(sRe.images[0].needsManual) === '["C7"]', { hidBeforeRerun, hiddenFrom: sRe.images[0].hiddenFrom, nm: sRe.images[0].needsManual });
 
   check('Z1 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
 
