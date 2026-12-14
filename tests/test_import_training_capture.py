@@ -317,6 +317,18 @@ def test_non_id_files_are_reported(env):
     assert st['notes'][0] == 'rejected'
 
 
+def test_download_fallback_layout_without_ai_folder_is_rejected_by_name(env):
+    cap = make_capture(env['capture'], 22)
+    ai = env['capture'] / 'ai' / f"{cap['id']}.json"
+    ai.rename(env['capture'] / f"{cap['id']}.ai.json")             # 下載退回：<id>.ai.json 在同一層、沒有 ai/
+    (env['capture'] / 'ai').rmdir()
+    assert run_main(env) == 0
+    st = status_of(records(env)[0])
+    assert st[cap['id']] == ('rejected', f"缺檔：ai/{cap['id']}.json")
+    assert st[f"{cap['id']}.ai"][0] == 'rejected' and 'ai/<id>.json' in st[f"{cap['id']}.ai"][1]
+    assert not (env['images'] / 'capture_202612').exists()
+
+
 def test_stem_collision_rejects_both(env):
     a = make_capture(env['capture'], 13, 'flexion')
     b = make_capture(env['capture'], 14, 'flexion')            # 同角色、同一秒 → 同一個新主檔名
