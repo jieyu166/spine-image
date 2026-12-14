@@ -142,7 +142,7 @@ test('Review Focus 4：插入／移除節段時 stage1 索引一起位移', () =
 
 test('resultResetFields', () => {
   deepEqual(U.resultResetFields(), { status: 'idle', phase: '', error: null, calls: [], model: null, stage1: null,
-    bodies: null, labels: null, rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null });
+    bodies: null, labels: null, rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null, aiOriginal: null });
   assert.notEqual(U.resultResetFields().calls, U.resultResetFields().calls);
 });
 

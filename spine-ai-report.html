@@ -138,10 +138,16 @@
     <div class="row">
       <button id="copyBtn" disabled>複製報告</button>
       <button id="exportBtn" disabled>匯出 v2.3 JSON</button>
+      <button id="saveTrainingBtn" disabled title="每張影像存遮罩後影像、校正後 JSON、AI 原始輸出三個檔（不含原始檔名）">儲存訓練資料</button>
       <button id="regenBtn" class="hidden">重新產生報告（覆蓋手動修改）</button>
       <button id="keepBtn" class="hidden">保留為本次報告（已逐行核對）</button>
       <span id="copyStatus" class="hint"></span>
     </div>
+    <div class="row">
+      <span id="trainingFolder" class="hint hidden"></span>
+      <button id="trainingFolderBtn" class="hidden">更換資料夾</button>
+    </div>
+    <div id="trainingStatus" class="banner hidden" role="status"></div>
   </section>
 </main>
 
@@ -2147,7 +2153,7 @@
         reasoning: { effort },
         max_output_tokens: Math.min(OPENAI_MAX_OUTPUT, Math.ceil(maxTokens * OPENAI_OUTPUT_FACTOR)),
         text: { format: { type: 'json_schema', name: 'spine_stage', schema: toStrictSchema(schema), strict: true } },
-        store: false, // 不把這次請求存成可再取用的 response 物件
+        store: true, // 醫師 2026-12-14 要求：存成 response 物件，可在 OpenAI 後台 Logs 查看（至少保留 30 天）
       };
     }
     function openAIText(res) {
@@ -2224,7 +2230,8 @@
       if (typeof text !== 'string') throw new StageError('invalid_json', 'no output_text', extra);
       let json;
       try { json = JSON.parse(text); } catch (e) { throw new StageError('invalid_json', 'unparseable JSON', extra); }
-      return { json: denullOptional(json, params.schema), ...info };
+      // responseId：OpenAI response id，可對照後台 Logs（儲存訓練資料時寫入 _ai.json）；只放在成功的回傳值
+      return { json: denullOptional(json, params.schema), ...info, responseId: (res && typeof res.id === 'string' && res.id) || null };
     }
 
     async function callStage(client, params) {
@@ -2256,7 +2263,8 @@
       if (!block || typeof block.text !== 'string') throw new StageError('invalid_json', 'no text block', info);
       let json;
       try { json = JSON.parse(block.text); } catch (e) { throw new StageError('invalid_json', 'unparseable JSON', info); }
-      return { json, ...info };
+      // responseId：Claude message id（msg_…），儲存訓練資料時寫入 _ai.json
+      return { json, ...info, responseId: (msg && typeof msg.id === 'string' && msg.id) || null };
     }
 
     // sk-ant-…、sk-proj-…、sk-…，以及 OpenAI 錯誤訊息裡半遮的 sk-xxxx****yyyy
@@ -3030,6 +3038,103 @@
       return b || 'spine';
     }
 
+    // ---------- 儲存訓練資料（docs/superpowers/specs/2026-12-14-training-capture-design.md）----------
+    const deepCopy = v => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+    // <id> = 部位_像素雜湊前 8 碼_角色（例如 C_3fa9c1d2_neutral）。沒有像素雜湊 → null（不退回檔名，避免洩漏病歷號）
+    function trainingId(im, region = 'L') {
+      const h = im && im.imageInfo && im.imageInfo.pixelSha256;
+      if (typeof h !== 'string' || !/^[0-9a-f]{8}/i.test(h) || !im.role) return null;
+      return `${region === 'C' ? 'C' : 'L'}_${h.slice(0, 8).toLowerCase()}_${im.role}`;
+    }
+    // 存成標註工具與 regenerate_splits.py 可直接配對的格式（醫師 2026-12-14 核可，偏離原設計）：
+    // <id>.png（遮罩後影像）＋ <id>.json（校正後標註，同主檔名）＋ ai/<id>.json（AI 輸出，子資料夾）。下載時 AI 輸出叫 <id>.ai.json
+    function trainingFileNames(id) {
+      return { png: `${id}.png`, json: `${id}.json`, aiDir: 'ai', ai: `${id}.json`, aiDownload: `${id}.ai.json` };
+    }
+    // PNG 要塗黑的遮罩：送出時（aiOriginal.masks）∪ 儲存時（im.masks），去重。送出後新增的遮罩也要塗、刪掉的照樣塗
+    function trainingMasks(im) {
+      const out = [], seen = new Set();
+      for (const m of [...((im && im.aiOriginal && im.aiOriginal.masks) || []), ...((im && im.masks) || [])]) {
+        if (!m) continue;
+        const r = { x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1 }, k = JSON.stringify(r);
+        if (!seen.has(k)) { seen.add(k); out.push(r); }
+      }
+      return out;
+    }
+    // 第 2 階段結果寫入時的校正前快照（深拷貝）：之後醫師拖曳、補點、改名、改遮罩都不影響。
+    // masks＝實際送出的遮罩；stage1／stage2＝模型原始 JSON；fields＝stage2ResultFields 的結果
+    function aiSnapshot({ masks, stage1, stage2, fields }) {
+      const f = fields || {};
+      return deepCopy({ masks: masks || [], stage1: stage1 || null, stage2: stage2 || null,
+        bodies: f.bodies || null, labels: f.labels || null, rejected: f.rejected || [] });
+    }
+    // png = { sha256, pixelSha256, pixelHashMethod, size }：寫出的 PNG 本身的雜湊（標註工具依此驗證配對）
+    const pngInfo = png => {
+      const p = png || {};
+      return { size: Number.isFinite(p.size) ? p.size : null, sha256: p.sha256 || null, pixelSha256: p.pixelSha256 || null,
+        pixelHashMethod: p.pixelSha256 ? p.pixelHashMethod || 'r-channel-v1' : null };
+    };
+    // <id>.json：與「匯出 JSON」相同的 v2.3；imageInfo 描述寫出的 <id>.png（sha256／pixelSha256／size 都是 PNG 的，lastModified null），
+    // 原圖的雜湊改記為 sourceSha256／sourcePixelSha256（排除外部測試集用）
+    function buildTrainingCorrected(im, exportDate, region = 'L', png = null) {
+      const id = trainingId(im, region);
+      if (!id) return null;
+      const data = buildExport(im, exportDate, region);
+      const src = im.imageInfo || {}, p = pngInfo(png);
+      data.imageInfo = { filename: trainingFileNames(id).png, width: src.width == null ? null : src.width, height: src.height == null ? null : src.height,
+        size: p.size, lastModified: null, sha256: p.sha256, pixelSha256: p.pixelSha256, pixelHashMethod: p.pixelHashMethod,
+        sourceSha256: src.sha256 || null, sourcePixelSha256: src.pixelSha256 || null };
+      return data;
+    }
+    // ai/<id>.json：模型原始輸出與校正前快照。ctx = { region, mode, savedAt, promptVersion, reportText, unchecked, png }
+    function buildTrainingAi(im, ctx) {
+      const c = ctx || {}, region = c.region === 'C' ? 'C' : 'L';
+      const id = trainingId(im, region), ai = im && im.aiOriginal;
+      if (!id || !ai || !Array.isArray(ai.bodies)) return null;
+      const calls = (im.calls || []).map(x => ({ stage: x.stage, model: x.model || null, responseId: x.responseId || null,
+        latencyMs: Number.isFinite(x.latencyMs) ? x.latencyMs : null, usage: x.usage || null }));
+      const respOf = stage => { const x = calls.find(k => k.stage === stage); return x ? x.responseId : null; };
+      const info = im.imageInfo || {}, p = pngInfo(c.png);
+      const rawBodies = ai.stage2 && Array.isArray(ai.stage2.bodies) ? ai.stage2.bodies : [];
+      const rejected = (ai.rejected || []).map(index => {
+        const pos = ai.bodies.findIndex(b => b && b.index === index);
+        return { index, label: pos >= 0 && ai.labels ? ai.labels[pos] || null : null,
+          modelOutput: rawBodies.find(b => b && b.index === index) || null };
+      });
+      const aiNeeds = computeNeedsManual(PipelineCore.toLevels(ai.bodies, ai.labels, region), region,
+        { stage1: ai.stage1, labels: ai.labels, rejected: ai.rejected, hiddenFrom: null });
+      const finalNeeds = im.bodies ? computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels, region), region, manualOpts(im)) : [];
+      const hid = Number.isInteger(im.hiddenFrom) ? im.hiddenFrom : null;
+      const rect = m => ({ x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1 });
+      return deepCopy({
+        format: 'spine-ai-training-ai/2', id, region, mode: c.mode || null, role: im.role, savedAt: c.savedAt || null,
+        model: im.model || null, provider: modelProvider(im.model), servedModels: servedModels(im.calls),
+        promptVersion: c.promptVersion == null ? null : String(c.promptVersion),
+        responseIds: { stage1: respOf('stage1'), stage2: respOf('stage2') }, calls,
+        sourceSha256: info.sha256 || null, sourcePixelSha256: info.pixelSha256 || null,
+        image: { file: trainingFileNames(id).png, width: info.width == null ? null : info.width, height: info.height == null ? null : info.height,
+          sha256: p.sha256, pixelSha256: p.pixelSha256, pixelHashMethod: p.pixelHashMethod,
+          masks: (ai.masks || []).map(rect), masksAtSave: (im.masks || []).map(rect) },
+        stage1Raw: ai.stage1, stage2Raw: ai.stage2,
+        stage2Original: { bodies: ai.bodies, labels: ai.labels },
+        rejected, needsManual: { ai: aiNeeds, final: finalNeeds },
+        hiddenFrom: hid === null ? null : { index: hid, label: Array.isArray(im.labels) ? im.labels[hid] || null : null },
+        final: { labels: im.labels || null, reportText: typeof c.reportText === 'string' ? c.reportText : '',
+          unchecked: Array.isArray(c.unchecked) ? c.unchecked : [] },
+      });
+    }
+    // 覆蓋前檢查：既有 ai/<id>.json 屬於另一張原圖（像素雜湊前 8 碼相同、全長不同）→ { reason: 'different' }；
+    // 內容無法解析 → { reason: 'unreadable' }；空檔、相同原圖或沒有記錄 → null（可覆蓋）
+    function trainingCollision(existingText, im) {
+      const t = String(existingText == null ? '' : existingText);
+      if (!t.trim()) return null;
+      let old;
+      try { old = JSON.parse(t); } catch (e) { return { reason: 'unreadable' }; }
+      const prev = old && typeof old.sourcePixelSha256 === 'string' ? old.sourcePixelSha256.toLowerCase() : null;
+      const cur = im && im.imageInfo && im.imageInfo.pixelSha256 ? String(im.imageInfo.pixelSha256).toLowerCase() : null;
+      return prev && cur && prev !== cur ? { reason: 'different' } : null;
+    }
+
     // ---------- 剪貼簿貼上 ----------
     // 貼到哪一欄：單張 → neutral；兩張 → 先填第一個空欄（flexion、extension），都有影像時用選取欄位（預設 flexion）。
     function pasteTargetRole(mode, loadedRoles, selectedRole) {
@@ -3200,7 +3305,7 @@
     // 換部位時套用到每張影像的結果欄位（遮罩與影像保留）
     function resultResetFields() {
       return { status: 'idle', phase: '', error: null, calls: [], model: null, stage1: null, bodies: null, labels: null,
-        rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null };
+        rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null, aiOriginal: null };
     }
     // 頸椎模式下第 1 階段自報部位不符時的提示；其餘回 null
     function regionMismatchMessage(region, stage1Json) {
@@ -3225,16 +3330,17 @@
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
       baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
       insertPosition, insertLevel, removeLevel, refitBox, addableLevels, contextAddItems, addPrompt,
-      shiftStage1, promptsFor, addCandidates, resultResetFields, regionMismatchMessage, stage1ErrorMessage };
+      shiftStage1, promptsFor, addCandidates, resultResetFields, regionMismatchMessage, stage1ErrorMessage,
+      trainingId, trainingFileNames, trainingMasks, aiSnapshot, buildTrainingCorrected, buildTrainingAi, trainingCollision };
   })();
   if (typeof module !== 'undefined' && module.exports) module.exports = UiCore;
 </script>
 <!-- 主介面：DOM、Canvas 與流程控制（Task 7 以 Chrome 實跑驗證）。
      測試掛勾：window.__SPINE_AI_MOCK__ = { respond: async (request, meta) => message }
        request 為實際要送給 API 的完整請求物件，meta = { stage:'stage1'|'stage2', imageIndex, role }；
-       回傳仿 Anthropic Message 的物件（content、stop_reason、stop_details、usage、model），或拋出仿 SDK 的錯誤。
+       回傳仿 Anthropic Message 的物件（content、stop_reason、stop_details、usage、model，可帶 id），或拋出仿 SDK 的錯誤。
        選 GPT 模型時 meta.provider === 'openai'，request 為 Responses API 請求（input、image_url），
-       要回傳仿 OpenAI Response 的物件（status、output、usage、model）；Anthropic 時 meta.provider === 'anthropic'。
+       要回傳仿 OpenAI Response 的物件（status、output、usage、model，可帶 id）；Anthropic 時 meta.provider === 'anthropic'。
        設定後不載入 SDK、不需要 API Key；每次呼叫時才讀取，所以可在頁面載入後再設定。
      window.SpineAiApp 提供 snapshot() 與幾個操作函式，供測試檢查狀態。 -->
 <script id="app-main">
@@ -3265,7 +3371,9 @@
     globalError: null,
     pasteSel: null, // 醫師點選的貼上欄位（flexion／extension）
   };
-  // 測試可替換：(client, params) => Promise<{ json, usage, model, stopReason, latencyMs }>
+  // 儲存訓練資料：dir＝資料夾 handle（IndexedDB 保存）；permOk＝本次開頁面已確認寫入權限
+  const training = { dir: null, permOk: false, saving: false, status: '', kind: '' };
+  // 測試可替換：(client, params) => Promise<{ json, usage, model, stopReason, latencyMs, responseId }>
   let callStageImpl = (client, params) => ApiClient.callStage(client, params);
 
   const rolesFor = mode => (mode === 'dynamic' ? ['flexion', 'extension'] : ['neutral']);
@@ -3347,6 +3455,7 @@
       status: 'idle', phase: '', phaseStart: 0, error: null, calls: [], model: null,
       stage1: null, bodies: null, labels: null, rejected: [], hiddenFrom: null, selected: -1,
       confirmed: false, confirmedAt: null,
+      aiOriginal: null, // 校正前快照（儲存訓練資料用）：第 2 階段結果寫入時深拷貝
     };
   }
 
@@ -3438,6 +3547,7 @@
     c.height = h;
     return c;
   }
+  // 儲存訓練資料時以 { ...im, masks: 送出當時的遮罩快照 } 呼叫（送出後遮罩仍可改）
   function maskedCanvas(im) {
     const c = makeCanvas(im.W, im.H);
     const g = c.getContext('2d', { willReadFrequently: true });
@@ -3553,18 +3663,21 @@
     const call = (stage, params) => callStageImpl(clientFor(client, meta(stage)), params);
     // 要求的模型記在這張影像上：重試另一張時改了下拉選單，不會影響這張的進度與匯出
     Object.assign(im, { status: 'running', phase: 'stage1', phaseStart: Date.now(), error: null, calls: [], model,
-      stage1: null, bodies: null, labels: null, rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null });
+      stage1: null, bodies: null, labels: null, rejected: [], hiddenFrom: null, selected: -1, confirmed: false, confirmedAt: null,
+      aiOriginal: null });
     renderAll();
-    let masked = null;
+    let masked = null, sentMasks = null, stage1Raw = null;
     try {
       let content1;
       try {
+        sentMasks = JSON.parse(JSON.stringify(im.masks)); // 實際送出的遮罩（儲存訓練資料時用這份重畫遮罩後影像）
         masked = maskedCanvas(im);
         const plan1 = UiCore.stage1Plan(im.W, im.H, P.anchorCrops, cfg.anchorCropNames);
         content1 = UiCore.buildStage1Content(plan1.map(p => toPngB64(renderGrid(masked, p))), P.stage1.user, UiCore.stage1ImageNames(region));
       } catch (e) { throw new LocalError('第 1 階段影像準備失敗。', e && e.message); }
       const r1 = await call('stage1', UiCore.stageParams(P, 'stage1', model, content1));
-      im.calls.push({ stage: 'stage1', latencyMs: r1.latencyMs, usage: r1.usage, model: r1.model });
+      im.calls.push({ stage: 'stage1', latencyMs: r1.latencyMs, usage: r1.usage, model: r1.model, responseId: r1.responseId || null });
+      stage1Raw = JSON.parse(JSON.stringify(r1.json)); // 模型原始第 1 階段 JSON（之後補節會改寫 im.stage1）
       // 模型自報的部位與選擇不符：先擋下，不送第 2 階段
       const mismatch = UiCore.regionMismatchMessage(region, r1.json);
       if (mismatch) throw new LocalError(mismatch);
@@ -3584,10 +3697,12 @@
       } catch (e) { throw new LocalError('第 2 階段影像準備失敗。', e && e.message); }
       masked.width = masked.height = 0;
       const r2 = await call('stage2', UiCore.stageParams(P, 'stage2', model, content2));
-      im.calls.push({ stage: 'stage2', latencyMs: r2.latencyMs, usage: r2.usage, model: r2.model });
+      im.calls.push({ stage: 'stage2', latencyMs: r2.latencyMs, usage: r2.usage, model: r2.model, responseId: r2.responseId || null });
       const v2 = PipelineCore.validateStage2(r2.json, boxes, im.stage1);
       // 節數取第一階段 suggestedS1Index／suggestedC2Index（R16：不以第二階段覆寫）；節數確認一律清除（I1）
-      Object.assign(im, UiCore.stage2ResultFields(im.stage1, v2, region));
+      const fields = UiCore.stage2ResultFields(im.stage1, v2, region);
+      // 校正前快照：寫入結果的同時深拷貝（醫師之後就地拖曳、補點、改名都不影響）
+      Object.assign(im, fields, { aiOriginal: UiCore.aiSnapshot({ masks: sentMasks, stage1: stage1Raw, stage2: r2.json, fields }) });
       if (images()[state.active] === im) state.tool = 'review';
     } catch (e) {
       im.status = 'failed';
@@ -3610,9 +3725,11 @@
     if (r.discard) ta.value = '';
     state.reportDirty = r.dirty;
     state.reportCarried = r.carried;
+    if (!training.saving) setTrainingStatus('', ''); // 上一份檢查的儲存結果訊息不留到新檢查
   }
 
   async function startRun(onlyIndex = null) {
+    if (training.saving) return; // 儲存訓練資料進行中：不重設 aiOriginal
     const list = images();
     const chk = UiCore.runStartCheck({ running: state.running, mode: state.mode, count: list.length });
     if (chk.action === 'noop') return; // 執行中再按：什麼都不做
@@ -4391,7 +4508,7 @@
     $('toolReview').disabled = !(im && im.bodies);
     $('maskDelete').disabled = !(im && maskMode && im.selMask >= 0);
     $('maskReset').disabled = !(im && maskMode);
-    $('startBtn').disabled = state.running;
+    $('startBtn').disabled = state.running || training.saving;
     $('startBtn').textContent = state.running ? '標註中…' : '開始標註';
     $('toolHint').textContent = maskMode ? '' : state.adding ? UiCore.addPrompt(state.adding.name, state.adding.done, state.region)
       : '拖動點位；點選椎體可改名或補點。右鍵：補點或移動角點。';
@@ -4412,6 +4529,7 @@
     ta.readOnly = v.readOnly;
     $('copyBtn').disabled = !v.copyEnabled;
     $('exportBtn').disabled = !v.exportEnabled;
+    $('saveTrainingBtn').disabled = !v.exportEnabled || training.saving; // 啟用條件同匯出
     $('regenBtn').classList.toggle('hidden', !v.showRegen);
     $('keepBtn').classList.toggle('hidden', !v.showKeep);
     const modelNote = UiCore.modelMismatchNote(list.filter(im => im.status === 'done' || im.status === 'failed'));
@@ -4490,6 +4608,198 @@
     }
   }
 
+  // ---------- 儲存訓練資料（docs/superpowers/specs/2026-12-14-training-capture-design.md）----------
+  // 每張影像三個檔：<id>_masked.png（實際送出的遮罩後全圖）、<id>.json（校正後 v2.3）、<id>_ai.json（模型原始輸出與校正前快照）。
+  // Chrome 用 File System Access API 寫進醫師選的資料夾（handle 存 IndexedDB）；不支援時改為下載。檔名與內容都不含原始檔名。
+  const TRAIN_DB = 'spine-ai-report', TRAIN_STORE = 'handles', TRAIN_KEY = 'trainingDir', TRAIN_RW = { mode: 'readwrite' };
+  function idbTx(mode, fn) {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') { reject(new Error('no indexedDB')); return; }
+      const open = indexedDB.open(TRAIN_DB, 1);
+      open.onupgradeneeded = () => open.result.createObjectStore(TRAIN_STORE);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        try {
+          const tx = db.transaction(TRAIN_STORE, mode);
+          const req = fn(tx.objectStore(TRAIN_STORE));
+          tx.oncomplete = () => { db.close(); resolve(req ? req.result : undefined); };
+          tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+        } catch (e) { db.close(); reject(e); } // 例如 handle 無法存入（DataCloneError）：只是下次開頁面要重選
+      };
+    });
+  }
+  function setTrainingStatus(text, kind) {
+    training.status = text || '';
+    training.kind = text ? kind || '' : '';
+    renderTraining();
+  }
+  function renderTraining() {
+    const fsApi = typeof window.showDirectoryPicker === 'function';
+    const name = training.dir && training.dir.name ? training.dir.name : '';
+    $('trainingFolder').textContent = name ? `訓練資料夾：${name}` : '';
+    $('trainingFolder').classList.toggle('hidden', !name);
+    $('trainingFolderBtn').classList.toggle('hidden', !(name && fsApi));
+    $('trainingFolderBtn').disabled = training.saving;
+    // 儲存中不可換部位、換模式、重新標註（儲存迴圈用的是按下時的部位與影像）
+    for (const id of ['regionLumbar', 'regionCervical', 'modeSingle', 'modeDynamic']) $(id).disabled = training.saving;
+    $('startBtn').disabled = state.running || training.saving;
+    const el = $('trainingStatus');
+    el.textContent = training.status;
+    el.className = !training.status ? 'banner hidden' : training.kind === 'error' ? 'error' : training.kind === 'warn' ? 'banner warn' : 'banner ok';
+  }
+  async function pickTrainingDir() {
+    const h = await window.showDirectoryPicker({ id: 'spine-training-data', mode: 'readwrite' });
+    training.dir = h;
+    training.permOk = true; // 以 readwrite 選取時已取得權限
+    idbTx('readwrite', s => s.put(h, TRAIN_KEY)).catch(() => {}); // 存不進去不影響這次儲存
+    renderTraining();
+    return h;
+  }
+  // 第一次：選資料夾；之後每次開頁面第一次儲存：確認寫入權限（必要時 Chrome 跳一次允許）。都在點擊後第一個 await 之前呼叫
+  async function ensureTrainingDir() {
+    if (!training.dir) return pickTrainingDir();
+    if (!training.permOk) {
+      const d = training.dir;
+      let p = typeof d.queryPermission === 'function' ? await d.queryPermission(TRAIN_RW) : 'prompt';
+      if (p !== 'granted' && typeof d.requestPermission === 'function') p = await d.requestPermission(TRAIN_RW);
+      if (p !== 'granted') {
+        throw new LocalError(`沒有資料夾「${d.name || ''}」的寫入權限，訓練資料沒有儲存。請再按一次並選「允許」，或按「更換資料夾」。`);
+      }
+      training.permOk = true;
+    }
+    return training.dir;
+  }
+  function fsReason(e) {
+    const n = e && e.name;
+    if (n === 'NotAllowedError' || n === 'SecurityError') return '沒有寫入權限';
+    if (n === 'QuotaExceededError') return '磁碟空間不足';
+    if (n === 'NotFoundError') return '找不到資料夾（可能已被移動或刪除）';
+    if (n === 'NoModificationAllowedError' || n === 'InvalidModificationError') return '檔案被其他程式鎖住';
+    return '寫檔失敗' + (n ? `（${n}）` : '');
+  }
+  // 寫一個檔（同名覆蓋）。新檔寫入失敗時移除 getFileHandle 建出的空檔，不留 0 位元組的檔
+  async function writeTrainingFile(dir, name, blob) {
+    let existed = true;
+    try { await dir.getFileHandle(name); } catch (e) { if (e && e.name === 'NotFoundError') existed = false; else throw e; }
+    try {
+      const fh = await dir.getFileHandle(name, { create: true });
+      const w = await fh.createWritable(); // 預設不保留舊內容：同名直接覆蓋
+      try {
+        await w.write(blob);
+        await w.close();
+      } catch (e) {
+        try { await w.abort(); } catch (_) { /* 已關閉或不支援 */ }
+        throw e;
+      }
+    } catch (e) {
+      if (!existed && typeof dir.removeEntry === 'function') { try { await dir.removeEntry(name); } catch (_) { /* 移不掉就算了 */ } }
+      throw e;
+    }
+  }
+  async function readTrainingText(dir, name) {
+    let fh;
+    try { fh = await dir.getFileHandle(name); } catch (e) { if (e && e.name === 'NotFoundError') return null; throw e; }
+    return (await fh.getFile()).text();
+  }
+  function downloadTrainingFile(name, blob) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); // 與 click 同步，攔截下載的測試才能配對檔名與內容
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  const canvasPng = c => new Promise((resolve, reject) =>
+    c.toBlob(b => (b && b.size ? resolve(b) : reject(new LocalError('遮罩後影像無法轉成 PNG'))), 'image/png'));
+  // 一張影像的三個 Blob。PNG 塗黑送出時 ∪ 儲存時的遮罩；<id>.json 的 sha256／pixelSha256 是這個 PNG 本身的
+  // （用與載入影像相同的 calculateFileSha256／calculatePixelSha256），標註工具才能直接配對
+  async function trainingFiles(im, id, ctx) {
+    if (!im.aiOriginal) throw new LocalError('找不到模型原始輸出（請重新標註後再存）');
+    const c = maskedCanvas({ ...im, masks: UiCore.trainingMasks(im) });
+    let png;
+    try { png = await canvasPng(c); } finally { c.width = c.height = 0; }
+    const [sha256, pixelSha256] = await Promise.all([calculateFileSha256(png), calculatePixelSha256(png)]);
+    const info = { sha256, pixelSha256, pixelHashMethod: PIXEL_HASH_METHOD, size: png.size };
+    const ai = UiCore.buildTrainingAi(im, { ...ctx, png: info });
+    const corrected = UiCore.buildTrainingCorrected(im, ctx.savedAt, ctx.region, info);
+    if (!ai || !corrected) throw new LocalError('找不到模型原始輸出（請重新標註後再存）');
+    const json = o => new Blob([JSON.stringify(o, null, 2)], { type: 'application/json' });
+    return { names: UiCore.trainingFileNames(id), png, json: json(corrected), ai: json(ai) };
+  }
+  async function saveTraining() {
+    const list = images();
+    if (training.saving || state.running || !UiCore.allConfirmed(list)) return;
+    const fsApi = typeof window.showDirectoryPicker === 'function';
+    training.saving = true;
+    setTrainingStatus('儲存中…', '');
+    updateReport();
+    try {
+      let dir = null;
+      if (fsApi) {
+        try { dir = await ensureTrainingDir(); } catch (e) {
+          if (e && e.name === 'AbortError') setTrainingStatus('沒有選擇資料夾，訓練資料沒有儲存。', 'warn');
+          else setTrainingStatus(e && e.local ? e.userMessage : `無法開啟訓練資料夾（${fsReason(e)}），訓練資料沒有儲存。`, 'error');
+          return;
+        }
+      }
+      const savedAt = new Date().toISOString(); // 同時是 <id>.json 的 exportDate：兩者相同＝同一次儲存寫出的
+      const ctx = { region: state.region, mode: state.mode, savedAt, promptVersion: PROMPTS.version,
+        reportText: $('reportText').value, unchecked: state.unchecked.slice() };
+      const ok = [], failed = [];
+      for (const im of list) {
+        const id = UiCore.trainingId(im, ctx.region);
+        const who = id ? `${ROLE_TEXT[im.role]}（${id}）` : ROLE_TEXT[im.role];
+        try {
+          if (!id) throw new LocalError('沒有像素雜湊，無法命名');
+          const f = await trainingFiles(im, id, ctx), n = f.names;
+          if (dir) {
+            const aiDir = await dir.getDirectoryHandle(n.aiDir, { create: true });
+            const col = UiCore.trainingCollision(await readTrainingText(aiDir, n.ai), im);
+            if (col) {
+              throw new LocalError(col.reason === 'different'
+                ? `資料夾裡已有 ${n.aiDir}/${n.ai}，但屬於另一張原圖（像素雜湊不同），為避免覆蓋沒有儲存`
+                : `資料夾裡的 ${n.aiDir}/${n.ai} 無法讀取，為避免覆蓋沒有儲存（請先移走該檔）`);
+            }
+            await writeTrainingFile(dir, n.png, f.png);
+            await writeTrainingFile(dir, n.json, f.json);
+            await writeTrainingFile(aiDir, n.ai, f.ai); // AI 輸出最後寫：中途失敗時看得出這次沒存完整
+          } else {
+            downloadTrainingFile(n.png, f.png);
+            downloadTrainingFile(n.json, f.json);
+            downloadTrainingFile(n.aiDownload, f.ai);
+          }
+          ok.push(id);
+        } catch (e) {
+          if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) training.permOk = false; // 下次重新要求權限
+          failed.push(`${who}沒有存成功：${e && e.local ? e.userMessage : fsReason(e)}。`);
+        }
+      }
+      const done = !ok.length ? '' : dir
+        ? `已儲存 ${ok.length} 張影像的訓練資料到資料夾「${dir.name || ''}」（每張 <id>.png、<id>.json、ai/<id>.json，同名覆蓋）：${ok.join('、')}。`
+        : `這個瀏覽器不支援選擇資料夾，已改為下載 ${ok.length * 3} 個檔案（<id>.png、<id>.json、<id>.ai.json）：${ok.join('、')}。`;
+      setTrainingStatus([done, ...failed].filter(Boolean).join('\n'), failed.length ? 'error' : '');
+    } finally {
+      training.saving = false;
+      renderTraining();
+      updateReport();
+    }
+  }
+  async function changeTrainingDir() {
+    if (training.saving || typeof window.showDirectoryPicker !== 'function') return;
+    try {
+      await pickTrainingDir();
+      setTrainingStatus(`之後的訓練資料會存到資料夾「${training.dir.name || ''}」。`, '');
+    } catch (e) {
+      if (!(e && e.name === 'AbortError')) setTrainingStatus(`無法開啟資料夾（${fsReason(e)}）。`, 'error');
+    }
+  }
+  // 上次選的資料夾（權限要在使用者點擊後才能要求）
+  idbTx('readonly', s => s.get(TRAIN_KEY)).then(h => {
+    if (h && !training.dir && typeof h.getFileHandle === 'function') { training.dir = h; training.permOk = false; renderTraining(); }
+  }).catch(() => {});
+
   function renderAll() {
     const title = state.region === 'C' ? '頸椎側照 AI 標註與報告' : '腰椎側照 AI 標註與報告';
     $('pageTitle').textContent = title;
@@ -4506,6 +4816,7 @@
     renderSide();
     draw();
     updateReport();
+    renderTraining();
   }
 
   // ---------- 綁定 ----------
@@ -4520,7 +4831,7 @@
   renderKeyRows();
   for (const id of ['regionLumbar', 'regionCervical']) {
     $(id).addEventListener('change', e => {
-      if (state.running) {
+      if (state.running || training.saving) {
         $(state.region === 'C' ? 'regionCervical' : 'regionLumbar').checked = true;
         return;
       }
@@ -4540,7 +4851,7 @@
   }
   for (const id of ['modeSingle', 'modeDynamic']) {
     $(id).addEventListener('change', e => {
-      if (state.running) {
+      if (state.running || training.saving) {
         $(state.mode === 'dynamic' ? 'modeDynamic' : 'modeSingle').checked = true;
         return;
       }
@@ -4589,6 +4900,8 @@
   $('keepBtn').addEventListener('click', () => { state.reportCarried = false; updateReport(); });
   $('copyBtn').addEventListener('click', copyReport);
   $('exportBtn').addEventListener('click', exportJson);
+  $('saveTrainingBtn').addEventListener('click', saveTraining);
+  $('trainingFolderBtn').addEventListener('click', changeTrainingDir);
 
   // 測試用：狀態快照（不含影像與 API Key）與操作函式
   window.SpineAiApp = {
@@ -4605,11 +4918,13 @@
         uncheckedVisible: !$('reportUnchecked').classList.contains('hidden'),
         regenVisible: !$('regenBtn').classList.contains('hidden'), keepVisible: !$('keepBtn').classList.contains('hidden'),
         copyEnabled: !$('copyBtn').disabled, exportEnabled: !$('exportBtn').disabled,
+        training: { enabled: !$('saveTrainingBtn').disabled, saving: training.saving, folder: $('trainingFolder').textContent,
+          changeVisible: !$('trainingFolderBtn').classList.contains('hidden'), status: training.status, kind: training.kind },
         images: images().map(im => ({ role: im.role, W: im.W, H: im.H, imageInfo: im.imageInfo, masks: im.masks,
           status: im.status, phase: im.phase, error: im.error, calls: im.calls, model: im.model,
           otherServedModels: UiCore.otherServedModels(im), stage1: im.stage1, bodies: im.bodies,
           labels: im.labels, rejected: im.rejected, hiddenFrom: Number.isInteger(im.hiddenFrom) ? im.hiddenFrom : null,
-          confirmed: im.confirmed, confirmedAt: im.confirmedAt, view: im.view, selected: im.selected,
+          confirmed: im.confirmed, confirmedAt: im.confirmedAt, view: im.view, selected: im.selected, hasAiOriginal: Boolean(im.aiOriginal),
           needsManual: im.bodies ? UiCore.computeNeedsManual(PipelineCore.toLevels(im.bodies, im.labels, state.region), state.region, UiCore.manualOpts(im)) : [] })),
       }));
     },
@@ -4632,6 +4947,8 @@
       im.selMask = -1;
       renderAll();
     },
+    // 測試用：模擬開頁面時從 IndexedDB 讀回的資料夾 handle（尚未確認權限）
+    setTrainingDir(handle) { training.dir = handle || null; training.permOk = false; renderTraining(); },
     setCallStageImpl(fn) { callStageImpl = typeof fn === 'function' ? fn : (c, p) => ApiClient.callStage(c, p); },
   };
 
