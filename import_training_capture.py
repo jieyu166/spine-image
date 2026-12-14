@@ -13,14 +13,14 @@ capture 資料夾（每張影像三個檔，<id> = L|C_<原圖像素雜湊前 8 
   - ai/<id>.json 的 sourcePixelSha256 前 8 碼等於 <id> 的 8 碼；role／region／id 與 <id> 一致；savedAt 可解析
 排除：
   - 外部測試集：sourcePixelSha256 比 holdout 影像的 r-channel 指紋，sourceSha256 比 holdout 的 image.sha256
-    （holdout 原圖讀不到、清單不完整或找不到清單 → 整批停止，exit 3）
+    （預設檢查 manifests/ 裡全部 holdout_*.json；任一清單的原圖讀不到、清單不完整或找不到清單 → 整批停止，exit 3）
   - 重複：原圖已在 Images/（像素指紋或檔案雜湊相同）、已匯入過（依先前的匯入紀錄）、同一批同一張原圖出現兩次
 匯入：複製到 Images/capture_YYYYMM/CAP<savedAt 的 UTC 時間 14 碼>-<角色>.png／.json（JSON 的 imageInfo.filename 同步改名）。
   AI 輸出留在原 capture 資料夾，不複製進 Images/。
 紀錄：endplate_training_data/manifests/capture_import_<YYYYMMDD-HHMMSS>.json（--dry-run 不寫）。
 
 用法：
-  python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <manifest>]
+  python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <manifest> ...]
                                     [--allowlist-out <新 allowlist>] [--allowlist-in <舊 allowlist>]
 exit code：0 完成（含部分跳過或拒絕）；2 參數或環境錯誤（不做任何事）；3 外部測試集檢查失敗（fail closed，不做任何事）。
 """
@@ -329,10 +329,16 @@ def run(capture_dir, *, root=ROOT, holdout=None, allowlist_in=None, allowlist_ou
     prev_sources, prev_targets = previous_imports(manifest_dir)
 
     # 外部測試集：先載入，失敗就整批停止（任何檔案都還沒動）
-    holdout_path = Path(holdout) if holdout is not None else latest(manifest_dir, 'holdout_*.json')
-    if holdout_path is None:
+    # 預設檢查 manifests/ 裡全部 holdout_*.json（2026-12-14 修訂）；--holdout 可重複，只檢查指定的清單
+    if holdout:
+        holdout_paths = [Path(p) for p in ([holdout] if isinstance(holdout, (str, Path)) else holdout)]
+    else:
+        holdout_paths = sorted(manifest_dir.glob('holdout_*.json'))
+    if not holdout_paths:
         raise HoldoutError(f'找不到外部測試集清單（{manifest_dir.name}/holdout_*.json）；用 --holdout 指定')
-    hold = holdout_hashes(paths=[holdout_path])
+    hold = holdout_hashes(paths=holdout_paths)
+    if holdout and len(hold['manifests']) != len(holdout_paths):
+        raise HoldoutError('--holdout 指定的檔案有不是外部測試集清單的（kind 不是 holdout）')
     log(f'外部測試集：{", ".join(hold["manifests"])}（{len(hold["files"])} 個檔案雜湊、{len(hold["pixels"])} 個像素指紋）')
 
     ids = candidate_ids(capture_dir)
@@ -430,7 +436,7 @@ def run(capture_dir, *, root=ROOT, holdout=None, allowlist_in=None, allowlist_ou
         f"外部測試集 {counts['holdout']}、拒絕 {counts['rejected']}")
 
     result = {'version': '1.0', 'kind': 'capture_import', 'created_at': datetime.now().isoformat(timespec='seconds'),
-              'capture_dir': str(capture_dir), 'holdout_manifest': holdout_path.name,
+              'capture_dir': str(capture_dir), 'holdout_manifests': [p.name for p in holdout_paths],
               'holdout_names': hold['manifests'], 'dry_run': dry_run, 'counts': counts, 'entries': out_entries,
               'allowlist_in': allow_src.name if allow_src else None, 'allowlist_out': None}
     if dry_run:
@@ -461,7 +467,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('capture_dir', type=Path, help='「儲存訓練資料」選的資料夾')
     parser.add_argument('--dry-run', action='store_true', help='只列出結果，不複製、不寫紀錄與 allowlist')
-    parser.add_argument('--holdout', type=Path, help='外部測試集清單；預設 manifests/ 裡檔名排序最後的 holdout_*.json')
+    parser.add_argument('--holdout', type=Path, action='append',
+                        help='外部測試集清單，可重複指定；預設檢查 manifests/ 裡全部 holdout_*.json')
     parser.add_argument('--allowlist-out', type=Path, help='寫出新的 allowlist（舊 allowlist ＋ 這批匯入），不改舊檔')
     parser.add_argument('--allowlist-in', type=Path, help='舊 allowlist；預設 manifests/ 裡檔名排序最後的 training_allowlist_*.json')
     parser.add_argument('--root', type=Path, default=ROOT, help=argparse.SUPPRESS)   # 測試用：專案根目錄

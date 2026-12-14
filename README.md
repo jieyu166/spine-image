@@ -346,11 +346,11 @@ python api_server_vertebra.py   # http://localhost:8001
 把 `spine-ai-report.html`「儲存訓練資料」存出的資料夾（格式見下方「儲存訓練資料（2026-12-14）」）匯入 `Images/`。設計：`docs/superpowers/specs/2026-12-14-training-capture-import-design.md`。
 
 ```bash
-python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <manifest>] [--allowlist-out <新檔>] [--allowlist-in <舊檔>]
+python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <manifest> ...] [--allowlist-out <新檔>] [--allowlist-in <舊檔>]
 ```
 
 - `--dry-run`：只列出每張的結果，不複製、不寫紀錄與 allowlist。
-- `--holdout`：外部測試集清單，預設 `endplate_training_data/manifests/` 裡檔名排序最後的 `holdout_*.json`。
+- `--holdout`：外部測試集清單。預設檢查 `endplate_training_data/manifests/` 裡**全部** `holdout_*.json`（2026-12-14 修訂，與 `regenerate_splits.py` 一致）；可重複指定，只檢查指定的清單（指定的檔不是 holdout 清單也會停止）。
 - `--allowlist-out`：寫一個新的 allowlist，內容是舊 allowlist 加上這批匯入的影像與 JSON 的 SHA-256；舊檔不修改，新檔已存在時拒絕。舊檔預設是檔名排序最後的 `training_allowlist_*.json`，也可用 `--allowlist-in` 指定。
 - **逐張檢查，不符合就拒絕並點名原因，不中止整批**：
   - 三個檔齊全。
@@ -359,7 +359,7 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
   - `ai/<id>.json` 的 `sourcePixelSha256` 前 8 碼等於 `<id>` 的 8 碼；沒有這個欄位就拒絕。
   - `role`、`region` 與 `<id>` 一致。
   - `savedAt` 可以解析。
-- **外部測試集**：拿 `ai/<id>.json` 的 `sourcePixelSha256` 比 holdout 影像的像素指紋（與 `export_medsam_onnx.rchannel_fingerprint` 同算法），`sourceSha256` 比 holdout 的 `image.sha256`，任一相符就不匯入。找不到清單、或 holdout 原圖讀不到、不是 PNG、清單不完整時，整批停止（exit 3），什麼都不寫。
+- **外部測試集**：拿 `ai/<id>.json` 的 `sourcePixelSha256` 比 holdout 影像的像素指紋（與 `export_medsam_onnx.rchannel_fingerprint` 同算法），`sourceSha256` 比 holdout 的 `image.sha256`，任一相符就不匯入。找不到清單、或任一清單的 holdout 原圖讀不到、不是 PNG、清單不完整時，整批停止（exit 3），什麼都不寫。
 - **重複**：以下三種情況都不匯入：
   - 原圖已在 `Images/`（PNG 像素指紋或檔案雜湊相同，跳過 `_json_backups/`），或已在先前的匯入紀錄裡。
   - 同一批裡同一張原圖出現兩次：兩張都拒絕。
@@ -373,6 +373,9 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
   - PNG、原 JSON、新 JSON 的 SHA-256。
   - `sourcePixelSha256`、`sourceSha256`。
 - **exit code**：0 完成（含部分跳過或拒絕）；2 參數或環境錯誤，例如 capture 資料夾不存在或放在 `Images/` 裡、allowlist 找不到或輸出檔已存在、先前的匯入紀錄讀不到；3 外部測試集檢查失敗。
+- **已知限制**：
+  - 重複比對只有 PNG 會比像素指紋；`Images/` 裡的 JPG 只比檔案雜湊（瀏覽器與 OpenCV 的 JPEG 解碼結果可能不同），DICOM 不比。原圖如果是 JPG 或 DICOM 而且已在 `Images/`，可能判斷不出重複，匯入前請自己確認。
+  - 複製到一半中斷（斷電、磁碟錯誤）時，已複製的檔不會寫進匯入紀錄。下次執行會因為目標已存在而拒絕那幾張（不覆蓋），要先手動刪掉 `Images/capture_YYYYMM/` 裡那幾個 `CAP…` 檔再重跑。
 - 測試：`python -m pytest tests/test_import_training_capture.py`（合成影像，不碰真實 `Images/`）。
 
 ---

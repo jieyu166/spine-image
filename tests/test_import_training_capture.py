@@ -205,6 +205,40 @@ def test_holdout_match_by_file_sha256_is_excluded(env):
     assert not (env['images'] / 'capture_202612').exists()
 
 
+def test_default_checks_all_holdout_manifests_match_only_in_older(env):
+    cap = make_capture(env['capture'], 23)
+    write_holdout(env['manifests'], env['tmp'] / 'h_old', [cap['src']], name='holdout_20980101')   # 比 20990101 舊
+    assert run_main(env) == 0
+    [rec] = records(env)
+    status, reason = status_of(rec)[cap['id']]
+    assert status == 'holdout' and 'holdout_20980101' in reason
+    assert not (env['images'] / 'capture_202612').exists()
+    data = json.loads(rec.read_text(encoding='utf-8'))
+    assert data['holdout_manifests'] == ['holdout_20980101.json', 'holdout_20990101.json']
+
+
+def test_default_fails_closed_when_older_manifest_is_unreadable(env):
+    make_capture(env['capture'], 24)
+    holdout_dir = env['tmp'] / 'h_old'
+    write_holdout(env['manifests'], holdout_dir, [], name='holdout_20980101', extra_entries=[
+        {'image': {'path': str(holdout_dir / 'gone.png'), 'sha256': 'ab' * 32}}])
+    assert run_main(env) == 3
+    assert records(env) == [] and not (env['images'] / 'capture_202612').exists()
+
+
+def test_repeated_holdout_option_restricts_to_given_manifests(env):
+    a = make_capture(env['capture'], 25, 'flexion')
+    b = make_capture(env['capture'], 26, 'extension')
+    pa = write_holdout(env['tmp'] / 'm1', env['tmp'] / 'h_a', [a['src']], name='holdout_a')
+    pb = write_holdout(env['tmp'] / 'm2', env['tmp'] / 'h_b', [b['src']], name='holdout_b')
+    holdout_dir = env['tmp'] / 'h_bad'                         # manifests/ 裡壞掉的清單：有指定時不讀
+    write_holdout(env['manifests'], holdout_dir, [], name='holdout_20980101', extra_entries=[
+        {'image': {'path': str(holdout_dir / 'gone.png'), 'sha256': 'ab' * 32}}])
+    assert run_main(env, '--holdout', str(pa), '--holdout', str(pb)) == 0
+    st = status_of(records(env)[0])
+    assert st[a['id']][0] == 'holdout' and st[b['id']][0] == 'holdout'
+
+
 def test_explicit_holdout_manifest_is_used(env):
     cap = make_capture(env['capture'], 4)
     path = write_holdout(env['tmp'] / 'elsewhere', env['tmp'] / 'h2', [cap['src']], name='holdout_custom')

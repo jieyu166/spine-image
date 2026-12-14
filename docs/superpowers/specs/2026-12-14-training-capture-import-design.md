@@ -4,7 +4,7 @@
 把 `spine-ai-report.html`「儲存訓練資料」存出的資料夾（`<id>.png`、`<id>.json`、`ai/<id>.json`；`<id>` = `L|C_<原圖像素雜湊前8碼>_<角色>`）安全地匯入既有訓練資料 `Images/`，讓 `regenerate_splits.py` 與 `train_vertebra_model*.py` 直接使用。
 
 ## 已核定
-- **腳本**：`import_training_capture.py <capture資料夾> [--dry-run] [--allowlist-out <path>] [--holdout <manifest>]`（holdout 預設最新的 `endplate_training_data/manifests/holdout_*.json`）。
+- **腳本**：`import_training_capture.py <capture資料夾> [--dry-run] [--allowlist-out <path>] [--holdout <manifest>]`（~~holdout 預設最新的 `endplate_training_data/manifests/holdout_*.json`~~〔2026-12-14 修訂：預設檢查全部 holdout 清單（`endplate_training_data/manifests/holdout_*.json`）；`--holdout` 可重複指定，只檢查指定的清單；任一清單的原圖讀不到仍整批停止〕）。
 - **逐張檢查（不符合就拒絕並點名）**：三個檔齊全；`<id>.json` 的 `imageInfo.sha256`／`pixelSha256` 與 PNG 本身一致（r-channel-v1）；`ai/<id>.json` 有 `sourcePixelSha256`（或 `sourceSha256`）且與 `<id>` 的前 8 碼相符。
 - **排除外部測試集**：以 `ai/<id>.json` 的 `sourcePixelSha256` 比 holdout 影像的 r-channel 指紋（與 `export_medsam_onnx.rchannel_fingerprint` 同算法），`sourceSha256` 比 holdout 的 `image.sha256`；任一相符就不匯入。holdout 原圖讀不到時整批停止（fail closed）。
 - **排除重複**：同一原圖已在 `Images/` 訓練資料（像素指紋相同）或已匯入過（依匯入紀錄）就跳過。
