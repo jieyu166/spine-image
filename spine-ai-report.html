@@ -2588,15 +2588,15 @@
       return computeNeedsManual(levels, 'C', opts).filter(n => bodies.indexOf(n) > low);
     }
     // 頸椎側欄「已標示 … 以下看不到。」那行的狀態：label＝標示的節名；t1Sup＝T1 上終板兩角都有（R12：標示整個不適用）；
-    // complete＝標示的那節必要角點已補齊（標示目前不影響報告）。沒有標示回 null
+    // noEffect＝有無標示的 needsManual 相同（標示目前不影響紅框與報告；標示會連帶清除其下各節，不能只看標示節本身）。沒有標示回 null
     function hiddenStatus(levels, opts) {
       const o = opts || {}, i = o.hiddenFrom;
       if (!Number.isInteger(i) || i < 0) return null;
       const label = Array.isArray(o.labels) && i < o.labels.length ? o.labels[i] || null : null;
       const t1 = levels && levels.T1;
-      const lv = label && levels ? levels[label] : null, req = label ? requiredCorners(label, 'C') : [];
+      const withMark = computeNeedsManual(levels, 'C', o), without = computeNeedsManual(levels, 'C', { ...o, hiddenFrom: null });
       return { label, t1Sup: Boolean(t1 && t1.sup && okPt(t1.sup.a) && okPt(t1.sup.p)),
-        complete: Boolean(lv && req.length && req.every(([end, side]) => okPt(lv[end] && lv[end][side]))) };
+        noEffect: JSON.stringify(withMark) === JSON.stringify(without) };
     }
 
     // ---------- I4：未評估清單（缺節段、需人工、方向不合理、只有一張量得到）----------
@@ -4261,7 +4261,7 @@
       const hs = im.bodies[im.hiddenFrom] ? UiCore.hiddenStatus(levels, UiCore.manualOpts(im)) : null;
       if (hs) {
         const row = h('div', undefined, 'row');
-        row.appendChild(h('span', `已標示 ${hs.label || `#${im.hiddenFrom}`} 以下看不到。` + (hs.complete ? '（此節角點已補齊，標示目前不影響報告）' : '')));
+        row.appendChild(h('span', `已標示 ${hs.label || `#${im.hiddenFrom}`} 以下看不到。` + (hs.noEffect ? '（此節角點已補齊，標示目前不影響報告）' : '')));
         const bt = h('button', '取消（重新要求補點）');
         bt.dataset.unhide = '1';
         bt.disabled = Boolean(state.adding);

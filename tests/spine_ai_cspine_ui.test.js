@@ -684,19 +684,33 @@ test('hiddenFrom：resultResetFields 為 null；插入／移除節段時跟著�
   assert.equal(U.insertLevel({ ...im, hiddenFrom: undefined }, 'C2', pt(10, 10), 'C').hiddenFrom, null);
 });
 
-test('hiddenStatus：標示的節名、T1 上終板（okPt 判定）、標示節已補齊', () => {
+test('hiddenStatus：標示的節名、T1 上終板（okPt 判定）、標示目前是否不影響 needsManual', () => {
   const probe = probeIm({ hiddenFrom: 5 });
   const lv = P.toLevels(probe.bodies, probe.labels, 'C');
   assert.equal(U.hiddenStatus(lv, U.manualOpts(probeIm())), null);
-  deepEqual(U.hiddenStatus(lv, U.manualOpts(probe)), { label: 'C7', t1Sup: false, complete: false });
-  // C7 下終板補齊 → complete（標示目前不影響報告）
+  deepEqual(U.hiddenStatus(lv, U.manualOpts(probe)), { label: 'C7', t1Sup: false, noEffect: false });
+  // 最下一節 C7 下終板補齊 → 有無標示 needsManual 都是 [] → noEffect（顯示「標示目前不影響報告」）
   const done = P.toLevels(probe.bodies, probe.labels, 'C');
   done.C7 = full();
-  deepEqual(U.hiddenStatus(done, U.manualOpts(probe)), { label: 'C7', t1Sup: false, complete: true });
+  deepEqual(U.hiddenStatus(done, U.manualOpts(probe)), { label: 'C7', t1Sup: false, noEffect: true });
   // T1 上終板：兩角都是有限座標才算；只有物件但座標 NaN 不算
   const t1 = P.toLevels(probe.bodies, probe.labels, 'C');
   t1.T1 = { sup: { a: pt(0, 820), p: pt(40, 820) } };
   assert.equal(U.hiddenStatus(t1, U.manualOpts(probe)).t1Sup, true);
   t1.T1 = { sup: { a: pt(0, 820), p: pt(NaN, 820) } };
   assert.equal(U.hiddenStatus(t1, U.manualOpts(probe)).t1Sup, false);
+});
+
+test('hiddenStatus：標示中間節（C5）且 C5 已補齊，但 C6／C7 仍靠標示才不紅 → noEffect false（不得顯示「不影響報告」）', () => {
+  // C2–C5 完整、C6／C7 下終板缺，模型說 C7 完整可見；醫師標示 C5（hiddenFrom 3）
+  const im = cleanIm();
+  im.bodies[4].inf = nul(); im.bodies[5].inf = nul();
+  const lv = P.toLevels(im.bodies, im.labels, 'C');
+  deepEqual(U.computeNeedsManual(lv, 'C', U.manualOpts(im)), ['C6', 'C7']);
+  const marked = { ...im, hiddenFrom: 3 };
+  deepEqual(U.computeNeedsManual(lv, 'C', U.manualOpts(marked)), []);
+  deepEqual(U.hiddenStatus(lv, U.manualOpts(marked)), { label: 'C5', t1Sup: false, noEffect: false });
+  // 對照：補齊 C6、C7 後標示確實不再影響 → noEffect true
+  const lvDone = P.toLevels(cleanIm().bodies, LAB, 'C');
+  assert.equal(U.hiddenStatus(lvDone, U.manualOpts(marked)).noEffect, true);
 });
