@@ -107,14 +107,19 @@ class HoldoutError(RuntimeError):
     pass
 
 
-def holdout_hashes(manifest_dir: Path = MANIFEST_DIR) -> dict:
+def holdout_hashes(manifest_dir: Path = MANIFEST_DIR, paths=None) -> dict:
     """外部測試集的檔案 SHA-256 與像素指紋，給瀏覽器模式阻擋用（只有雜湊，沒有影像或病歷號）。
 
     寧可匯出失敗也不能產生不完整的清單：沒有 manifest、沒有影像、任何一張讀不到或算不出指紋，
-    都丟 HoldoutError。只接受 8-bit PNG（JPEG 的 EXIF 方向、16-bit、半透明在瀏覽器與 OpenCV 解碼結果不同）。"""
+    都丟 HoldoutError。只接受 8-bit PNG（JPEG 的 EXIF 方向、16-bit、半透明在瀏覽器與 OpenCV 解碼結果不同）。
+    paths：只讀這幾個清單檔（import_training_capture.py 的 --holdout）；None＝manifest_dir 裡全部 holdout_*.json。"""
     files, pixels, manifests, problems = {}, {}, [], []
-    for path in sorted(Path(manifest_dir).glob('holdout_*.json')):
-        data = json.loads(path.read_text(encoding='utf-8'))
+    manifest_paths = sorted(Path(manifest_dir).glob('holdout_*.json')) if paths is None else [Path(p) for p in paths]
+    for path in manifest_paths:
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as e:
+            raise HoldoutError(f'外部測試集清單讀不到或不是 JSON（{path.name}：{type(e).__name__}）') from e
         if data.get('kind') != 'holdout':
             continue
         name = data.get('name', path.stem)

@@ -290,20 +290,26 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #          python -m pytest tests/test_score_corners.py tests/test_html_blocks.py tests/test_llm_eval_imaging.py
 #    離線評估（含計分）見 llm_eval/README.md；設計與計畫見 docs/superpowers/specs/ 與 docs/superpowers/plans/。
 
+# 1f. 匯入「儲存訓練資料」資料夾（spine-ai-report.html 存出的 capture 資料夾）→ Images/capture_YYYYMM/
+#     先 --dry-run 看結果；檢查項目與命名見下方「匯入儲存訓練資料」
+python import_training_capture.py <capture 資料夾> --dry-run
+python import_training_capture.py <capture 資料夾> --allowlist-out endplate_training_data/manifests/training_allowlist_<日期>.json
+
 # 2. 重生 train/val split（從 Images/ 掃描配對）
-python regenerate_splits.py --group-regex '(?:^|/)(\d{8}|[CL]\d{5})[^/]*$'
+#    分組 regex 也收 CAP<14 碼>-<角色>（匯入影像每張各自一組）
+python regenerate_splits.py --group-regex '(?:^|/)(CAP\d{14}-[a-z]+|\d{8}|[CL]\d{5})[^/]*$'
 
 # 只用醫師審閱過的資料：依審閱結果建立以 SHA-256 鎖定的訓練 allowlist。
 python build_training_allowlist.py --review-manifest Images/20260802pair_review.json --output endplate_training_data/manifests/training_allowlist_20260802.json --approve-stem 91000020L1 --approve-stem 91000084 --approve-stem 91000052 --approve-stem 91000064
 
 # 預覽依病人分組的切分結果，不改動 train/val JSON。
-python regenerate_splits.py --allowlist endplate_training_data/manifests/training_allowlist_20260802.json --group-regex '(?:^|/)(\d{8}|[CL]\d{5})[^/]*$' --dry-run
+python regenerate_splits.py --allowlist endplate_training_data/manifests/training_allowlist_20260802.json --group-regex '(?:^|/)(CAP\d{14}-[a-z]+|\d{8}|[CL]\d{5})[^/]*$' --dry-run
 
 # 3. 訓練（單模型）
 python train_vertebra_model.py --epochs 30 --unfreeze-epoch 5
 
 # 3b. 訓練（5-fold ensemble，~100 分鐘；先停睡眠 powercfg /change standby-timeout-ac 0）
-#     預設依 8 位病歷號或 C/L+5 位 dataset ID 做 group-aware folds。
+#     預設依 8 位病歷號或 C/L+5 位 dataset ID 做 group-aware folds（匯入的 CAP<14 碼>-<角色> 每張各自一組）。
 #     2026-10 起預設 --fold-strategy stratified（scikit-learn StratifiedGroupKFold，
 #     病人不跨 fold，並依「脊椎類型＋植入物」分層）；--fold-strategy greedy 可重現舊 run。
 #     切分方式與每折成員會寫進 cv_results.json，eval_oof.py 會自動讀取並核對。
@@ -334,6 +340,40 @@ python eval_ensemble.py
 # 7. API 伺服器
 python api_server_vertebra.py   # http://localhost:8001
 ```
+
+### 匯入儲存訓練資料（import_training_capture.py，2026-12-14）
+
+把 `spine-ai-report.html`「儲存訓練資料」存出的資料夾（格式見下方「儲存訓練資料（2026-12-14）」）匯入 `Images/`。設計：`docs/superpowers/specs/2026-12-14-training-capture-import-design.md`。
+
+```bash
+python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <manifest>] [--allowlist-out <新檔>] [--allowlist-in <舊檔>]
+```
+
+- `--dry-run`：只列出每張的結果，不複製、不寫紀錄與 allowlist。
+- `--holdout`：外部測試集清單，預設 `endplate_training_data/manifests/` 裡檔名排序最後的 `holdout_*.json`。
+- `--allowlist-out`：寫一個新的 allowlist，內容是舊 allowlist 加上這批匯入的影像與 JSON 的 SHA-256；舊檔不修改，新檔已存在時拒絕。舊檔預設是檔名排序最後的 `training_allowlist_*.json`，也可用 `--allowlist-in` 指定。
+- **逐張檢查，不符合就拒絕並點名原因，不中止整批**：
+  - 三個檔齊全。
+  - `<id>.json` 的 `imageInfo.sha256`、`pixelSha256` 等於 PNG 本身（r-channel-v1）。標註工具重存過的檔也會通過。
+  - `<id>.json` 有 `vertebrae`。
+  - `ai/<id>.json` 的 `sourcePixelSha256` 前 8 碼等於 `<id>` 的 8 碼；沒有這個欄位就拒絕。
+  - `role`、`region` 與 `<id>` 一致。
+  - `savedAt` 可以解析。
+- **外部測試集**：拿 `ai/<id>.json` 的 `sourcePixelSha256` 比 holdout 影像的像素指紋（與 `export_medsam_onnx.rchannel_fingerprint` 同算法），`sourceSha256` 比 holdout 的 `image.sha256`，任一相符就不匯入。找不到清單、或 holdout 原圖讀不到、不是 PNG、清單不完整時，整批停止（exit 3），什麼都不寫。
+- **重複**：以下三種情況都不匯入：
+  - 原圖已在 `Images/`（PNG 像素指紋或檔案雜湊相同，跳過 `_json_backups/`），或已在先前的匯入紀錄裡。
+  - 同一批裡同一張原圖出現兩次：兩張都拒絕。
+  - 目標檔名已經存在：不覆蓋。
+- **命名與位置**：複製到 `Images/capture_YYYYMM/CAP<YYYYMMDDHHMMSS>-<角色>.png`／`.json`。時間取 `ai/<id>.json` 的 `savedAt`，**換算成 UTC**；資料夾的年月也取 UTC。PNG 位元組不變，JSON 只把 `imageInfo.filename` 改成新檔名。同一批有兩張會得到同一個新主檔名時，兩張都拒絕。
+- **病人分組**：醫師 2026-12-14 核定，不同條件、姿勢視為不同病人，所以每張匯入影像各自一組，分組鍵是完整的 `CAP<14 碼>-<角色>`。`regenerate_splits.py` 的 `HOLDOUT_GROUP_REGEX` 與 `train_vertebra_model_cv.py` 的 `DEFAULT_GROUP_REGEX` 都已收這個格式，病歷號與 `[CL]\d{5}` 的行為不變。
+- **AI 輸出**：留在原 capture 資料夾，不複製進 `Images/`（避免被當成缺影像的標註）。匯入紀錄寫有 capture 資料夾路徑與 `ai/<id>.json` 檔名，可以回頭查。
+- **匯入紀錄**：寫在 `endplate_training_data/manifests/capture_import_<YYYYMMDD-HHMMSS>.json`（不進 git），內容包括：
+  - 每張的狀態：imported／duplicate／already_imported／holdout／rejected，以及原因。
+  - 新舊檔名。
+  - PNG、原 JSON、新 JSON 的 SHA-256。
+  - `sourcePixelSha256`、`sourceSha256`。
+- **exit code**：0 完成（含部分跳過或拒絕）；2 參數或環境錯誤，例如 capture 資料夾不存在或放在 `Images/` 裡、allowlist 找不到或輸出檔已存在、先前的匯入紀錄讀不到；3 外部測試集檢查失敗。
+- 測試：`python -m pytest tests/test_import_training_capture.py`（合成影像，不碰真實 `Images/`）。
 
 ---
 
@@ -471,7 +511,7 @@ python api_server_vertebra.py   # http://localhost:8001
 - 用標註工具修正後存回原檔，請經由 `annotation-viewer.html` 的批次模式開啟（帶完整路徑）；直接用檔案選擇開 `<id>.json` 再「存回原檔」時，工具會同時找到 `<id>.json` 和 `ai/<id>.json` 而拒絕存檔（不會覆蓋錯檔）。
 - 不支援選資料夾的瀏覽器改為下載三個檔：`<id>.png`、`<id>.json`、`<id>.ai.json`（下載沒有子資料夾，AI 輸出改用 `.ai.json` 結尾）。
 - 沒有像素雜湊的影像不儲存（不退回用檔名命名）。
-- **訓練匯入注意**：`regenerate_splits.py` 會把 `<id>.png` 配 `<id>.json`，`ai/` 裡的 JSON 找不到同名影像，只計入 missing_image、不會配對。但它剔除外部測試集與病人分組都靠檔名開頭的病歷號，`<id>` 沒有病歷號，所以這兩項都不會套用。把這個資料夾當訓練資料匯入前，必須另外排除外部測試集（holdout）：依同一個 `<id>` 讀 `ai/<id>.json` 的 `sourcePixelSha256`（或 `sourceSha256`）比對；不要依 `<id>.json` 裡的 source 欄位，因為在標註工具重存過後就沒有了。檔名中的原圖像素雜湊前 8 碼可當快速初篩。
+- **訓練匯入注意**：`regenerate_splits.py` 會把 `<id>.png` 配 `<id>.json`，`ai/` 裡的 JSON 找不到同名影像，只計入 missing_image、不會配對。但它剔除外部測試集與病人分組都靠檔名開頭的病歷號，`<id>` 沒有病歷號，所以這兩項都不會套用。**不要把 capture 資料夾直接放進 `Images/`**；請用 `import_training_capture.py` 匯入（見「工作流程」後的「匯入儲存訓練資料」）。它依同一個 `<id>` 讀 `ai/<id>.json` 的 `sourcePixelSha256`／`sourceSha256` 排除外部測試集，不依 `<id>.json` 裡的 source 欄位（在標註工具重存過後就沒有了），並把檔名改成可分組的 `CAP<14 碼>-<角色>`。
 
 隱私：檔名與內容不含原始檔名、病歷號或 API Key；但遮罩外若還有燒入資訊會一起存進 PNG，存前要確認遮罩。資料夾位置由醫師決定。
 
@@ -546,6 +586,7 @@ Spine/
 │   ├── inference_vertebra.py        # 推論 + 全後處理鏈（anchor/TTA/DARK/aspect-fix/ensemble）
 │   ├── api_server_vertebra.py       # FastAPI 服務 (port 8001)
 │   ├── regenerate_splits.py         # 從 Images/ 重生 train/val split
+│   ├── import_training_capture.py   # 匯入「儲存訓練資料」資料夾 → Images/capture_YYYYMM/（排除外部測試集與重複）
 │   ├── compare_annotations.py       # QA：手標 vs 模型對照（overlay + 統計）
 │   └── eval_ensemble.py             # 5-fold ensemble 評估
 │
@@ -573,7 +614,8 @@ Spine/
 │
 ├── 測試（AI 報告頁，儲存訓練資料）
 │   ├── tests/spine_ai_training_capture.test.js  # id、三個檔的內容組裝、API 回應 id
-│   └── tests/chrome_ai_report_training_smoke.mjs # Chrome 端到端（假資料夾、權限、下載退回、兩張）
+│   ├── tests/chrome_ai_report_training_smoke.mjs # Chrome 端到端（假資料夾、權限、下載退回、兩張）
+│   └── tests/test_import_training_capture.py     # 匯入腳本：檢查、外部測試集、重複、改名、allowlist、分組 regex
 │
 ├── 部署
 │   ├── Dockerfile / docker-compose.yml   # Synology NAS 部署
@@ -638,6 +680,7 @@ Spine/
 
 | 版本 | 重點 | overall_mean |
 |------|------|--------------|
+| 2026-12-14 | `import_training_capture.py`：把「儲存訓練資料」資料夾匯入 `Images/capture_YYYYMM/`，命名為 `CAP<UTC 14 碼>-<角色>`；排除外部測試集與重複，寫匯入紀錄，可另寫新的 allowlist；分組 regex 收 `CAP…` | — |
 | 實驗 (12-14) | spine-ai-report.html：「儲存訓練資料」按鈕（`<id>.png`＋`<id>.json`＋`ai/<id>.json` 存到醫師選的資料夾，標註工具可直接配對） | — |
 | 實驗 (12-14) | spine-ai-report.html：頸椎側照支援（部位選擇、C2 錨點、頸椎規則與報告；離線評估命名院內 9/11、NHANES 8/9） | — |
 | 實驗 (12-13) | spine-ai-report.html：Claude 兩階段角點標註 + 電報體報告（命名 5/9、@best 中位數 19.5 px，醫師接受但須人工核對） | — |

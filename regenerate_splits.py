@@ -309,7 +309,8 @@ def apply_case_flags_manifest(entries: list[dict], manifest: dict[str, dict]) ->
     return summary
 
 
-HOLDOUT_GROUP_REGEX = re.compile(r'(?:^|/)(\d{8}|[CL]\d{5})[^/]*$')
+# 病歷號／dataset ID，或 import_training_capture.py 匯入的 CAP<14 碼時間>-<角色>（每張各自一組，不會對到外部測試集病人群）
+HOLDOUT_GROUP_REGEX = re.compile(r'(?:^|/)(CAP\d{14}-[a-z]+|\d{8}|[CL]\d{5})[^/]*$')
 
 
 def drop_holdout_patients(entries: list[dict], holdout_groups: dict[str, str]) -> tuple[list[dict], list[tuple[str, str]]]:
