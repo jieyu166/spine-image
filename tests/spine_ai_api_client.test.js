@@ -398,7 +398,7 @@ test('callStage（openai）：用 responses.create，成功時回傳與 Anthropi
   assert.equal(r.usage.output_tokens, 50);
   assert.equal(r.usage.output_tokens_details.reasoning_tokens, 30);
   assert.equal(typeof r.latencyMs, 'number');
-  assert.deepEqual(Object.keys(r).sort(), ['json', 'latencyMs', 'model', 'stopReason', 'usage']);
+  assert.deepEqual(Object.keys(r).sort(), ['json', 'latencyMs', 'model', 'responseId', 'stopReason', 'usage']); // responseId：儲存訓練資料（2026-12-14）
   // SDK 的 output_text 便利屬性優先；帶日期的 servedModel 原樣回傳
   const r2 = await A.callStage(fakeOpenAI(resp({ output_text: '{"ok":false}', model: 'gpt-6.3-astra-2026-12-11' })), GPT_PARAMS);
   assert.deepEqual(plain(r2.json), { ok: false });

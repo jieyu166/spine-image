@@ -281,7 +281,9 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #      「被 CORS 擋」＝瀏覽器連成功回應都讀不到，頁面直接呼叫 OpenAI 不可行；「OpenAI 回錯誤」＝讀得到錯誤內容
 #      （例如 404 model_not_found 代表這把 key 的專案未啟用 gpt-6.3-astra）。
 #    驗證：node --test tests/spine_ai_api_client.test.js tests/spine_ai_pipeline_core.test.js tests/spine_ai_report_core.test.js tests/spine_ai_rules_core.test.js tests/spine_ai_ui_core.test.js
+#          node --test tests/spine_ai_training_capture.test.js
 #          CDP_PORT=9242 node tests/chrome_ai_report_smoke.mjs <chrome.exe> <暫存資料夾>        （mock Claude，真滑鼠操作的端到端）
+#          CDP_PORT=9242 node tests/chrome_ai_report_training_smoke.mjs <chrome.exe> <暫存資料夾>   （儲存訓練資料：假資料夾與下載退回）
 #          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾>   （file:// 對 API 的 CORS 探測）
 #          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾> ai-report-probe-openai.html
 #            （OpenAI 版：只用假 key，預期 cors-or-network；也檢查真 key 區塊存在、假 key 按下後分類為「被 CORS 擋」或「OpenAI 回錯誤」）
@@ -367,7 +369,7 @@ python api_server_vertebra.py   # http://localhost:8001
 | `report-core` | 把每張影像的判讀結果組成電報體報告 | `analyzeImage`、`dynamicFindings`、`buildReport` |
 | `api-client` | 依模型分流到 Anthropic／OpenAI、載入 SDK、組請求、呼叫、schema 轉換、錯誤分類與遮蔽 | `providerOf`、`createClient`、`buildRequest`、`buildOpenAIRequest`、`toStrictSchema`、`denullOptional`、`callStage`、`classifyError`、`redact` |
 | `ui-core` | 遮罩覆蓋檢查、影像規劃與拉對比、請求內容、未評估清單、報告文字框狀態、匯出組裝 | `stage1Plan`、`stage2Plan`、`stretchLut`、`computeNeedsManual`、`uncheckedLines`、`composeReport`、`mergeQualitative`、`buildExport`、`maskCoverage`、`reportView`、`studyChangeReport`、`runStartCheck`、`pasteTargetRole`、`isTextInputTarget`、`contextTargetBody`、`contextMenuItems`、`contextAddItems`、`insertPosition`、`insertLevel`、`removeLevel`、`refitBox`、`addPrompt` |
-| `app-main` | DOM、Canvas、拖曳與流程控制 | `maskedCanvas`、`renderGrid`、`runImage`、`startRun`、`relabel`、`setConfirmed`、`updateReport`、`exportJson` |
+| `app-main` | DOM、Canvas、拖曳與流程控制 | `maskedCanvas`、`renderGrid`、`runImage`、`startRun`、`relabel`、`setConfirmed`、`updateReport`、`exportJson`、`saveTraining` |
 
 `validateStage1` 要求至少 7 節、`index` 連續、外框在影像內且由上往下排列、S1 下方至少還有兩節、`anteriorDirection` 為 left 或 right，不合格就整張失敗。`validateStage2` 把落在該張裁切圖外的點、前後順序與前方朝向矛盾的點、上終板不在下終板上方的點改成 null，並把該節列入 `needsManual`。
 
@@ -382,7 +384,7 @@ python api_server_vertebra.py   # http://localhost:8001
 #### Provider 分流（GPT-6.3 Astra）
 
 - `providerOf(model)`：`gpt-` 開頭走 OpenAI，其餘走 Anthropic。`createClient(key, importFn, provider)` 依 provider 載入釘選的 `@anthropic-ai/sdk@1.20.0` 或 `openai@7.74.0`（jsdelivr `+esm`）；OpenAI client 設 `maxRetries: 0`（SDK 不自動重送付費請求）與 20 分鐘 timeout（非串流呼叫，推理 high 可能要好幾分鐘）。
-- `callStage` 依 `params.model` 分流，兩條路徑都回傳 `{ json, usage, model, stopReason, latencyMs }`，錯誤都交給 `classifyError`，所以 `pipeline-core`、`rules-core`、`report-core` 完全不用改。`model` 是實際回應的模型（servedModel），記入進度區與匯出的 `servedModels`；OpenAI 若回帶日期的 snapshot id（例如 `gpt-6.3-astra-2026-12-11`），以前綴比對視為同一個模型，不會標成備援。匯出的 `method` 寫 `GPT two-stage (gpt-6.3-astra)`。
+- `callStage` 依 `params.model` 分流，兩條路徑都回傳 `{ json, usage, model, stopReason, latencyMs, responseId }`（`responseId`＝Claude message id 或 OpenAI response id，沒有時為 null；只用於儲存訓練資料），錯誤都交給 `classifyError`，所以 `pipeline-core`、`rules-core`、`report-core` 完全不用改。`model` 是實際回應的模型（servedModel），記入進度區與匯出的 `servedModels`；OpenAI 若回帶日期的 snapshot id（例如 `gpt-6.3-astra-2026-12-11`），以前綴比對視為同一個模型，不會標成備援。匯出的 `method` 寫 `GPT two-stage (gpt-6.3-astra)`。
 - OpenAI 路徑用 `client.responses.create`（Responses API，非串流）：`system` 改放 `instructions`；影像區塊轉成 `input_image`（data URL、`detail: 'original'`），文字轉成 `input_text`；`reasoning.effort` 取自 `pipeline-prompts`（兩階段都是 high）；`max_output_tokens` 為 Claude 版的 1.5 倍（第一階段 48000、第二階段 24000，因為推理 token 也算在內）；`store: true`（2026-12-14 起，供在 OpenAI 後台查看）；不送 temperature。
 - 影像沿用送 Claude 的同一批（已依 Claude 上限縮過，長邊 ≤ 2576 px）。送出前從 PNG 標頭讀寬高，以 32 px 為一個 patch 檢查不超過 OpenAI original 模式的 30,000 patches，超過就停止，不讓 OpenAI 縮圖。
 - `toStrictSchema(schema)`：純函式，送 OpenAI 前把 `pipeline-prompts` 的 schema 轉成 strict 相容格式（不改動原物件，Claude 照舊用原 schema）：每層 object 的所有屬性列入 `required`、加 `additionalProperties: false`；原本可選的屬性改成可為 null（`type` 加 `'null'`、`enum` 加 `null`，`$ref`／`anyOf` 包成 `anyOf: [..., {type:'null'}]`）；遇到 `allOf`、`not`、`if/then/else`、`dependentRequired` 等不支援的關鍵字直接拋錯。現有兩份 schema 本來就全部 required，轉換後內容不變。
@@ -450,13 +452,26 @@ python api_server_vertebra.py   # http://localhost:8001
 - **報告閘門**：每張影像都按下「節數已確認」才會產生報告，並開放複製與匯出。取消確認、改名或重跑後，手動修改過的報告會保留，但標示可能過時，不能複製或匯出。
 - **跨檢查的手動報告（C1）**：換影像、換模式或整批重跑時，如果報告有手動修改，會詢問是否清除。選「取消」時文字保留，但標成上一份檢查的報告，直到醫師按「重新產生報告」或「保留為本次報告」之前都不能複製或匯出；清空文字也不會解除。關閉分頁前若有手動修改，瀏覽器會先詢問。
 
+### 儲存訓練資料（2026-12-14）
+
+報告區「匯出 v2.3 JSON」旁的「儲存訓練資料」，啟用條件同匯出（每張影像都按下「節數已確認」）。原本的匯出不變。每張影像存三個檔，`<id>` = `部位_像素雜湊前8碼_角色`（例如 `C_3fa9c1d2_neutral`）：
+
+- `<id>_masked.png`：遮罩後的原尺寸全圖，就是實際送模型的那張（用送出當時的遮罩重畫，送出後改遮罩不影響）。不存原圖。
+- `<id>.json`：與「匯出 JSON」相同的 v2.3 校正結果，只把 `imageInfo.filename` 改成 `<id>_masked.png`。
+- `<id>_ai.json`：模型名稱、提示詞版本、部位、模式、角色、儲存時間、API 回應識別碼（Claude message id／OpenAI response id，可對照後台 logs）、第 1、2 階段原始 JSON、第 2 階段模型原本給的點（第 2 階段結果寫入時深拷貝的校正前快照）、被驗證器拒絕的節（含模型原本的座標）、needsManual（AI 當時與儲存時）、醫師標示的「下終板看不到」、最後的報告文字與未涵蓋清單。
+
+資料夾：Chrome 用 File System Access API。第一次按時選資料夾（讀寫），handle 存在這台電腦瀏覽器的 IndexedDB，旁邊顯示資料夾名稱與「更換資料夾」；之後每次開頁面第一次儲存時，Chrome 會跳一次「允許」詢問。同一個 `<id>` 再存一次直接覆蓋。不支援的瀏覽器改為下載這三個檔。寫檔失敗時訊息會寫出是哪張影像（角色與 `<id>`）沒存成。沒有像素雜湊的影像不儲存（不退回用檔名命名）。
+
+隱私：檔名與內容不含原始檔名、病歷號或 API Key；但遮罩外若還有燒入資訊會一起存進 PNG，存前要確認遮罩。資料夾位置由醫師決定。
+
 ### 測試
 
 指令見「工作流程」1e 的「驗證」：
-- **node 單元測試**：`tests/spine_ai_*.test.js` 共 9 個檔，對應 `api-client`、`pipeline-core`、`report-core`、`rules-core`、`ui-core`，以及頸椎的 `spine_ai_cspine_{pipeline,rules,report,ui}.test.js`，直接載入 HTML 裡的區塊測試。要逐檔執行（`node --test tests/` 會失敗）。
+- **node 單元測試**：`tests/spine_ai_*.test.js` 共 10 個檔，對應 `api-client`、`pipeline-core`、`report-core`、`rules-core`、`ui-core`、頸椎的 `spine_ai_cspine_{pipeline,rules,report,ui}.test.js`，以及儲存訓練資料的 `spine_ai_training_capture.test.js`，直接載入 HTML 裡的區塊測試。要逐檔執行（`node --test tests/` 會失敗）。
 - **pytest**：計分器、HTML 區塊讀取、`llm_eval/imaging.py`（與瀏覽器版的裁切和縮圖數學逐值相同），以及頸椎評估的 `tests/test_llm_eval_cspine.py`。
 - **Chrome 端到端測試**：`tests/chrome_ai_report_smoke.mjs` 用合成影像，以 `window.__SPINE_AI_MOCK__` 取代 Claude（不連網、不需金鑰），在真實 Chrome 走完標註、確認節數、改名、拖曳角點、報告與匯出，並檢查實際送出的影像已塗黑、連點開始鈕只送出一次、C1 詢問與兩張模式的 hypermobility。mock 依 `meta.provider` 回應 Anthropic Message 或 OpenAI Response；G 系列檢查選 GPT 才顯示 OpenAI key 欄、請求形狀、送出影像的遮罩區仍為黑色、完整跑完並產生報告、匯出 `servedModels`、帶日期 id 不顯示備援，以及 Connection error 的訊息。
 - **頸椎 Chrome 端到端測試**：`tests/chrome_ai_report_cspine_smoke.mjs` 用 `tests/fixtures/ai_report_cspine_mock.json` 的 mock 走頸椎單張與兩張流程、部位切換的 C1 詢問、`regionCheck` 不符的提示與腰椎模式送頸椎的新錯誤訊息（不連網、不需金鑰）。用真實 key 跑頸椎影像一律由醫師本人操作。
+- **儲存訓練資料 Chrome 端到端測試**：`tests/chrome_ai_report_training_smoke.mjs` 把 `window.showDirectoryPicker` 換成記憶體裡的假資料夾，檢查三個檔的檔名與內容（PNG 原尺寸且遮罩區為黑、校正後 JSON 等於匯出、`_ai.json` 有模型原本的點與回應 id）、覆蓋、權限詢問與拒絕、寫檔失敗點名影像、更換資料夾，以及沒有 `showDirectoryPicker` 時改為下載（頸椎＋Claude、腰椎＋GPT，都是 mock）。
 - **CORS 探測**：`tests/chrome_ai_report_cors_probe.mjs` 確認 `file://` 頁面能連到 API（Anthropic 預期 401；加參數 `ai-report-probe-openai.html` 探 OpenAI，預期 cors-or-network，原因見上）；醫院電腦上則手動開 `ai-report-probe.html`，看到 401 即代表連得到。
 
 ### llm_eval（離線評估）
@@ -543,6 +558,8 @@ Spine/
 │   ├── tests/chrome_ai_report_cspine_smoke.mjs  # 頸椎 Chrome 端到端（mock，不連網）
 │   ├── tests/fixtures/stage2_crop_cases_cspine.json
 │   ├── tests/fixtures/ai_report_cspine_mock.json
+│   ├── tests/spine_ai_training_capture.test.js  # 儲存訓練資料：id、三個檔的內容組裝、回應 id
+│   ├── tests/chrome_ai_report_training_smoke.mjs # 儲存訓練資料 Chrome 端到端（假資料夾／下載退回）
 │   └── tests/test_llm_eval_cspine.py            # 頸椎離線評估（錨點、計分、region C）
 │
 ├── 部署
@@ -608,6 +625,7 @@ Spine/
 
 | 版本 | 重點 | overall_mean |
 |------|------|--------------|
+| 實驗 (12-14) | spine-ai-report.html：「儲存訓練資料」按鈕（遮罩後影像、校正後 JSON、AI 原始輸出存到醫師選的資料夾） | — |
 | 實驗 (12-14) | spine-ai-report.html：頸椎側照支援（部位選擇、C2 錨點、頸椎規則與報告；離線評估命名院內 9/11、NHANES 8/9） | — |
 | 實驗 (12-13) | spine-ai-report.html：Claude 兩階段角點標註 + 電報體報告（命名 5/9、@best 中位數 19.5 px，醫師接受但須人工核對） | — |
 | **生產 (06-11)** | baseline + fold3 ensemble + 全後處理鏈 | **97.6 px** |
