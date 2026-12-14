@@ -252,7 +252,7 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #        都只存在這個分頁的記憶體（不提供「記住」，重新整理就要重填），錯誤訊息一律遮蔽 key。
 #        GPT-6.3 Astra 是醫師每次自己選的另一個選項：沒有經過本專案評估（下方的成本與表現數字都是 Claude 的），
 #        提示詞與 schema 是為 Claude 調的。價格：輸入每百萬 token 8 美元、輸出（含推理 token）每百萬 token 40 美元。
-#        送 OpenAI 的是同一批遮罩後影像（detail: original，不讓 OpenAI 縮圖）、store: false（不把這次請求存成可再取用的 response 物件）、失敗不自動重試。
+#        送 OpenAI 的是同一批遮罩後影像（detail: original，不讓 OpenAI 縮圖）、store: true（存成 response 物件，可在 OpenAI 後台 Logs 查看，至少保留 30 天；只有模型的輸入輸出，沒有醫師校正）、失敗不自動重試。
 #        限制：OpenAI 的錯誤回應沒有 CORS 標頭，瀏覽器讀不到；key 無效、專案未開通 gpt-6.3-astra、額度不足、請求格式不被接受或斷網，
 #        頁面都只能顯示同一句「無法讀取 OpenAI 的回應…」，詳細原因只能到 OpenAI 後台（platform.openai.com 的 Logs）查。
 #        逾時另有訊息（可能已計費，按「重試這張」會再收費）；兩張影像用了不同模型時，報告區會提醒。
@@ -383,7 +383,7 @@ python api_server_vertebra.py   # http://localhost:8001
 
 - `providerOf(model)`：`gpt-` 開頭走 OpenAI，其餘走 Anthropic。`createClient(key, importFn, provider)` 依 provider 載入釘選的 `@anthropic-ai/sdk@1.20.0` 或 `openai@7.74.0`（jsdelivr `+esm`）；OpenAI client 設 `maxRetries: 0`（SDK 不自動重送付費請求）與 20 分鐘 timeout（非串流呼叫，推理 high 可能要好幾分鐘）。
 - `callStage` 依 `params.model` 分流，兩條路徑都回傳 `{ json, usage, model, stopReason, latencyMs }`，錯誤都交給 `classifyError`，所以 `pipeline-core`、`rules-core`、`report-core` 完全不用改。`model` 是實際回應的模型（servedModel），記入進度區與匯出的 `servedModels`；OpenAI 若回帶日期的 snapshot id（例如 `gpt-6.3-astra-2026-12-11`），以前綴比對視為同一個模型，不會標成備援。匯出的 `method` 寫 `GPT two-stage (gpt-6.3-astra)`。
-- OpenAI 路徑用 `client.responses.create`（Responses API，非串流）：`system` 改放 `instructions`；影像區塊轉成 `input_image`（data URL、`detail: 'original'`），文字轉成 `input_text`；`reasoning.effort` 取自 `pipeline-prompts`（兩階段都是 high）；`max_output_tokens` 為 Claude 版的 1.5 倍（第一階段 48000、第二階段 24000，因為推理 token 也算在內）；`store: false`；不送 temperature。
+- OpenAI 路徑用 `client.responses.create`（Responses API，非串流）：`system` 改放 `instructions`；影像區塊轉成 `input_image`（data URL、`detail: 'original'`），文字轉成 `input_text`；`reasoning.effort` 取自 `pipeline-prompts`（兩階段都是 high）；`max_output_tokens` 為 Claude 版的 1.5 倍（第一階段 48000、第二階段 24000，因為推理 token 也算在內）；`store: true`（2026-12-14 起，供在 OpenAI 後台查看）；不送 temperature。
 - 影像沿用送 Claude 的同一批（已依 Claude 上限縮過，長邊 ≤ 2576 px）。送出前從 PNG 標頭讀寬高，以 32 px 為一個 patch 檢查不超過 OpenAI original 模式的 30,000 patches，超過就停止，不讓 OpenAI 縮圖。
 - `toStrictSchema(schema)`：純函式，送 OpenAI 前把 `pipeline-prompts` 的 schema 轉成 strict 相容格式（不改動原物件，Claude 照舊用原 schema）：每層 object 的所有屬性列入 `required`、加 `additionalProperties: false`；原本可選的屬性改成可為 null（`type` 加 `'null'`、`enum` 加 `null`，`$ref`／`anyOf` 包成 `anyOf: [..., {type:'null'}]`）；遇到 `allOf`、`not`、`if/then/else`、`dependentRequired` 等不支援的關鍵字直接拋錯。現有兩份 schema 本來就全部 required，轉換後內容不變。
 - `denullOptional(json, schema)`：OpenAI 回傳後、交給 `validateStage1`／`validateStage2` 之前，只刪除「原本可選、被改成可為 null」且值為 null 的欄位（視同欄位不存在）。原本就允許 null 的欄位（第二階段無法判定的角點）保留。

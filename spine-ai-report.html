@@ -2147,7 +2147,7 @@
         reasoning: { effort },
         max_output_tokens: Math.min(OPENAI_MAX_OUTPUT, Math.ceil(maxTokens * OPENAI_OUTPUT_FACTOR)),
         text: { format: { type: 'json_schema', name: 'spine_stage', schema: toStrictSchema(schema), strict: true } },
-        store: false, // 不把這次請求存成可再取用的 response 物件
+        store: true, // 醫師 2026-12-14 要求：存成 response 物件，可在 OpenAI 後台 Logs 查看（至少保留 30 天）
       };
     }
     function openAIText(res) {

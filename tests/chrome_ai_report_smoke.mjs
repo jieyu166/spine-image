@@ -7,7 +7,7 @@
 //      → 一節缺角點時複製鈕旁列出未評估節段、閘門不為綠色（I4）；換影像時手動修改的報告要詢問（確定清除／取消保留但不能複製，C1）；
 //      連點開始鈕只送出一次（I1）。
 //   B. 兩張：flexion＋extension，一節角度差 ≥ 12° → hypermobility；兩張都確認後才有報告，第一行 L-S Spine (Flex.+Ext.):
-//   G. GPT-6.3 Astra（mock OpenAI Responses API）：選 GPT 才顯示 OpenAI key 欄；請求形狀（input_image original、strict、high、store:false）；
+//   G. GPT-6.3 Astra（mock OpenAI Responses API）：選 GPT 才顯示 OpenAI key 欄；請求形狀（input_image original、strict、high、store:true）；
 //      送出影像的遮罩區仍為黑色；完整跑完並產生報告；匯出 servedModels 為 gpt-6.3-astra；帶日期的 id 不顯示備援；Connection error 的訊息。
 //
 // 用法：node tests/chrome_ai_report_smoke.mjs <chrome.exe> <work-dir>      （CDP_PORT 可指定埠，預設 9242）
@@ -937,8 +937,8 @@ try {
   check('G2 兩階段都走 OpenAI（responses.create），模型 gpt-6.3-astra', gCalls.length === 2 && gCalls[0].stage === 'stage1' && gCalls[1].stage === 'stage2'
     && gCalls.every(c => c.provider === 'openai' && c.model === GPT) && gDone.runModel === GPT, gCalls);
   check('G3 max_output_tokens 第 1 階段 48000、第 2 階段 24000（含推理 token，多 50%）', gCalls[0].max_tokens === 48000 && gCalls[1].max_tokens === 24000, gCalls.map(c => c.max_tokens));
-  check('G4 reasoning high、store:false、strict schema（required 列全部屬性）、有 instructions、沒有 Anthropic 專用參數',
-    gCalls.every(c => c.effort === 'high' && c.store === false && c.strict === true && c.strictRequiredOk && c.hasInstructions && c.extraKeys.length === 0), gCalls);
+  check('G4 reasoning high、store:true、strict schema（required 列全部屬性）、有 instructions、沒有 Anthropic 專用參數',
+    gCalls.every(c => c.effort === 'high' && c.store === true && c.strict === true && c.strictRequiredOk && c.hasInstructions && c.extraKeys.length === 0), gCalls);
   check('G5 第 1 階段 3 張影像在前、文字在後；第 2 階段 9 張；全部 detail original',
     JSON.stringify(gCalls[0].blocks) === JSON.stringify(['image', 'image', 'image', 'text']) && gCalls[1].nImages === 9
     && gCalls.every(c => c.details.length === c.nImages && c.details.every(d => d === 'original')), gCalls);

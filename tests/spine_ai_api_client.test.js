@@ -353,7 +353,7 @@ test('pngSize／openAIPatches：從 base64 PNG 讀寬高；非 PNG 回 null', ()
   assert.ok(A.openAIPatches(2576, 2576) <= A.OPENAI_MAX_PATCHES);
 });
 
-test('buildOpenAIRequest：Responses API 形狀（instructions、input_image original、strict schema、high、store:false、多 50% 輸出）', () => {
+test('buildOpenAIRequest：Responses API 形狀（instructions、input_image original、strict schema、high、store:true、多 50% 輸出）', () => {
   const req = plain(A.buildOpenAIRequest(GPT_PARAMS));
   const data = GPT_PARAMS.content[0].source.data;
   assert.deepEqual(req, {
@@ -366,7 +366,7 @@ test('buildOpenAIRequest：Responses API 形狀（instructions、input_image ori
     reasoning: { effort: 'high' },
     max_output_tokens: 48000,
     text: { format: { type: 'json_schema', name: 'spine_stage', schema: GPT_PARAMS.schema, strict: true } },
-    store: false,
+    store: true,
   });
   for (const k of ['temperature', 'betas', 'fallbacks', 'output_config', 'max_tokens', 'messages', 'system']) assert.ok(!(k in req), k);
   assert.equal(A.buildOpenAIRequest({ ...GPT_PARAMS, maxTokens: 16000 }).max_output_tokens, 24000);
