@@ -13,7 +13,7 @@
 //   C11. final I1：模型說 C7 完整可見、第 2 階段 C6／C7 的點都在 crop 外被拒絕 → 紅框與 needsManual [C6, C7]、
 //        報告沒有 Unremarkable 也沒有 *Below C5；醫師補齊後才是 Unremarkable、*Below C7。
 //   C12. 模型說 C7 完整可見但 C7 下終板 null → C7 紅框；真實滑鼠點「下終板看不到（被肩膀擋住）」→ needsManual []、
-//        重新確認後報告等於 C2；點「取消（重新要求補點）」→ C7 再度紅框；重跑後 hiddenFrom 清除。
+//        重新確認後報告等於 C2；標示的節補齊時加註（C12g）；點「取消（重新要求補點）」→ C7 再度紅框；重跑後 hiddenFrom 清除。
 //
 // R6：CDP 啟動、evaluate、poll、匯出攔截、對話框自動接受的樣板刻意從 tests/chrome_ai_report_smoke.mjs 複製
 // （該檔凍結不改）；mock 為頸椎自寫。
@@ -528,6 +528,18 @@ try {
   const sHidC = await snap();
   check('C12c 重新確認：報告完全等於 C2 核定句型（*Below C6）、未評估清單為空',
     sHidC.reportText === EXPECTED_REPORT && sHidC.unchecked.length === 0, { r: sHidC.reportText, unchecked: sHidC.unchecked });
+  // 標示的 C7 之後被補齊：那行加註「此節角點已補齊，標示目前不影響報告」；刪掉後註記消失
+  const STALE = '（此節角點已補齊，標示目前不影響報告）';
+  const c7i = 5, c7Bot = spec.body.tops[c7i] + spec.body.heights[c7i];
+  await evaluate(`window.SpineAiApp.setCorner(0, ${c7i}, 'inf', 'a', ${JSON.stringify({ x: spec.body.xAnterior, y: c7Bot })});
+    window.SpineAiApp.setCorner(0, ${c7i}, 'inf', 'p', ${JSON.stringify({ x: spec.body.xPosterior, y: c7Bot })}); true`);
+  const staleOn = await evaluate(`document.getElementById('sidePanel').textContent`);
+  await evaluate(`window.SpineAiApp.setCorner(0, ${c7i}, 'inf', 'a', null); window.SpineAiApp.setCorner(0, ${c7i}, 'inf', 'p', null); true`);
+  const staleOff = await evaluate(`document.getElementById('sidePanel').textContent`);
+  const sStale = await snap();
+  check('C12g 標示的 C7 補齊下終板：「已標示 C7 以下看不到。」後加註已補齊；刪除角點後註記消失、報告回到 C2',
+    staleOn.includes('已標示 C7 以下看不到。' + STALE) && staleOff.includes('已標示 C7 以下看不到。') && !staleOff.includes(STALE)
+    && sStale.reportText === EXPECTED_REPORT, { staleOn: staleOn.slice(0, 300), staleOff: staleOff.slice(0, 300), r: sStale.reportText });
   await mouseClickEl(UNHIDE_SEL);
   const sUn = await snap();
   check('C12d 真實點「取消（重新要求補點）」：hiddenFrom null、needsManual 與紅框回到 [C7]、按鈕重新出現、節數確認清除',

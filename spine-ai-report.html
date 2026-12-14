@@ -2587,6 +2587,17 @@
       const bodies = ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'], low = bodies.indexOf(lowest);
       return computeNeedsManual(levels, 'C', opts).filter(n => bodies.indexOf(n) > low);
     }
+    // 頸椎側欄「已標示 … 以下看不到。」那行的狀態：label＝標示的節名；t1Sup＝T1 上終板兩角都有（R12：標示整個不適用）；
+    // complete＝標示的那節必要角點已補齊（標示目前不影響報告）。沒有標示回 null
+    function hiddenStatus(levels, opts) {
+      const o = opts || {}, i = o.hiddenFrom;
+      if (!Number.isInteger(i) || i < 0) return null;
+      const label = Array.isArray(o.labels) && i < o.labels.length ? o.labels[i] || null : null;
+      const t1 = levels && levels.T1;
+      const lv = label && levels ? levels[label] : null, req = label ? requiredCorners(label, 'C') : [];
+      return { label, t1Sup: Boolean(t1 && t1.sup && okPt(t1.sup.a) && okPt(t1.sup.p)),
+        complete: Boolean(lv && req.length && req.every(([end, side]) => okPt(lv[end] && lv[end][side]))) };
+    }
 
     // ---------- I4：未評估清單（缺節段、需人工、方向不合理、只有一張量得到）----------
     const ROLE_TEXT = { neutral: '側照', flexion: 'Flexion', extension: 'Extension' };
@@ -3209,7 +3220,7 @@
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
       stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
       cervicalQualitativeToLevels, mergeQualitativeCervical, uncheckedLinesCervical,
-      manualOpts, hideCandidates, stage1ImageNames, cervicalQualitativeProblems,
+      manualOpts, hideCandidates, hiddenStatus, stage1ImageNames, cervicalQualitativeProblems,
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
       baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
@@ -4247,17 +4258,17 @@
         row.appendChild(bt);
         el.appendChild(row);
       }
-      if (Number.isInteger(im.hiddenFrom) && im.bodies[im.hiddenFrom]) {
+      const hs = im.bodies[im.hiddenFrom] ? UiCore.hiddenStatus(levels, UiCore.manualOpts(im)) : null;
+      if (hs) {
         const row = h('div', undefined, 'row');
-        row.appendChild(h('span', `已標示 ${im.labels[im.hiddenFrom] || `#${im.hiddenFrom}`} 以下看不到。`));
+        row.appendChild(h('span', `已標示 ${hs.label || `#${im.hiddenFrom}`} 以下看不到。` + (hs.complete ? '（此節角點已補齊，標示目前不影響報告）' : '')));
         const bt = h('button', '取消（重新要求補點）');
         bt.dataset.unhide = '1';
         bt.disabled = Boolean(state.adding);
         bt.addEventListener('click', () => setHidden(state.active, null));
         row.appendChild(bt);
         el.appendChild(row);
-        const t1 = levels.T1;
-        if (t1 && t1.sup && t1.sup.a && t1.sup.p) el.appendChild(h('p', 'T1 上終板已標出：C7 仍為必要節，此標示不適用於 C7。', 'hint'));
+        if (hs.t1Sup) el.appendChild(h('p', 'T1 上終板已標出：C2–C7 皆為必要節，此標示暫不適用。', 'hint'));
       }
       // 頸椎：整節不存在的必要節（C2–C4）；「補這一節」依 reportLevels 判斷，下段 C7／T1 被擋住也能補
       if (missing.length) {
