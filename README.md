@@ -439,7 +439,7 @@ python api_server_vertebra.py   # http://localhost:8001
 
 **hypermobility 門檻的出處與限制**：「與相鄰節段變化量相差 > 11°」依醫師核定的 spec §8 實作，引用 White 1975。但門檻查證檔 `docs/research/2026-12-13-cervical-thresholds.md` §3-1 指出，White 1975 的兩個門檻（> 3.5 mm 位移、> 11° 旋轉差）都是量在單張片（resting 或 flexion 或 extension）上的值，不是 flexion 與 extension 之間的變化量。這個數字因此只是暫用值，供醫師日後調整（調整處為 `cspine-rules` 區塊的 `C_RULES.hypermobilityDiffDeg`）。
 
-**評估狀態**：頸椎提示詞第一版的離線評估（角點誤差、節段命名正確率）待醫師核准費用，尚未執行；所以頸椎輸出和腰椎一樣只是草稿，節段命名與每個角點都要人工核對。已完成的免費檢查：錨點裁切涵蓋醫師標註 craniocervical 20/20、cervicothoracic 20/20；dry-run 估計每張約 19,580 input tokens，20 張 input 約 1.57 美元（不含 output）。細節見 [llm_eval/README.md](llm_eval/README.md)。
+**評估狀態**：頸椎提示詞第一版已做離線評估（2026-12-14，20 張）：節段命名院內 9/11、NHANES 8/9；角點誤差中位數院內 28 px、NHANES 114 px；3 張模型回報角點無法辨識。頸椎輸出和腰椎一樣只是草稿，節段命名與每個角點都要人工核對。細節見 [llm_eval/README.md](llm_eval/README.md)。
 
 ### 安全與隱私
 
@@ -608,7 +608,7 @@ Spine/
 
 | 版本 | 重點 | overall_mean |
 |------|------|--------------|
-| 實驗 (12-14) | spine-ai-report.html：頸椎側照支援（部位選擇、C2 錨點、頸椎規則與報告；離線評估待醫師核准費用） | — |
+| 實驗 (12-14) | spine-ai-report.html：頸椎側照支援（部位選擇、C2 錨點、頸椎規則與報告；離線評估命名院內 9/11、NHANES 8/9） | — |
 | 實驗 (12-13) | spine-ai-report.html：Claude 兩階段角點標註 + 電報體報告（命名 5/9、@best 中位數 19.5 px，醫師接受但須人工核對） | — |
 | **生產 (06-11)** | baseline + fold3 ensemble + 全後處理鏈 | **97.6 px** |
 | 06-10 | 推論優化鏈：命名錨定 / TTA / DARK / reliability | 103.5 px |
