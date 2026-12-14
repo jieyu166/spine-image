@@ -106,36 +106,63 @@ test('trainingId：沒有像素雜湊時回 null（不退回檔名或其他欄�
   assert.equal(U.trainingId({ ...im, imageInfo: { ...im.imageInfo, pixelSha256: 'abc' } }, 'L'), null);
 });
 
-test('trainingFileNames：三個檔名', () => {
+test('trainingFileNames：<id>.png、<id>.json、ai/<id>.json；下載時 <id>.ai.json', () => {
   assert.deepEqual(plain(U.trainingFileNames('C_3fa9c1d2_neutral')),
-    { png: 'C_3fa9c1d2_neutral_masked.png', json: 'C_3fa9c1d2_neutral.json', ai: 'C_3fa9c1d2_neutral_ai.json' });
+    { png: 'C_3fa9c1d2_neutral.png', json: 'C_3fa9c1d2_neutral.json', aiDir: 'ai', ai: 'C_3fa9c1d2_neutral.json',
+      aiDownload: 'C_3fa9c1d2_neutral.ai.json' });
 });
 
-// ---------- 校正後 JSON ----------
+// ---------- 遮罩：送出時 ∪ 儲存時 ----------
 
-test('buildTrainingCorrected（腰椎）：等於 buildExport，只把 imageInfo.filename 換成 <id>_masked.png', () => {
+test('trainingMasks：送出時與儲存時遮罩的聯集（去重）；送出後新增或刪除遮罩都不會讓 PNG 少塗黑', () => {
   const im = lumbarIm();
-  const d = plain(U.buildTrainingCorrected(im, '2026-12-14T02:00:00.000Z', 'L'));
+  assert.deepEqual(plain(U.trainingMasks(im)), [{ x0: 0, y0: 0, x1: 372, y1: 205 }]);   // 相同遮罩只算一次
+  im.masks.push({ x0: 500, y0: 600, x1: 700, y1: 800 });   // 送出後新增
+  assert.deepEqual(plain(U.trainingMasks(im)), [{ x0: 0, y0: 0, x1: 372, y1: 205 }, { x0: 500, y0: 600, x1: 700, y1: 800 }]);
+  im.masks = [];                                            // 送出後刪光
+  assert.deepEqual(plain(U.trainingMasks(im)), [{ x0: 0, y0: 0, x1: 372, y1: 205 }]);
+  assert.deepEqual(plain(U.trainingMasks({ masks: [{ x0: 1, y0: 1, x1: 2, y1: 2 }], aiOriginal: null })), [{ x0: 1, y0: 1, x1: 2, y1: 2 }]);
+});
+
+// ---------- 校正後 JSON（<id>.json，與 <id>.png 配對）----------
+
+const PNG = { sha256: 'a'.repeat(64), pixelSha256: 'b'.repeat(64), pixelHashMethod: 'r-channel-v1', size: 4321 };
+
+test('buildTrainingCorrected（腰椎）：等於 buildExport；imageInfo 描述寫出的 PNG，原圖雜湊改記為 source*', () => {
+  const im = lumbarIm();
+  const d = plain(U.buildTrainingCorrected(im, '2026-12-14T02:00:00.000Z', 'L', PNG));
   const e = plain(U.buildExport(im, '2026-12-14T02:00:00.000Z', 'L'));
-  assert.equal(d.imageInfo.filename, 'L_3fa9c1d2_neutral_masked.png');
-  assert.deepEqual(d, { ...e, imageInfo: { ...e.imageInfo, filename: 'L_3fa9c1d2_neutral_masked.png' } });
+  assert.deepEqual(d.imageInfo, { filename: 'L_3fa9c1d2_neutral.png', width: 1240, height: 3408, size: 4321, lastModified: null,
+    sha256: PNG.sha256, pixelSha256: PNG.pixelSha256, pixelHashMethod: 'r-channel-v1',
+    sourceSha256: 'f'.repeat(64), sourcePixelSha256: HASH });
+  assert.deepEqual({ ...d, imageInfo: null }, { ...e, imageInfo: null });
   assert.ok(!JSON.stringify(d).includes(ORIGINAL_NAME));
   assert.ok(!JSON.stringify(d).includes('case99'));
+  assert.ok(!JSON.stringify(d).includes('1700000000000'), '不留原檔 lastModified');
   assert.equal(im.imageInfo.filename, ORIGINAL_NAME, '不可改到頁面上的 imageInfo');
+  assert.equal(im.imageInfo.sha256, 'f'.repeat(64));
+});
+
+test('buildTrainingCorrected：PNG 沒有像素雜湊（平坦影像）時 pixelHashMethod 也是 null', () => {
+  const d = plain(U.buildTrainingCorrected(lumbarIm(), 'now', 'L', { ...PNG, pixelSha256: null }));
+  assert.equal(d.imageInfo.pixelSha256, null);
+  assert.equal(d.imageInfo.pixelHashMethod, null);
+  assert.equal(d.imageInfo.sha256, PNG.sha256);
 });
 
 test('buildTrainingCorrected（頸椎）：spineType C、檔名用 C_ 開頭的 id', () => {
   const im = cervicalIm('extension');
-  const d = plain(U.buildTrainingCorrected(im, 'now', 'C'));
+  const d = plain(U.buildTrainingCorrected(im, 'now', 'C', PNG));
   assert.equal(d.spineType, 'C');
-  assert.equal(d.imageInfo.filename, 'C_abcdef01_extension_masked.png');
+  assert.equal(d.imageInfo.filename, 'C_abcdef01_extension.png');
+  assert.equal(d.imageInfo.sourcePixelSha256, 'abcdef01' + '0'.repeat(56));
   assert.ok(!JSON.stringify(d).includes(ORIGINAL_NAME));
 });
 
 test('buildTrainingCorrected：沒有像素雜湊時回 null', () => {
   const im = lumbarIm();
   im.imageInfo.pixelSha256 = null;
-  assert.equal(U.buildTrainingCorrected(im, 'now', 'L'), null);
+  assert.equal(U.buildTrainingCorrected(im, 'now', 'L', PNG), null);
 });
 
 // ---------- 校正前快照 ----------
@@ -159,13 +186,16 @@ test('resultResetFields：清除 aiOriginal', () => {
   assert.equal(U.resultResetFields().aiOriginal, null);
 });
 
-// ---------- _ai.json ----------
+// ---------- ai/<id>.json ----------
+
+const CTXP = { ...CTX, png: PNG };
 
 test('buildTrainingAi（腰椎）：設計列出的欄位齊全', () => {
   const im = lumbarIm();
-  const a = plain(U.buildTrainingAi(im, CTX));
+  im.masks.push({ x0: 500, y0: 600, x1: 700, y1: 800 });   // 送出後新增的遮罩
+  const a = plain(U.buildTrainingAi(im, CTXP));
   for (const k of ['id', 'region', 'mode', 'role', 'savedAt', 'model', 'servedModels', 'promptVersion', 'responseIds', 'calls',
-    'image', 'stage1Raw', 'stage2Raw', 'stage2Original', 'rejected', 'needsManual', 'hiddenFrom', 'final']) {
+    'sourceSha256', 'sourcePixelSha256', 'image', 'stage1Raw', 'stage2Raw', 'stage2Original', 'rejected', 'needsManual', 'hiddenFrom', 'final']) {
     assert.ok(k in a, k);
   }
   assert.equal(a.id, 'L_3fa9c1d2_neutral');
@@ -179,8 +209,12 @@ test('buildTrainingAi（腰椎）：設計列出的欄位齊全', () => {
   assert.equal(a.promptVersion, '1');
   assert.deepEqual(a.responseIds, { stage1: 'msg_synth_1', stage2: 'msg_synth_2' });
   assert.deepEqual(a.calls.map(c => [c.stage, c.responseId]), [['stage1', 'msg_synth_1'], ['stage2', 'msg_synth_2']]);
-  assert.deepEqual(a.image, { file: 'L_3fa9c1d2_neutral_masked.png', width: 1240, height: 3408, pixelSha256: HASH,
-    pixelHashMethod: 'r-channel-v1', masks: [{ x0: 0, y0: 0, x1: 372, y1: 205 }] });
+  assert.equal(a.sourceSha256, 'f'.repeat(64));
+  assert.equal(a.sourcePixelSha256, HASH);
+  assert.deepEqual(a.image, { file: 'L_3fa9c1d2_neutral.png', width: 1240, height: 3408,
+    sha256: PNG.sha256, pixelSha256: PNG.pixelSha256, pixelHashMethod: 'r-channel-v1',
+    masks: [{ x0: 0, y0: 0, x1: 372, y1: 205 }],
+    masksAtSave: [{ x0: 0, y0: 0, x1: 372, y1: 205 }, { x0: 500, y0: 600, x1: 700, y1: 800 }] });
   assert.equal(a.stage1Raw.suggestedS1Index, 7);
   assert.deepEqual(a.stage2Raw.bodies[3].superior, { anterior: { x: 5, y: 5 }, posterior: { x: 6, y: 5 } });
   assert.equal(a.stage2Original.bodies.length, 10);
@@ -197,8 +231,8 @@ test('buildTrainingAi：醫師校正後，校正前快照仍是模型原本的�
   const modelPt = plain(im.bodies[4].sup.a);
   im.bodies[4].sup.a.x += 7;                  // 醫師拖曳 L3（index 4；S1 在 index 7）上終板前角
   im.bodies[3].sup = { a: pt(400, 310), p: pt(440, 310) };   // 醫師補齊被拒絕的 L2
-  const a = plain(U.buildTrainingAi(im, CTX));
-  const d = plain(U.buildTrainingCorrected(im, 'now', 'L'));
+  const a = plain(U.buildTrainingAi(im, CTXP));
+  const d = plain(U.buildTrainingCorrected(im, 'now', 'L', PNG));
   assert.deepEqual(a.stage2Original.bodies[4].sup.a, modelPt);
   const l3 = d.vertebrae.find(v => v.name === 'L3');
   assert.deepEqual(l3.points.anteriorSuperior, { x: modelPt.x + 7, y: modelPt.y });
@@ -210,7 +244,7 @@ test('buildTrainingAi：醫師校正後，校正前快照仍是模型原本的�
 test('buildTrainingAi（頸椎、GPT）：OpenAI response id、醫師標示的看不到、needsManual', () => {
   const im = cervicalIm('flexion');
   im.hiddenFrom = 5;
-  const a = plain(U.buildTrainingAi(im, { ...CTX, region: 'C', mode: 'dynamic' }));
+  const a = plain(U.buildTrainingAi(im, { ...CTXP, region: 'C', mode: 'dynamic' }));
   assert.equal(a.id, 'C_abcdef01_flexion');
   assert.equal(a.region, 'C');
   assert.equal(a.mode, 'dynamic');
@@ -222,29 +256,48 @@ test('buildTrainingAi（頸椎、GPT）：OpenAI response id、醫師標示的�
   assert.deepEqual(a.rejected, []);
   // lowestVisibleLevel 4（C6）：C7 下終板缺 → AI 當時不是必要節；醫師標示 C7 以下看不到 → 最後也沒有
   assert.deepEqual(a.needsManual, { ai: [], final: [] });
-  assert.equal(a.image.file, 'C_abcdef01_flexion_masked.png');
+  assert.equal(a.image.file, 'C_abcdef01_flexion.png');
 });
 
-test('buildTrainingAi：不含原始檔名、檔案 SHA-256 以外的檔案資訊、API key', () => {
+test('buildTrainingAi／buildTrainingCorrected：不含原始檔名、原檔 lastModified、API key（key 放進影像狀態與 ctx 也不會帶出）', () => {
+  const FAKE_KEY = 'sk-ant-api03-FAKEKEYFORTESTS-0123456789abcdef', FAKE_OPENAI = 'sk-proj-FAKEOPENAIKEY-0123456789';
   const im = lumbarIm();
-  const s = JSON.stringify(U.buildTrainingAi(im, CTX));
-  assert.ok(!s.includes(ORIGINAL_NAME));
-  assert.ok(!s.includes('case99'));
-  assert.ok(!s.includes('lastModified'));
-  assert.ok(!/sk-/.test(s));
+  Object.assign(im, { apiKey: FAKE_KEY, error: { detail: FAKE_KEY } });
+  im.calls[0].request = { headers: { 'x-api-key': FAKE_KEY } };
+  const ctx = { ...CTXP, apiKey: FAKE_OPENAI, openaiKey: FAKE_OPENAI };
+  for (const s of [JSON.stringify(U.buildTrainingAi(im, ctx)), JSON.stringify(U.buildTrainingCorrected(im, 'now', 'L', PNG))]) {
+    assert.ok(!s.includes(ORIGINAL_NAME));
+    assert.ok(!s.includes('case99'));
+    assert.ok(!s.includes('1700000000000'));
+    assert.ok(!s.includes(FAKE_KEY));
+    assert.ok(!s.includes(FAKE_OPENAI));
+    assert.ok(!s.includes('FAKEKEY') && !s.includes('FAKEOPENAI'));
+  }
 });
 
 test('buildTrainingAi：沒有快照（例如尚未完成）或沒有像素雜湊時回 null', () => {
-  assert.equal(U.buildTrainingAi({ ...lumbarIm(), aiOriginal: null }, CTX), null);
+  assert.equal(U.buildTrainingAi({ ...lumbarIm(), aiOriginal: null }, CTXP), null);
   const im = lumbarIm();
   im.imageInfo.pixelSha256 = null;
-  assert.equal(U.buildTrainingAi(im, CTX), null);
+  assert.equal(U.buildTrainingAi(im, CTXP), null);
 });
 
 test('buildTrainingAi：沒有 responseId 的舊呼叫紀錄記為 null', () => {
   const im = lumbarIm();
   im.calls = im.calls.map(({ responseId, ...c }) => c);
-  assert.deepEqual(plain(U.buildTrainingAi(im, CTX).responseIds), { stage1: null, stage2: null });
+  assert.deepEqual(plain(U.buildTrainingAi(im, CTXP).responseIds), { stage1: null, stage2: null });
+});
+
+// ---------- 覆蓋前的碰撞檢查（同 id、不同原圖）----------
+
+test('trainingCollision：既有 ai/<id>.json 的 sourcePixelSha256 不同 → 不覆蓋；相同、空檔或沒有欄位 → 可覆蓋；壞檔 → 不覆蓋', () => {
+  const im = lumbarIm();
+  const same = JSON.stringify(U.buildTrainingAi(im, CTXP));
+  assert.equal(U.trainingCollision(same, im), null);
+  assert.equal(U.trainingCollision('', im), null);                       // 上次 createWritable 失敗留下的空檔
+  assert.equal(U.trainingCollision(JSON.stringify({ id: 'x' }), im), null);
+  assert.deepEqual(plain(U.trainingCollision(JSON.stringify({ sourcePixelSha256: '3fa9c1d2' + '0'.repeat(56) }), im)), { reason: 'different' });
+  assert.deepEqual(plain(U.trainingCollision('{not json', im)), { reason: 'unreadable' });
 });
 
 // ---------- api-client：回應識別碼 ----------

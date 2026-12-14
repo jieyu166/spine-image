@@ -454,13 +454,23 @@ python api_server_vertebra.py   # http://localhost:8001
 
 ### 儲存訓練資料（2026-12-14）
 
-報告區「匯出 v2.3 JSON」旁的「儲存訓練資料」，啟用條件同匯出（每張影像都按下「節數已確認」）。原本的匯出不變。每張影像存三個檔，`<id>` = `部位_像素雜湊前8碼_角色`（例如 `C_3fa9c1d2_neutral`）：
+報告區「匯出 v2.3 JSON」旁的「儲存訓練資料」，啟用條件同匯出（每張影像都按下「節數已確認」）。原本的匯出不變。存出的資料夾可以直接給標註工具（`spinal-annotation-web.html`）開啟與修正，也可以由 `regenerate_splits.py` 配對（醫師 2026-12-14 核可的格式，見設計文件的修訂節）。`<id>` = `部位_原圖像素雜湊前8碼_角色`（例如 `C_3fa9c1d2_neutral`；用原圖的雜湊，改遮罩後重存也同名）。每張影像三個檔：
 
-- `<id>_masked.png`：遮罩後的原尺寸全圖，就是實際送模型的那張（用送出當時的遮罩重畫，送出後改遮罩不影響）。不存原圖。
-- `<id>.json`：與「匯出 JSON」相同的 v2.3 校正結果，只把 `imageInfo.filename` 改成 `<id>_masked.png`。
-- `<id>_ai.json`：模型名稱、提示詞版本、部位、模式、角色、儲存時間、API 回應識別碼（Claude message id／OpenAI response id，可對照後台 logs）、第 1、2 階段原始 JSON、第 2 階段模型原本給的點（第 2 階段結果寫入時深拷貝的校正前快照）、被驗證器拒絕的節（含模型原本的座標）、needsManual（AI 當時與儲存時）、醫師標示的「下終板看不到」、最後的報告文字與未涵蓋清單。
+```
+<選的資料夾>/
+├── <id>.png        遮罩後的原尺寸全圖（就是送模型的那張；塗黑送出時與儲存時遮罩的聯集）。不存原圖
+├── <id>.json       校正後標註：與「匯出 JSON」相同的 v2.3，imageInfo 描述這個 PNG
+└── ai/<id>.json    AI 輸出（子資料夾 ai）
+```
 
-資料夾：Chrome 用 File System Access API。第一次按時選資料夾（讀寫），handle 存在這台電腦瀏覽器的 IndexedDB，旁邊顯示資料夾名稱與「更換資料夾」；之後每次開頁面第一次儲存時，Chrome 會跳一次「允許」詢問。同一個 `<id>` 再存一次直接覆蓋。不支援的瀏覽器改為下載這三個檔。寫檔失敗時訊息會寫出是哪張影像（角色與 `<id>`）沒存成。沒有像素雜湊的影像不儲存（不退回用檔名命名）。
+- `<id>.json` 的 `imageInfo`：`filename` = `<id>.png`；`sha256`、`pixelSha256`、`size` 都是寫出的 PNG 本身的值（標註工具因此直接配對通過），`lastModified` 為 null；原圖的雜湊另存為 `sourceSha256`、`sourcePixelSha256`。
+- `ai/<id>.json`：模型名稱、提示詞版本、部位、模式、角色、儲存時間（`savedAt`）、API 回應識別碼（Claude message id／OpenAI response id，可對照後台 logs）、第 1、2 階段原始 JSON、第 2 階段模型原本給的點（第 2 階段結果寫入時深拷貝的校正前快照）、被驗證器拒絕的節（含模型原本的座標）、needsManual（AI 當時與儲存時）、醫師標示的「下終板看不到」、最後的報告文字與未涵蓋清單、`sourceSha256`／`sourcePixelSha256`，以及送出時（`image.masks`）與儲存時（`image.masksAtSave`）的遮罩。
+- 資料夾：Chrome 用 File System Access API。第一次按時選資料夾（讀寫），handle 存在這台電腦瀏覽器的 IndexedDB，旁邊顯示資料夾名稱與「更換資料夾」；之後每次開頁面第一次儲存時，若尚未授權，Chrome 會跳一次「允許」詢問。儲存中不能換部位、換模式或重新標註。
+- 同一個 `<id>` 再存一次直接覆蓋；但既有 `ai/<id>.json` 屬於另一張原圖（`sourcePixelSha256` 不同）或無法讀取時不覆蓋，訊息會寫出是哪張影像。寫檔失敗時也會寫出是哪張影像（角色與 `<id>`）沒存成，新檔失敗不留空檔。
+- 不完整寫入的判讀：`ai/<id>.json` 最後寫；`<id>.json` 的 `exportDate` 等於 `ai/<id>.json` 的 `savedAt`，才是同一次儲存完整寫出的。
+- 不支援選資料夾的瀏覽器改為下載三個檔：`<id>.png`、`<id>.json`、`<id>.ai.json`（下載沒有子資料夾，AI 輸出改用 `.ai.json` 結尾）。
+- 沒有像素雜湊的影像不儲存（不退回用檔名命名）。
+- **訓練匯入注意**：`regenerate_splits.py` 會把 `<id>.png` 配 `<id>.json`，`ai/` 裡的 JSON 找不到同名影像，只計入 missing_image、不會配對。但它剔除外部測試集與病人分組都靠檔名開頭的病歷號，`<id>` 沒有病歷號，所以這兩項都不會套用。把這個資料夾當訓練資料匯入前，必須另以 `sourceSha256`／`sourcePixelSha256` 排除外部測試集（holdout）。
 
 隱私：檔名與內容不含原始檔名、病歷號或 API Key；但遮罩外若還有燒入資訊會一起存進 PNG，存前要確認遮罩。資料夾位置由醫師決定。
 
@@ -471,7 +481,7 @@ python api_server_vertebra.py   # http://localhost:8001
 - **pytest**：計分器、HTML 區塊讀取、`llm_eval/imaging.py`（與瀏覽器版的裁切和縮圖數學逐值相同），以及頸椎評估的 `tests/test_llm_eval_cspine.py`。
 - **Chrome 端到端測試**：`tests/chrome_ai_report_smoke.mjs` 用合成影像，以 `window.__SPINE_AI_MOCK__` 取代 Claude（不連網、不需金鑰），在真實 Chrome 走完標註、確認節數、改名、拖曳角點、報告與匯出，並檢查實際送出的影像已塗黑、連點開始鈕只送出一次、C1 詢問與兩張模式的 hypermobility。mock 依 `meta.provider` 回應 Anthropic Message 或 OpenAI Response；G 系列檢查選 GPT 才顯示 OpenAI key 欄、請求形狀、送出影像的遮罩區仍為黑色、完整跑完並產生報告、匯出 `servedModels`、帶日期 id 不顯示備援，以及 Connection error 的訊息。
 - **頸椎 Chrome 端到端測試**：`tests/chrome_ai_report_cspine_smoke.mjs` 用 `tests/fixtures/ai_report_cspine_mock.json` 的 mock 走頸椎單張與兩張流程、部位切換的 C1 詢問、`regionCheck` 不符的提示與腰椎模式送頸椎的新錯誤訊息（不連網、不需金鑰）。用真實 key 跑頸椎影像一律由醫師本人操作。
-- **儲存訓練資料 Chrome 端到端測試**：`tests/chrome_ai_report_training_smoke.mjs` 把 `window.showDirectoryPicker` 換成記憶體裡的假資料夾，檢查三個檔的檔名與內容（PNG 原尺寸且遮罩區為黑、校正後 JSON 等於匯出、`_ai.json` 有模型原本的點與回應 id）、覆蓋、權限詢問與拒絕、寫檔失敗點名影像、更換資料夾，以及沒有 `showDirectoryPicker` 時改為下載（頸椎＋Claude、腰椎＋GPT、兩張模式，都是 mock）。
+- **儲存訓練資料 Chrome 端到端測試**：`tests/chrome_ai_report_training_smoke.mjs` 把 `window.showDirectoryPicker` 換成記憶體裡的假資料夾，檢查三個檔的檔名與內容（PNG 原尺寸、送出時與儲存時的遮罩區都是黑色、`<id>.json` 等於匯出且 imageInfo 是 PNG 的雜湊、`ai/<id>.json` 有模型原本的點與回應 id）、覆蓋與碰撞保護、權限詢問（含已授權不詢問）與拒絕、寫檔失敗點名影像且不留空檔、更換資料夾、重新標註清除快照、沒有 `showDirectoryPicker` 時改為下載（頸椎＋Claude、腰椎＋GPT、兩張模式，都是 mock），最後在標註工具載入寫出的 PNG，`validateAnnotationForCurrentImage` 直接通過。
 - **CORS 探測**：`tests/chrome_ai_report_cors_probe.mjs` 確認 `file://` 頁面能連到 API（Anthropic 預期 401；加參數 `ai-report-probe-openai.html` 探 OpenAI，預期 cors-or-network，原因見上）；醫院電腦上則手動開 `ai-report-probe.html`，看到 401 即代表連得到。
 
 ### llm_eval（離線評估）
@@ -627,7 +637,7 @@ Spine/
 
 | 版本 | 重點 | overall_mean |
 |------|------|--------------|
-| 實驗 (12-14) | spine-ai-report.html：「儲存訓練資料」按鈕（遮罩後影像、校正後 JSON、AI 原始輸出存到醫師選的資料夾） | — |
+| 實驗 (12-14) | spine-ai-report.html：「儲存訓練資料」按鈕（`<id>.png`＋`<id>.json`＋`ai/<id>.json` 存到醫師選的資料夾，標註工具可直接配對） | — |
 | 實驗 (12-14) | spine-ai-report.html：頸椎側照支援（部位選擇、C2 錨點、頸椎規則與報告；離線評估命名院內 9/11、NHANES 8/9） | — |
 | 實驗 (12-13) | spine-ai-report.html：Claude 兩階段角點標註 + 電報體報告（命名 5/9、@best 中位數 19.5 px，醫師接受但須人工核對） | — |
 | **生產 (06-11)** | baseline + fold3 ensemble + 全後處理鏈 | **97.6 px** |
