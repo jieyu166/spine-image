@@ -467,10 +467,11 @@ python api_server_vertebra.py   # http://localhost:8001
 - `ai/<id>.json`：模型名稱、提示詞版本、部位、模式、角色、儲存時間（`savedAt`）、API 回應識別碼（Claude message id／OpenAI response id，可對照後台 logs）、第 1、2 階段原始 JSON、第 2 階段模型原本給的點（第 2 階段結果寫入時深拷貝的校正前快照）、被驗證器拒絕的節（含模型原本的座標）、needsManual（AI 當時與儲存時）、醫師標示的「下終板看不到」、最後的報告文字與未涵蓋清單、`sourceSha256`／`sourcePixelSha256`，以及送出時（`image.masks`）與儲存時（`image.masksAtSave`）的遮罩。
 - 資料夾：Chrome 用 File System Access API。第一次按時選資料夾（讀寫），handle 存在這台電腦瀏覽器的 IndexedDB，旁邊顯示資料夾名稱與「更換資料夾」；之後每次開頁面第一次儲存時，若尚未授權，Chrome 會跳一次「允許」詢問。儲存中不能換部位、換模式或重新標註。
 - 同一個 `<id>` 再存一次直接覆蓋；但既有 `ai/<id>.json` 屬於另一張原圖（`sourcePixelSha256` 不同）或無法讀取時不覆蓋，訊息會寫出是哪張影像。寫檔失敗時也會寫出是哪張影像（角色與 `<id>`）沒存成，新檔失敗不留空檔。
-- 不完整寫入的判讀：`ai/<id>.json` 最後寫；`<id>.json` 的 `exportDate` 等於 `ai/<id>.json` 的 `savedAt`，才是同一次儲存完整寫出的。
+- 不完整寫入的判讀：`ai/<id>.json` 最後寫；`<id>.json` 的 `exportDate` 等於 `ai/<id>.json` 的 `savedAt`，才是同一次儲存完整寫出的。這條只適用於還沒在標註工具重存過的檔：標註工具重存 `<id>.json` 時會換新 `exportDate`，也不會保留 `sourceSha256`／`sourcePixelSha256`。
+- 用標註工具修正後存回原檔，請經由 `annotation-viewer.html` 的批次模式開啟（帶完整路徑）；直接用檔案選擇開 `<id>.json` 再「存回原檔」時，工具會同時找到 `<id>.json` 和 `ai/<id>.json` 而拒絕存檔（不會覆蓋錯檔）。
 - 不支援選資料夾的瀏覽器改為下載三個檔：`<id>.png`、`<id>.json`、`<id>.ai.json`（下載沒有子資料夾，AI 輸出改用 `.ai.json` 結尾）。
 - 沒有像素雜湊的影像不儲存（不退回用檔名命名）。
-- **訓練匯入注意**：`regenerate_splits.py` 會把 `<id>.png` 配 `<id>.json`，`ai/` 裡的 JSON 找不到同名影像，只計入 missing_image、不會配對。但它剔除外部測試集與病人分組都靠檔名開頭的病歷號，`<id>` 沒有病歷號，所以這兩項都不會套用。把這個資料夾當訓練資料匯入前，必須另以 `sourceSha256`／`sourcePixelSha256` 排除外部測試集（holdout）。
+- **訓練匯入注意**：`regenerate_splits.py` 會把 `<id>.png` 配 `<id>.json`，`ai/` 裡的 JSON 找不到同名影像，只計入 missing_image、不會配對。但它剔除外部測試集與病人分組都靠檔名開頭的病歷號，`<id>` 沒有病歷號，所以這兩項都不會套用。把這個資料夾當訓練資料匯入前，必須另外排除外部測試集（holdout）：依同一個 `<id>` 讀 `ai/<id>.json` 的 `sourcePixelSha256`（或 `sourceSha256`）比對；不要依 `<id>.json` 裡的 source 欄位，因為在標註工具重存過後就沒有了。檔名中的原圖像素雜湊前 8 碼可當快速初篩。
 
 隱私：檔名與內容不含原始檔名、病歷號或 API Key；但遮罩外若還有燒入資訊會一起存進 PNG，存前要確認遮罩。資料夾位置由醫師決定。
 
