@@ -359,9 +359,9 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
   - `ai/<id>.json` 的 `sourcePixelSha256` 前 8 碼等於 `<id>` 的 8 碼；沒有這個欄位就拒絕。
   - `role`、`region` 與 `<id>` 一致。
   - `savedAt` 可以解析。
-- **外部測試集**：拿 `ai/<id>.json` 的 `sourcePixelSha256` 比 holdout 影像的像素指紋（與 `export_medsam_onnx.rchannel_fingerprint` 同算法），`sourceSha256` 比 holdout 的 `image.sha256`，任一相符就不匯入。找不到清單、或任一清單的 holdout 原圖讀不到、不是 PNG、清單不完整時，整批停止（exit 3），什麼都不寫。
+- **外部測試集**：拿 `ai/<id>.json` 的 `sourcePixelSha256` 比 holdout 影像的像素指紋（與 `export_medsam_onnx.rchannel_fingerprint` 同算法），`sourceSha256` 比 holdout 的 `image.sha256`，任一相符就不匯入。找不到清單、或任一清單不是 JSON 物件、holdout 原圖讀不到、不是 PNG、PNG 帶 EXIF 方向（eXIf 不是 1，瀏覽器會旋轉而指紋對不上）、清單不完整時，整批停止（exit 3），什麼都不寫。
 - **重複**：以下三種情況都不匯入：
-  - 原圖已在 `Images/`（PNG 像素指紋或檔案雜湊相同，跳過 `_json_backups/`），或已在先前的匯入紀錄裡。
+  - 原圖已在 `Images/`（PNG 像素指紋或檔案雜湊相同，跳過 `_json_backups/`；`capture_*/` 裡先前匯入的 CAP PNG 也比，把匯入過的影像再拿去報告頁重存也會被擋），或已在先前的匯入紀錄裡。
   - 同一批裡同一張原圖出現兩次：兩張都拒絕。
   - 目標檔名已經存在：不覆蓋。
 - **命名與位置**：複製到 `Images/capture_YYYYMM/CAP<YYYYMMDDHHMMSS>-<角色>.png`／`.json`。時間取 `ai/<id>.json` 的 `savedAt`，**換算成 UTC**；資料夾的年月也取 UTC。PNG 位元組不變，JSON 只把 `imageInfo.filename` 改成新檔名。同一批有兩張會得到同一個新主檔名時，兩張都拒絕。
@@ -372,8 +372,14 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
   - 新舊檔名。
   - PNG、原 JSON、新 JSON 的 SHA-256。
   - `sourcePixelSha256`、`sourceSha256`。
-- **exit code**：0 完成（含部分跳過或拒絕）；2 參數或環境錯誤，例如 capture 資料夾不存在或放在 `Images/` 裡、allowlist 找不到或輸出檔已存在、先前的匯入紀錄讀不到；3 外部測試集檢查失敗。
+- **exit code**：
+  - 0：完成（含部分跳過或拒絕）。
+  - 2：參數或環境錯誤，複製任何檔之前就停止。例如 capture 資料夾不存在或放在 `Images/` 裡；allowlist 找不到、輸出檔已存在、或輸出位置的上層不是資料夾；先前的匯入紀錄讀不到或格式不對。
+  - 3：外部測試集檢查失敗。
+  - 4：影像已匯入，但新 allowlist 寫不出來。匯入紀錄會先寫，失敗時在紀錄裡補記 `allowlistError`，修正後要另外重建 allowlist。
 - **已知限制**：
+  - **外部測試集病人的影像不要用「儲存訓練資料」流程儲存。** 外部測試集排除只認得位元組完全相同或像素完全相同的影像。從剪貼簿貼上會重新編碼，`sourceSha256` 一定不同；截圖、縮放、裁切、存成 JPEG 都會改變像素。這些情況腳本都認不出來。
+  - 已匯入的 CAP 影像不會再拿日後新增的外部測試集清單重新比對；新增 holdout 清單時，要自己確認先前的匯入紀錄（`sourcePixelSha256`／`sourceSha256`）沒有落在新清單裡。
   - 重複比對只有 PNG 會比像素指紋；`Images/` 裡的 JPG 只比檔案雜湊（瀏覽器與 OpenCV 的 JPEG 解碼結果可能不同），DICOM 不比。原圖如果是 JPG 或 DICOM 而且已在 `Images/`，可能判斷不出重複，匯入前請自己確認。
   - 複製到一半中斷（斷電、磁碟錯誤）時，已複製的檔不會寫進匯入紀錄。下次執行會因為目標已存在而拒絕那幾張（不覆蓋），要先手動刪掉 `Images/capture_YYYYMM/` 裡那幾個 `CAP…` 檔再重跑。
 - 測試：`python -m pytest tests/test_import_training_capture.py`（合成影像，不碰真實 `Images/`）。

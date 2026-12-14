@@ -26,17 +26,18 @@ def _rpix(gray: np.ndarray) -> str:
     return _sha(f'{gray.shape[0]}x{gray.shape[1]}:'.encode() + np.ascontiguousarray(gray).tobytes())
 
 
-def _source(seed: int, shape=(24, 32)):
-    """合成「原圖」：灰階 8-bit PNG 的位元組、像素雜湊（r-channel-v1）、檔案雜湊。"""
-    gray = np.random.default_rng(seed).integers(0, 256, shape, dtype=np.uint8)
+def _source(seed: int, shape=(24, 32), gray=None):
+    """合成「原圖」：灰階 8-bit PNG 的位元組、像素雜湊（r-channel-v1）、檔案雜湊。gray 指定時用它的像素。"""
+    if gray is None:
+        gray = np.random.default_rng(seed).integers(0, 256, shape, dtype=np.uint8)
     png = cv2.imencode('.png', gray)[1].tobytes()
     return {'gray': gray, 'png': png, 'sha256': _sha(png), 'pixel': _rpix(gray)}
 
 
 def make_capture(folder: Path, seed: int, role: str = 'flexion', region: str = 'L', saved_at: str = SAVED_AT,
-                 resaved: bool = False):
+                 resaved: bool = False, gray=None):
     """依 spine-ai-report.html 的格式寫 <id>.png、<id>.json、ai/<id>.json；回傳 id 與原圖資訊。"""
-    src = _source(seed)
+    src = _source(seed, gray=gray)
     cid = f"{region}_{src['pixel'][:8]}_{role}"
     masked = src['gray'].copy()
     masked[:4, :6] = 0                                          # 遮罩區塗黑
@@ -499,3 +500,92 @@ def test_cv_group_id_handles_capture_names():
     assert extract_group_id({'image_path': CAP_EXT}) == 'CAP20261214013012-extension'
     assert extract_group_id({'image_path': 'Images/202607/91000059-1.png'}) == '91000059'
     assert extract_group_id({'image_path': 'Images/20260218NHANES/C00172.png'}) == 'C00172'
+
+
+# ---------- 審查修正（2026-12-14）----------
+
+def test_allowlist_out_parent_is_a_file_is_usage_error_and_nothing_copied(env):
+    write_allowlist(env)
+    make_capture(env['capture'], 30)
+    blocker = env['tmp'] / 'blocker'
+    blocker.write_text('a file, not a folder', encoding='utf-8')
+    assert run_main(env, '--allowlist-out', str(blocker / 'sub' / 'new.json')) == 2
+    assert not (env['images'] / 'capture_202612').exists()
+    assert records(env) == []
+
+
+def test_allowlist_write_failure_keeps_record_with_error(env, monkeypatch):
+    write_allowlist(env)
+    cap = make_capture(env['capture'], 31)
+    out = env['tmp'] / 'new_allow.json'
+    real = itc._write_json
+
+    def flaky(path, data):
+        if Path(path) == out:
+            raise OSError('disk full (synthetic)')
+        return real(path, data)
+
+    monkeypatch.setattr(itc, '_write_json', flaky)
+    assert run_main(env, '--allowlist-out', str(out)) == 4
+    assert not out.exists()
+    [rec] = records(env)
+    data = json.loads(rec.read_text(encoding='utf-8'))
+    assert data['allowlistError'] and 'OSError' in data['allowlistError']
+    assert status_of(rec)[cap['id']][0] == 'imported'               # 影像已匯入，紀錄保留
+
+
+@pytest.mark.parametrize('content', [{'entries': 'oops'}, {'entries': ['not a dict']}, ['a', 'list']])
+def test_malformed_previous_record_is_usage_error(env, content):
+    make_capture(env['capture'], 32)
+    (env['manifests'] / 'capture_import_20990101-000000.json').write_text(json.dumps(content), encoding='utf-8')
+    assert run_main(env) == 2
+    assert not (env['images'] / 'capture_202612').exists()
+
+
+@pytest.mark.parametrize('content', [['not', 'an', 'object'], 'just a string', {'kind': 'holdout', 'entries': 'x'}])
+def test_holdout_manifest_not_an_object_fails_closed(env, content):
+    make_capture(env['capture'], 33)
+    (env['manifests'] / 'holdout_20980101.json').write_text(json.dumps(content), encoding='utf-8')
+    assert run_main(env) == 3
+    assert records(env) == []
+
+
+def _png_with_exif_orientation(gray, orientation, little_endian=False):
+    import zlib
+    png = cv2.imencode('.png', gray)[1].tobytes()
+    o = 'little' if little_endian else 'big'
+    entry = (0x0112).to_bytes(2, o) + (3).to_bytes(2, o) + (1).to_bytes(4, o) + orientation.to_bytes(2, o) + b'\0\0'
+    tiff = (b'II*\0' if little_endian else b'MM\0*') + (8).to_bytes(4, o) + (1).to_bytes(2, o) + entry + b'\0\0\0\0'
+    chunk = len(tiff).to_bytes(4, 'big') + b'eXIf' + tiff + zlib.crc32(b'eXIf' + tiff).to_bytes(4, 'big')
+    return png[:33] + chunk + png[33:]                              # 簽章 8 + IHDR 25 之後
+
+
+@pytest.mark.parametrize('orientation,little,ok', [(1, False, True), (1, True, True), (6, False, False), (6, True, False)])
+def test_holdout_png_with_exif_rotation_fails_closed(tmp_path, orientation, little, ok):
+    data = _png_with_exif_orientation(_source(40)['gray'], orientation, little)
+    assert cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED) is not None
+    p = tmp_path / 'h.png'
+    p.write_bytes(data)
+    d = tmp_path / 'm'
+    d.mkdir()
+    (d / 'holdout_x.json').write_text(json.dumps({'kind': 'holdout', 'name': 'holdout_x', 'entries': [
+        {'image': {'path': str(p), 'sha256': _sha(data)}}]}), encoding='utf-8')
+    if ok:
+        assert len(ex.holdout_hashes(d)['pixels']) == 1
+    else:
+        with pytest.raises(ex.HoldoutError, match='方向'):
+            ex.holdout_hashes(d)
+
+
+def test_resaved_imported_cap_png_is_duplicate(env):
+    a = make_capture(env['capture'], 34, 'flexion')
+    assert run_main(env) == 0
+    cap_png = env['images'] / 'capture_202612' / f'CAP{STEM_TIME}-flexion.png'
+    cap_r = cv2.imdecode(np.fromfile(str(cap_png), np.uint8), cv2.IMREAD_UNCHANGED)[..., 2]
+    second = env['tmp'] / 'capture2'
+    b = make_capture(second, 0, 'neutral', saved_at='2026-12-15T02:00:00.000Z', gray=cap_r)   # 把匯入的 CAP PNG 當原圖重存
+    assert b['src']['pixel'] == itc.png_pixel_sha256(cap_png)
+    assert itc.main([str(second), '--root', str(env['root'])]) == 0
+    [st] = [status_of(r) for r in records(env) if b['id'] in status_of(r)]   # 同一秒時紀錄名加 -2，不靠排序
+    assert st[b['id']][0] == 'duplicate'
+    assert not (env['images'] / 'capture_202612' / 'CAP20261215020000-neutral.png').exists()

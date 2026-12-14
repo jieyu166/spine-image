@@ -103,6 +103,39 @@ def rchannel_fingerprint(image) -> str | None:
     return hashlib.sha256(f'{r.shape[0]}x{r.shape[1]}:'.encode() + r.tobytes()).hexdigest()
 
 
+def png_exif_orientation(data: bytes) -> int:
+    """PNG eXIf chunk 的 EXIF Orientation（沒有 eXIf 或沒有這個 tag → 1）。
+    瀏覽器會依它旋轉影像、OpenCV 不會，兩邊的像素指紋就對不上。格式壞掉 → ValueError（呼叫端 fail closed）。"""
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError('不是 PNG')
+    pos = 8
+    while pos + 8 <= len(data):
+        length = int.from_bytes(data[pos:pos + 4], 'big')
+        kind = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + length]
+        if len(body) != length:
+            raise ValueError('PNG chunk 被截斷')
+        if kind == b'eXIf':
+            if body[:4] not in (b'II*\x00', b'MM\x00*'):
+                raise ValueError('eXIf 不是 TIFF 格式')
+            order = 'little' if body[:2] == b'II' else 'big'
+            ifd = int.from_bytes(body[4:8], order)
+            if ifd + 2 > len(body):
+                raise ValueError('eXIf IFD 位置錯誤')
+            count = int.from_bytes(body[ifd:ifd + 2], order)
+            for k in range(count):
+                entry = body[ifd + 2 + 12 * k: ifd + 14 + 12 * k]
+                if len(entry) != 12:
+                    raise ValueError('eXIf IFD 被截斷')
+                if int.from_bytes(entry[0:2], order) == 0x0112:
+                    return int.from_bytes(entry[8:10], order)
+            return 1
+        if kind == b'IEND':
+            break
+        pos += 12 + length
+    return 1
+
+
 class HoldoutError(RuntimeError):
     pass
 
@@ -111,7 +144,8 @@ def holdout_hashes(manifest_dir: Path = MANIFEST_DIR, paths=None) -> dict:
     """外部測試集的檔案 SHA-256 與像素指紋，給瀏覽器模式阻擋用（只有雜湊，沒有影像或病歷號）。
 
     寧可匯出失敗也不能產生不完整的清單：沒有 manifest、沒有影像、任何一張讀不到或算不出指紋，
-    都丟 HoldoutError。只接受 8-bit PNG（JPEG 的 EXIF 方向、16-bit、半透明在瀏覽器與 OpenCV 解碼結果不同）。
+    都丟 HoldoutError。只接受 8-bit PNG（JPEG 的 EXIF 方向、16-bit、半透明在瀏覽器與 OpenCV 解碼結果不同）；
+    PNG 的 eXIf 方向不是 1 也算問題（瀏覽器會旋轉、OpenCV 不會）。
     paths：只讀這幾個清單檔（import_training_capture.py 的 --holdout）；None＝manifest_dir 裡全部 holdout_*.json。"""
     files, pixels, manifests, problems = {}, {}, [], []
     manifest_paths = sorted(Path(manifest_dir).glob('holdout_*.json')) if paths is None else [Path(p) for p in paths]
@@ -120,12 +154,20 @@ def holdout_hashes(manifest_dir: Path = MANIFEST_DIR, paths=None) -> dict:
             data = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError) as e:
             raise HoldoutError(f'外部測試集清單讀不到或不是 JSON（{path.name}：{type(e).__name__}）') from e
+        if not isinstance(data, dict):
+            raise HoldoutError(f'外部測試集清單不是 JSON 物件（{path.name}）')
         if data.get('kind') != 'holdout':
             continue
         name = data.get('name', path.stem)
+        entries = data.get('entries', [])
+        if not isinstance(entries, list):
+            raise HoldoutError(f'外部測試集清單的 entries 不是陣列（{path.name}）')
         manifests.append(name)
-        for i, e in enumerate(data.get('entries', []), start=1):
-            info = e.get('image') or {}
+        for i, e in enumerate(entries, start=1):
+            info = (e.get('image') if isinstance(e, dict) else None) or {}
+            if not isinstance(info, dict):
+                problems.append(f'{name} 第 {i} 筆格式錯誤')
+                continue
             if not info.get('sha256'):
                 problems.append(f'{name} 第 {i} 筆沒有 sha256')
                 continue
@@ -137,7 +179,16 @@ def holdout_hashes(manifest_dir: Path = MANIFEST_DIR, paths=None) -> dict:
             if image_path.suffix.lower() != '.png':
                 problems.append(f'{name} 第 {i} 筆不是 PNG')
                 continue
-            image = cv2.imdecode(np.fromfile(str(image_path), np.uint8), cv2.IMREAD_UNCHANGED)
+            raw = image_path.read_bytes()
+            try:
+                orientation = png_exif_orientation(raw)
+            except ValueError:
+                problems.append(f'{name} 第 {i} 筆 PNG 格式無法檢查 EXIF 方向')
+                continue
+            if orientation != 1:
+                problems.append(f'{name} 第 {i} 筆 PNG 帶 EXIF 方向 {orientation}（瀏覽器會旋轉，指紋對不上）')
+                continue
+            image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED)
             fp = rchannel_fingerprint(image)
             if fp is None or (image.ndim == 3 and image.shape[2] == 4 and int(image[..., 3].min()) < 255):
                 problems.append(f'{name} 第 {i} 筆不是不透明的 8-bit 影像')

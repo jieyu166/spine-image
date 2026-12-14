@@ -22,7 +22,8 @@ capture 資料夾（每張影像三個檔，<id> = L|C_<原圖像素雜湊前 8 
 用法：
   python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <manifest> ...]
                                     [--allowlist-out <新 allowlist>] [--allowlist-in <舊 allowlist>]
-exit code：0 完成（含部分跳過或拒絕）；2 參數或環境錯誤（不做任何事）；3 外部測試集檢查失敗（fail closed，不做任何事）。
+exit code：0 完成（含部分跳過或拒絕）；2 參數或環境錯誤（不做任何事）；3 外部測試集檢查失敗（fail closed，不做任何事）；
+  4 影像已匯入、紀錄已寫，但新 allowlist 寫不出來（紀錄記 allowlistError）。
 """
 from __future__ import annotations
 
@@ -179,37 +180,32 @@ def check_capture(capture_dir: Path, cid: str) -> dict:
 
 # ---------- 既有資料 ----------
 
-def previous_imports(manifest_dir: Path) -> tuple[set[str], set[str]]:
-    """先前匯入紀錄：(已匯入的 sourcePixelSha256, 已匯入的目標相對路徑)。紀錄讀不到 → UsageError（不能確定有沒有重複）。"""
-    sources, targets = set(), set()
+def previous_imports(manifest_dir: Path) -> set[str]:
+    """先前匯入紀錄裡已匯入的 sourcePixelSha256。紀錄讀不到或格式不對 → UsageError（不能確定有沒有重複）。"""
+    sources = set()
     for path in sorted(Path(manifest_dir).glob('capture_import_*.json')):
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
-            entries = data['entries']
-        except (OSError, ValueError, KeyError, TypeError) as e:
+        except (OSError, ValueError) as e:
             raise UsageError(f'先前的匯入紀錄 {path.name} 讀不到（{type(e).__name__}），無法判斷是否重複匯入') from e
+        entries = data.get('entries') if isinstance(data, dict) else None
+        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+            raise UsageError(f'先前的匯入紀錄 {path.name} 格式不對（entries 要是物件陣列），無法判斷是否重複匯入')
         for e in entries:
-            if e.get('status') != 'imported':
-                continue
-            if e.get('sourcePixelSha256'):
+            if e.get('status') == 'imported' and e.get('sourcePixelSha256'):
                 sources.add(str(e['sourcePixelSha256']).lower())
-            for key in ('png', 'json'):
-                t = (e.get('target') or {}).get(key)
-                if t:
-                    targets.add(str(t))
-    return sources, targets
+    return sources
 
 
-def existing_training_hashes(root: Path, images_dir: Path, skip: set[str]) -> tuple[set[str], set[str]]:
-    """Images/ 既有影像的 (像素指紋, 檔案雜湊)。跳過 _json_backups/ 與先前匯入的檔（遮罩後影像，不是原圖）。"""
+def existing_training_hashes(root: Path, images_dir: Path) -> tuple[set[str], set[str]]:
+    """Images/ 既有影像的 (像素指紋, 檔案雜湊)，跳過 _json_backups/。
+    capture_*/ 裡先前匯入的 CAP PNG 也算：有人把匯入過的 CAP 影像再拿去報告頁重存時，它就是新 capture 的原圖。"""
     files = []
     for p in sorted(images_dir.rglob('*')):
         if not p.is_file() or p.suffix.lower() not in HASHED_EXTS:
             continue
         rel = p.relative_to(images_dir).parts
         if any(part in SKIP_DIRS for part in rel[:-1]):
-            continue
-        if p.relative_to(root).as_posix() in skip:
             continue
         files.append(p)
     pixels, shas = set(), set()
@@ -264,6 +260,10 @@ def copy_pair(c: dict, root: Path, images_dir: Path) -> dict:
             'json_sha256': file_sha256(js_out)}
 
 
+def _write_json(path: Path, data) -> None:
+    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
 def build_allowlist(old: dict, old_path: Path, imported: list[dict], root: Path, record_name: str) -> dict:
     """舊 allowlist ＋ 這批匯入的影像與 JSON（regenerate_splits.filter_pairs_by_allowlist 可直接使用）。"""
     new = copy.deepcopy(old)
@@ -303,6 +303,11 @@ def _resolve_allowlist(manifest_dir: Path, allowlist_in, allowlist_out) -> tuple
         raise UsageError('找不到舊的 training allowlist（用 --allowlist-in 指定）')
     if out.exists():
         raise UsageError(f'--allowlist-out 已存在，不覆蓋：{out.name}')
+    ancestor = out.parent
+    while not ancestor.exists() and ancestor != ancestor.parent:
+        ancestor = ancestor.parent
+    if not ancestor.is_dir():
+        raise UsageError(f'--allowlist-out 的上層路徑不是資料夾，寫不出來：{ancestor.name}')
     if out.resolve() == src.resolve():
         raise UsageError('--allowlist-out 不可與舊 allowlist 相同')
     try:
@@ -326,7 +331,7 @@ def run(capture_dir, *, root=ROOT, holdout=None, allowlist_in=None, allowlist_ou
     if capture_dir == images_dir or images_dir in capture_dir.parents:
         raise UsageError('capture 資料夾不可放在 Images/ 裡（regenerate_splits 會直接掃到，跳過外部測試集檢查）')
     allow_src, allow_old, allow_out = _resolve_allowlist(manifest_dir, allowlist_in, allowlist_out)
-    prev_sources, prev_targets = previous_imports(manifest_dir)
+    prev_sources = previous_imports(manifest_dir)
 
     # 外部測試集：先載入，失敗就整批停止（任何檔案都還沒動）
     # 預設檢查 manifests/ 裡全部 holdout_*.json（2026-12-14 修訂）；--holdout 可重複，只檢查指定的清單
@@ -372,7 +377,7 @@ def run(capture_dir, *, root=ROOT, holdout=None, allowlist_in=None, allowlist_ou
             mark(c, 'already_imported', '同一張原圖已在先前的匯入紀錄')
 
     if ok:
-        pixels, shas = existing_training_hashes(root, images_dir, prev_targets)
+        pixels, shas = existing_training_hashes(root, images_dir)
         for c in list(ok.values()):
             if c['sourcePixelSha256'] in pixels or (c['sourceSha256'] and c['sourceSha256'] in shas):
                 mark(c, 'duplicate', '同一張原圖已在 Images/ 訓練資料')
@@ -444,26 +449,36 @@ def run(capture_dir, *, root=ROOT, holdout=None, allowlist_in=None, allowlist_ou
         result['record'] = None
         return result
 
+    # 先寫匯入紀錄（影像已複製，紀錄一定要留），再寫 allowlist；allowlist 失敗時把錯誤補記進紀錄
     imported = [e for e in out_entries if e['status'] == 'imported']
+    manifest_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(record_path, result)
+    result['record'] = str(record_path)
+    log(f'匯入紀錄：{record_path.relative_to(root).as_posix()}')
     if allow_out is not None:
         if imported:
-            allow = build_allowlist(allow_old, allow_src, imported, root, record_path.name)
-            allow_out.parent.mkdir(parents=True, exist_ok=True)
-            allow_out.write_text(json.dumps(allow, ensure_ascii=False, indent=2), encoding='utf-8')
+            try:
+                allow = build_allowlist(allow_old, allow_src, imported, root, record_path.name)
+                allow_out.parent.mkdir(parents=True, exist_ok=True)
+                _write_json(allow_out, allow)
+            except OSError as e:
+                result['allowlistError'] = f'{type(e).__name__}: {e}'
+                _write_json(record_path, {k: v for k, v in result.items() if k != 'record'})
+                log(f'錯誤：新 allowlist 寫不出來（{type(e).__name__}）。影像已匯入、匯入紀錄已保留（記有 allowlistError）；'
+                    '修正後請另外重建 allowlist。')
+                return result
             result['allowlist_out'] = str(allow_out)
+            _write_json(record_path, {k: v for k, v in result.items() if k != 'record'})
             log(f"新 allowlist：{allow_out.name}（舊 {len(allow_old['entries'])} ＋ 新 {len(imported)} 筆；舊檔未修改）")
         else:
             log('沒有新匯入的影像，不寫 allowlist。')
-    manifest_dir.mkdir(parents=True, exist_ok=True)
-    record_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
-    result['record'] = str(record_path)
-    log(f'匯入紀錄：{record_path.relative_to(root).as_posix()}')
     return result
 
 
 def main(argv=None) -> int:
-    if hasattr(sys.stdout, 'reconfigure'):
-        sys.stdout.reconfigure(encoding='utf-8')
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('capture_dir', type=Path, help='「儲存訓練資料」選的資料夾')
     parser.add_argument('--dry-run', action='store_true', help='只列出結果，不複製、不寫紀錄與 allowlist')
@@ -474,7 +489,7 @@ def main(argv=None) -> int:
     parser.add_argument('--root', type=Path, default=ROOT, help=argparse.SUPPRESS)   # 測試用：專案根目錄
     args = parser.parse_args(argv)
     try:
-        run(args.capture_dir, root=args.root, holdout=args.holdout, allowlist_in=args.allowlist_in,
+        result = run(args.capture_dir, root=args.root, holdout=args.holdout, allowlist_in=args.allowlist_in,
             allowlist_out=args.allowlist_out, dry_run=args.dry_run)
     except UsageError as e:
         print(f'錯誤：{e}（沒有匯入任何影像）', file=sys.stderr, flush=True)
@@ -482,6 +497,9 @@ def main(argv=None) -> int:
     except HoldoutError as e:
         print(f'停止：外部測試集檢查失敗，沒有匯入任何影像。{e}', file=sys.stderr, flush=True)
         return 3
+    if result.get('allowlistError'):
+        print(f"錯誤：新 allowlist 沒有寫成（{result['allowlistError']}）；影像已匯入，匯入紀錄已保留。", file=sys.stderr, flush=True)
+        return 4
     return 0
 
 
