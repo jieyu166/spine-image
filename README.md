@@ -471,7 +471,7 @@ python api_server_vertebra.py   # http://localhost:8001
 - **pytest**：計分器、HTML 區塊讀取、`llm_eval/imaging.py`（與瀏覽器版的裁切和縮圖數學逐值相同），以及頸椎評估的 `tests/test_llm_eval_cspine.py`。
 - **Chrome 端到端測試**：`tests/chrome_ai_report_smoke.mjs` 用合成影像，以 `window.__SPINE_AI_MOCK__` 取代 Claude（不連網、不需金鑰），在真實 Chrome 走完標註、確認節數、改名、拖曳角點、報告與匯出，並檢查實際送出的影像已塗黑、連點開始鈕只送出一次、C1 詢問與兩張模式的 hypermobility。mock 依 `meta.provider` 回應 Anthropic Message 或 OpenAI Response；G 系列檢查選 GPT 才顯示 OpenAI key 欄、請求形狀、送出影像的遮罩區仍為黑色、完整跑完並產生報告、匯出 `servedModels`、帶日期 id 不顯示備援，以及 Connection error 的訊息。
 - **頸椎 Chrome 端到端測試**：`tests/chrome_ai_report_cspine_smoke.mjs` 用 `tests/fixtures/ai_report_cspine_mock.json` 的 mock 走頸椎單張與兩張流程、部位切換的 C1 詢問、`regionCheck` 不符的提示與腰椎模式送頸椎的新錯誤訊息（不連網、不需金鑰）。用真實 key 跑頸椎影像一律由醫師本人操作。
-- **儲存訓練資料 Chrome 端到端測試**：`tests/chrome_ai_report_training_smoke.mjs` 把 `window.showDirectoryPicker` 換成記憶體裡的假資料夾，檢查三個檔的檔名與內容（PNG 原尺寸且遮罩區為黑、校正後 JSON 等於匯出、`_ai.json` 有模型原本的點與回應 id）、覆蓋、權限詢問與拒絕、寫檔失敗點名影像、更換資料夾，以及沒有 `showDirectoryPicker` 時改為下載（頸椎＋Claude、腰椎＋GPT，都是 mock）。
+- **儲存訓練資料 Chrome 端到端測試**：`tests/chrome_ai_report_training_smoke.mjs` 把 `window.showDirectoryPicker` 換成記憶體裡的假資料夾，檢查三個檔的檔名與內容（PNG 原尺寸且遮罩區為黑、校正後 JSON 等於匯出、`_ai.json` 有模型原本的點與回應 id）、覆蓋、權限詢問與拒絕、寫檔失敗點名影像、更換資料夾，以及沒有 `showDirectoryPicker` 時改為下載（頸椎＋Claude、腰椎＋GPT、兩張模式，都是 mock）。
 - **CORS 探測**：`tests/chrome_ai_report_cors_probe.mjs` 確認 `file://` 頁面能連到 API（Anthropic 預期 401；加參數 `ai-report-probe-openai.html` 探 OpenAI，預期 cors-or-network，原因見上）；醫院電腦上則手動開 `ai-report-probe.html`，看到 401 即代表連得到。
 
 ### llm_eval（離線評估）
@@ -558,9 +558,11 @@ Spine/
 │   ├── tests/chrome_ai_report_cspine_smoke.mjs  # 頸椎 Chrome 端到端（mock，不連網）
 │   ├── tests/fixtures/stage2_crop_cases_cspine.json
 │   ├── tests/fixtures/ai_report_cspine_mock.json
-│   ├── tests/spine_ai_training_capture.test.js  # 儲存訓練資料：id、三個檔的內容組裝、回應 id
-│   ├── tests/chrome_ai_report_training_smoke.mjs # 儲存訓練資料 Chrome 端到端（假資料夾／下載退回）
 │   └── tests/test_llm_eval_cspine.py            # 頸椎離線評估（錨點、計分、region C）
+│
+├── 測試（AI 報告頁，儲存訓練資料）
+│   ├── tests/spine_ai_training_capture.test.js  # id、三個檔的內容組裝、API 回應 id
+│   └── tests/chrome_ai_report_training_smoke.mjs # Chrome 端到端（假資料夾、權限、下載退回、兩張）
 │
 ├── 部署
 │   ├── Dockerfile / docker-compose.yml   # Synology NAS 部署

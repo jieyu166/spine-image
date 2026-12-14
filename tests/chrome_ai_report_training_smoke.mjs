@@ -10,6 +10,8 @@
 //   T4. 某個檔寫入失敗：訊息點名是哪張影像（角色＋id）。
 //   T5. 「更換資料夾」：重新選資料夾並顯示新名稱。
 //   T6. 腰椎＋GPT（mock OpenAI）、瀏覽器沒有 showDirectoryPicker：改為下載 3 個檔，_ai.json 有 OpenAI response id。
+//   T7. 兩張（flexion＋extension，同一張合成影像）：寫出 6 個檔；extension 的 _ai.json 寫入失敗時訊息點名 Extension、
+//       flexion 照常存好；沒有 showDirectoryPicker 時下載 6 個檔，每個 _ai.json 的 role 與檔名一致。
 //
 // 用法：node tests/chrome_ai_report_training_smoke.mjs <chrome.exe> <work-dir>      （CDP_PORT 可指定埠，預設 9242）
 // 結果寫到 <work-dir>/ai_report_training_smoke_result.json。
@@ -221,18 +223,18 @@ try {
   const snap = () => evaluate('window.SpineAiApp.snapshot()');
   const click = id => evaluate(`(() => { const e = document.getElementById(${JSON.stringify(id)}); if (!e || e.disabled) throw new Error('button ${id} missing/disabled'); e.click(); return true; })()`);
   const inject = G => evaluate(`${installMock.toString()}\ninstallMock(${JSON.stringify(G)});`);
-  const waitDone = async () => poll(async () => {
+  const waitDone = async (n = 1) => poll(async () => {
     const s = await snap();
     if (s.globalError) throw Object.assign(new Error('頁面錯誤：' + JSON.stringify(s.globalError)), { fatal: true });
     const bad = s.images.find(i => i.status === 'failed');
     if (bad) throw Object.assign(new Error('標註失敗：' + JSON.stringify(bad.error)), { fatal: true });
-    return !s.running && s.images.length === 1 && s.images[0].status === 'done' ? s : null;
+    return !s.running && s.images.length === n && s.images.every(i => i.status === 'done') ? s : null;
   }, 60000, 'annotation done');
-  const setFile = name => evaluate(`(async () => {
+  const setFile = (name, inputId = 'fileNeutral') => evaluate(`(async () => {
     const f = await window.__H.makeFile(${JSON.stringify(name)});
     window.__origHash = await window.__H.pixelHash(f);
     const dt = new DataTransfer(); dt.items.add(f);
-    const el = document.getElementById('fileNeutral'); el.files = dt.files;
+    const el = document.getElementById(${JSON.stringify(inputId)}); el.files = dt.files;
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return true; })()`);
   const save = async () => {
@@ -370,6 +372,49 @@ try {
     && aiL.stage2Original && aiL.stage2Original.bodies.length === GEO.L.tops.length && aiL.stage2Original.labels[GEO.L.suggestedS1Index] === 'S1'
     && dl.every(d => noOrig(d.name) && (d.text === null || noOrig(d.text))),
     { region: aiL.region, provider: aiL.provider, responseIds: aiL.responseIds });
+
+  // ================= T7. 兩張頸椎 =================
+  await open();
+  await inject(GEO.C);
+  await click('regionCervical');
+  await click('modeDynamic');
+  await setFile(`${ORIG}_flex.png`, 'fileFlexion');
+  await setFile(`${ORIG}_ext.png`, 'fileExtension');
+  await poll(async () => { const s = await snap(); return s.images.length === 2 && s.images.every(i => i.imageInfo.pixelSha256); }, 20000, 'two images');
+  const hash2 = await evaluate('window.__origHash');
+  await click('startBtn');
+  await waitDone(2);
+  for (const i of [0, 1]) {
+    await evaluate(`document.querySelectorAll('#imageTabs button')[${i}].click(); true`);
+    await click('confirmBtn');
+  }
+  await evaluate(installFakeFs.toString() + '\ninstallFakeFs();');
+  const s7 = await save();
+  const idF = `C_${hash2.slice(0, 8)}_flexion`, idE = `C_${hash2.slice(0, 8)}_extension`;
+  const names7 = sortedKeys(await fsFiles());
+  const want7 = [`${idE}.json`, `${idE}_ai.json`, `${idE}_masked.png`, `${idF}.json`, `${idF}_ai.json`, `${idF}_masked.png`];
+  check('T7a 兩張：寫出 6 個檔（flexion、extension 各 3 個，id 只差角色）、訊息寫已儲存 2 張',
+    JSON.stringify(names7) === JSON.stringify(want7) && s7.training.kind === '' && s7.training.status.includes('已儲存 2 張'), { names7, training: s7.training });
+  await evaluate(`window.__fs.files.clear(); window.__fs.failNames.add(${JSON.stringify(idE + '_ai.json')});
+    window.SpineAiApp.setTrainingDir(window.__fs.mkDir('two_fail')); true`);
+  const s7b = await save();
+  const names7b = sortedKeys(await fsFiles());
+  check('T7b extension 的 _ai.json 寫入失敗：訊息點名 Extension（<id>）、flexion 3 個檔照常寫出、已儲存 1 張',
+    s7b.training.kind === 'error' && s7b.training.status.includes(`Extension（${idE}）沒有存成功：沒有寫入權限。`)
+    && s7b.training.status.includes('已儲存 1 張') && !s7b.training.status.includes(`Flexion（${idF}）沒有存成功`)
+    && [`${idF}.json`, `${idF}_ai.json`, `${idF}_masked.png`].every(n => names7b.includes(n)) && !names7b.includes(`${idE}_ai.json`),
+    { names7b, training: s7b.training });
+  await evaluate('window.__fs.failNames.clear(); window.showDirectoryPicker = undefined; window.__exports = []; true');
+  await save();
+  const dl7 = await evaluate(`(async () => Promise.all(window.__exports.map(async e => ({ name: e.name, size: e.blob.size,
+    role: e.name.endsWith('_ai.json') ? JSON.parse(await e.blob.text()).role : null,
+    file: e.name.endsWith('.json') && !e.name.endsWith('_ai.json') ? JSON.parse(await e.blob.text()).imageInfo.filename : null }))))()`);
+  const ai7 = dl7.filter(d => d.name.endsWith('_ai.json')), corr7 = dl7.filter(d => d.file !== null);
+  check('T7c 兩張改為下載：6 個檔、每個 _ai.json 的 role 與檔名一致、每個校正後 JSON 的 filename 與檔名一致（Blob 與檔名配對正確）',
+    JSON.stringify(dl7.map(d => d.name).sort()) === JSON.stringify(want7) && ai7.length === 2
+    && ai7.every(d => d.name === `C_${hash2.slice(0, 8)}_${d.role}_ai.json`)
+    && corr7.length === 2 && corr7.every(d => d.file === d.name.replace(/\.json$/, '_masked.png')) && dl7.every(d => d.size > 0),
+    dl7);
 
   check('Z1 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
   process.stdout.write(`\n${results.filter(r => r.ok).length}/${results.length} assertions passed\n`);
