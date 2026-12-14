@@ -71,3 +71,32 @@ python -m pytest tests/test_score_corners.py tests/test_html_blocks.py tests/tes
 r1：第一階段在 xhigh 下有 5/11（case03、05、07、10、11）用完 `max_tokens=16000`，這幾張無效，所以 r1 不能當成對 prompt 的判定，也不算一輪調整（R13）；這次嘗試花了 3.92 美元。成功的 6 張中：case08 由 shift −1 改正為 0，case06（排除）仍是 −1，case01、02、04、09 維持 0。
 
 v1 失敗型態：5/11 把 L5 當成 S1（shift −1），1/11 反方向錯一節。case03 的第一階段 bbox 偏前約 200 px，裁切圖沒有涵蓋後壁，所有後角都是 null。
+
+## 頸椎（region C）離線評估
+
+`run_two_stage.py --region C` 與 `score_corners.py --region C` 使用 `PROMPTS.cervical`：第 1 階段送全景加 craniocervical、cervicothoracic 兩張錨點圖，錨點為 `suggestedC2Index`；第 2 階段在最後多一張 `bottom` crop（最下一節的下終板）。第 2 階段 schema 與腰椎共用。計分只取 C2 下終板（AI／PI）、C3–C7 四角、T1 上終板（AS／PS）；`--group hospital|nhanes` 依對照表的 `groups` 篩選。
+
+```
+# 免費：錨點 crop 是否涵蓋 GT（不呼叫 API）
+python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --check-anchor-crops
+# 免費：估計 token 與費用，並存下實際會送出的影像
+python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --dry-run --save-images llm_eval/runs/dry_c
+# 付費（需醫師核准）
+python llm_eval/run_two_stage.py --images Images --aliases Images/cspine_aliases.json --region C --out llm_eval/runs/<日期>_c_opus
+python llm_eval/score_corners.py --region C --gt-dir Images --pred-dir llm_eval/runs/<run> --aliases Images/cspine_aliases.json --group hospital
+```
+
+免費檢查結果（20 張，院內 11、NHANES 9）：錨點覆蓋 craniocervical 20/20、cervicothoracic 20/20；dry-run 估計每張約 19,580 input tokens，20 張 input 約 1.57 美元（不含 output，以 claude-opus-5-5 定價；output 另計）。
+
+頸椎離線評估（2026-12-14，claude-opus-5-5，提示詞第一版，醫師核准費用後執行；實際費用約 2.95 美元，平均每張約 37 秒）：
+
+| 組別 | 節段命名正確 | 角點誤差中位數／P90（px） | 有預測的必要角點 |
+|---|---|---|---|
+| 院內 11 張 | 9/11（1 張錯一節；1 張第 1 階段 bbox 超出影像，算錯） | 28.0／208.7 | 173/210 |
+| NHANES 9 張 | 8/9（1 張錯一節） | 114.2／184.2 | 109/174 |
+
+- 三張（院內 1、NHANES 2）模型回報「低對比、角點無法辨識」，所有角點都是 null；網頁上這種情況會整串標紅要醫師補點。誤差只算有預測的角點，所以要和覆蓋率一起看。
+- NHANES 有 4 張的標註是由 mask 轉換而來，不是醫師逐點標註，誤差偏大的部分可能來自標註本身。
+- caseC04、caseC05 依醫師決定照送（caseC05 的紅色編號標記離終板有距離）；caseC05 剛好是 NHANES 那張錯一節的案例。
+- 評估工具限制：Python 端的 `needsManual` 在頸椎沒有比照網頁的頸椎規則，輸出一律為空，不代表網頁行為。
+- 不自動調提示詞；命名與角點結果已回報醫師。

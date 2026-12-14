@@ -259,6 +259,7 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #        請求格式檢查（付費，最多約 0.11 美元，需醫師同意才跑）：node llm_eval/openai_format_check.mjs
 #        用頁面自己的程式碼組出 stage 1、stage 2 請求（合成灰圖、max_output_tokens 調小），在 Node 送出（沒有 CORS，讀得到錯誤內容），
 #        印出「格式被接受（status=…）」或「被拒：…」。加 --dry-run 只印請求結構、不送出；key 讀 .env 的 OPENAI_API_KEY（不會印出）。
+#    (1b) 先在「1. 影像與設定」選部位：腰椎（預設）或頸椎。換部位視同換檢查（清除結果，手動修改過的報告會先詢問）；頸椎的規則與門檻見「AI 輔助報告頁」的「頸椎側照（C-spine）」一節。
 #    (2) 上傳 1–2 張影像（也可在頁面按 Ctrl+V 貼上截圖，或按各欄的「從剪貼簿貼上」），遮罩病歷號與日期區塊（遮罩後的影像才會送出）。
 #    (3) 兩階段標註：第一階段判斷節段命名與各節大致位置，第二階段在放大裁切圖上逐節標 4 角點。
 #    (4) 每張影像都必須由醫師核對節段命名（數到 S1／L5 是否正確），確認後才會產生報告；
@@ -409,6 +410,37 @@ python api_server_vertebra.py   # http://localhost:8001
 
 報告第一行是 `L-S Spine (Lat.):` 或 `L-S Spine (Flex.+Ext.):`。沒有評估到的椎體與節段（缺節、需人工標點、方向不合理、只有一張量得到）由 `uncheckedLines` 列在複製鈕上方，報告本身不會寫「正常」來帶過。
 
+### 頸椎側照（C-spine）
+
+在「1. 影像與設定」選「頸椎」，流程同腰椎（遮罩、兩階段標註、醫師核對節段命名、拖曳修正、電報體英文報告、v2.3 JSON 匯出 `spineType: 'C'`），差別如下。腰椎的提示詞、schema、規則與報告組裝都沒有改動。
+
+- **錨點**：以 C2 為起點由上往下數（`suggestedC2Index`），第一階段另回報 `lowestVisibleLevel`（最下面一節完整可見的椎體）與 `regionCheck`（影像看起來是頸椎、腰椎或其他）。部位與影像不符時顯示提醒並停止該張，不送第二階段；反過來，腰椎模式送進頸椎影像找不到 S1 時，錯誤訊息會提示改選頸椎。錨點圖是「顱頸交界」與「頸胸交界」兩張放大裁切。
+- **第二階段**：比腰椎多裁一張最下可見椎體的下終板（`bottom`），否則曲度與最下一個椎間盤無法計算。
+- **補點**：C7、T1 被肩膀擋住或模型漏列時，頁面會列出缺少的節段，醫師按「補這一節」自己標；最下節的角點也可用右鍵補點。
+- **兩張模式（flexion + extension）**：曲度（前凸）用 extension 那張量，flexion 不量曲度。
+- **最下節被肩膀擋住**：T1 上終板不可見時，報告加一行 `*Below Cn couldn't be evaluated at lateral view.`（Cn 為最下面一節完整可見的椎體，含 C7；模型說可見但角點待補的節也算在內）；曲度改用 C2 到最下可見節，門檻不變，C7/T1 椎間盤不評估。`*Below Cn` 由醫師核對後的角點推得，偏離 spec §5.3。
+- **只列在未涵蓋清單、不寫進報告的項目**：只有 facet 關節病變而沒有 uncovertebral 的所見、滑脫超過 25%（不寫百分比，也不套 Meyerding）、第一階段回 `unclear` 的項目（atlantoaxial、咽後軟組織等）、沒有描述的植入物、含數字或量測的模型自由文字（附帶所見、植入物描述）、缺漏或不合法的定性欄位（`hardware`／`otherIncidental` 整欄缺漏不當成「沒有」）、本身量不到、或相鄰節段都量不到（融合節段不當比較基準）而無法判讀的 hypermobility 節段。報告不寫 mm 與 %，數字只有 hypermobility 的整數角度。除了回 `unclear` 的項目，這些項目出現時報告不會寫 `Unremarkable bony structure.`。
+- **第二階段被驗證器拒絕的節**：模型說完整可見（`lowestVisibleLevel` 以上）或第二階段點位被拒絕的節，列為需人工補點（紅框），不當成被肩膀擋住、不併進 `*Below Cn`；醫師補齊角點後紅框才消失。
+- **下終板看不到（被肩膀擋住）**：模型說某節完整可見（或該節第二階段被拒絕）但其實下終板被肩膀擋住時，側欄在該紅框節旁會有「下終板看不到（被肩膀擋住）」按鈕（只出現在最下一節完整椎體以下的紅框節）；按下表示該節（含）以下看不到，不再要求補點，報告改寫 `*Below` 上一節（需重新按「節數已確認」，可按「取消（重新要求補點）」復原；T1 上終板已標出時不提供）。
+- **曲度至少要 C2–C4**：最下只量得到 C3 下終板時不量曲度，列入未涵蓋清單。
+- **植入物節段**：hardware 列出不連續的節（例如 C4、C6）時，中間的節段也視為固定、不判讀；報告文字仍只寫列出的節。
+
+| 項目 | 規則與門檻（醫師 2026-12-13 核定） | 報告用語 |
+|---|---|---|
+| 曲度 | C2 下終板與最下可見椎體下終板的 Cobb 角（前凸為正）：< 10° 為 loss，≤ −10° 為 reversal | `Loss of lordosis of spine.`、`Reversal of lordosis of spine.` |
+| 滑脫 | 沿用腰椎的後緣軸向投影法，以下節上終板寬的 % 計：前或後滑脫 ≥ 10% 才報；超過 25% 只列未涵蓋清單 | `Grade I spondylolisthesis of C3/4.`、`Mild retrolisthesis of C3/4.` |
+| 椎間盤狹窄 | 每節前後緣平均高度，和 C2/3–C4/5 中最高的那節比較：< 0.75 ×；最高節本身不判；C2/3–C4/5 都量不到時該張不判狹窄並列入未涵蓋清單 | `Degenerative disc disease with C5/6/7 disc space narrowing.` |
+| 壓迫變形 | C3–C7 的前高 ÷ 後高（Genant 精神，C2 不判）：< 0.8 suspect，< 0.75 mild | `Suspect mild C5 collapse.`、`Mild C5 collapse.` |
+| hypermobility | 僅兩張模式。每節分別算 flexion 與 extension 的節段角取變化量，與任一側相鄰節段的變化量相差 > 11° 即判陽性；最上、最下節段只和單側比；融合節段（hardware 或 ankylosis）不判也不當比較基準。全部可量且無陽性才寫 `No obvious hypermobility.` | `Mild C4/5 hypermobility, angle change about 15 degree.` |
+| 動態滑脫 | 兩張各自算；兩張都有不加後綴，只有一張有則加 `during flexion`／`during extension` | `Grade I spondylolisthesis of C3/4 during flexion.` |
+| 前後角點對調防呆 | 沿用腰椎：相鄰終板軸方向相反或夾角 > 60° 就不判讀，列入人工核對 | 不寫入報告 |
+
+比較門檻前先四捨五入到 1e-6，避免浮點雜訊跨過邊界。連續節段用斜線串起來（`C5/6/7` 表示 C5/6 與 C6/7），不連續用逗號。
+
+**hypermobility 門檻的出處與限制**：「與相鄰節段變化量相差 > 11°」依醫師核定的 spec §8 實作，引用 White 1975。但門檻查證檔 `docs/research/2026-12-13-cervical-thresholds.md` §3-1 指出，White 1975 的兩個門檻（> 3.5 mm 位移、> 11° 旋轉差）都是量在單張片（resting 或 flexion 或 extension）上的值，不是 flexion 與 extension 之間的變化量。這個數字因此只是暫用值，供醫師日後調整（調整處為 `cspine-rules` 區塊的 `C_RULES.hypermobilityDiffDeg`）。
+
+**評估狀態**：頸椎提示詞第一版已做離線評估（2026-12-14，20 張）：節段命名院內 9/11、NHANES 8/9；角點誤差中位數院內 28 px、NHANES 114 px；3 張模型回報角點無法辨識。頸椎輸出和腰椎一樣只是草稿，節段命名與每個角點都要人工核對。細節見 [llm_eval/README.md](llm_eval/README.md)。
+
 ### 安全與隱私
 
 - **API Key**：Anthropic 與 OpenAI 各一個欄位，都只存在這個分頁的記憶體（輸入框為 password 型別），不寫入 localStorage、sessionStorage、IndexedDB 或 cookie，也沒有「記住」選項，重新整理就要重填。錯誤訊息由固定字串加 HTTP 狀態碼組成；API 回傳的說明經 `redact` 遮蔽 `sk-` 開頭的字串（含 `sk-ant-`、`sk-proj-` 與 OpenAI 訊息裡半遮的 `sk-xxxx****yyyy`）與兩個欄位目前的金鑰，最多保留 300 字。
@@ -421,9 +453,10 @@ python api_server_vertebra.py   # http://localhost:8001
 ### 測試
 
 指令見「工作流程」1e 的「驗證」：
-- **node 單元測試**：`tests/spine_ai_*.test.js` 共 5 個檔，對應 `api-client`、`pipeline-core`、`report-core`、`rules-core`、`ui-core`，直接載入 HTML 裡的區塊測試。
-- **pytest**：計分器、HTML 區塊讀取、`llm_eval/imaging.py`（與瀏覽器版的裁切和縮圖數學逐值相同）。
+- **node 單元測試**：`tests/spine_ai_*.test.js` 共 9 個檔，對應 `api-client`、`pipeline-core`、`report-core`、`rules-core`、`ui-core`，以及頸椎的 `spine_ai_cspine_{pipeline,rules,report,ui}.test.js`，直接載入 HTML 裡的區塊測試。要逐檔執行（`node --test tests/` 會失敗）。
+- **pytest**：計分器、HTML 區塊讀取、`llm_eval/imaging.py`（與瀏覽器版的裁切和縮圖數學逐值相同），以及頸椎評估的 `tests/test_llm_eval_cspine.py`。
 - **Chrome 端到端測試**：`tests/chrome_ai_report_smoke.mjs` 用合成影像，以 `window.__SPINE_AI_MOCK__` 取代 Claude（不連網、不需金鑰），在真實 Chrome 走完標註、確認節數、改名、拖曳角點、報告與匯出，並檢查實際送出的影像已塗黑、連點開始鈕只送出一次、C1 詢問與兩張模式的 hypermobility。mock 依 `meta.provider` 回應 Anthropic Message 或 OpenAI Response；G 系列檢查選 GPT 才顯示 OpenAI key 欄、請求形狀、送出影像的遮罩區仍為黑色、完整跑完並產生報告、匯出 `servedModels`、帶日期 id 不顯示備援，以及 Connection error 的訊息。
+- **頸椎 Chrome 端到端測試**：`tests/chrome_ai_report_cspine_smoke.mjs` 用 `tests/fixtures/ai_report_cspine_mock.json` 的 mock 走頸椎單張與兩張流程、部位切換的 C1 詢問、`regionCheck` 不符的提示與腰椎模式送頸椎的新錯誤訊息（不連網、不需金鑰）。用真實 key 跑頸椎影像一律由醫師本人操作。
 - **CORS 探測**：`tests/chrome_ai_report_cors_probe.mjs` 確認 `file://` 頁面能連到 API（Anthropic 預期 401；加參數 `ai-report-probe-openai.html` 探 OpenAI，預期 cors-or-network，原因見上）；醫院電腦上則手動開 `ai-report-probe.html`，看到 401 即代表連得到。
 
 ### llm_eval（離線評估）
@@ -502,6 +535,16 @@ Spine/
 │   ├── ai-report-probe.html         # 假 key 探測頁（顯示 401 代表該電腦連得到 API）
 │   └── llm_eval/                    # 離線評估：score_corners.py、run_two_stage.py、imaging.py、html_blocks.py、grid.py
 │
+├── 測試（AI 報告頁，頸椎部分）
+│   ├── tests/spine_ai_cspine_pipeline.test.js   # 頸椎命名、boundary、第一／二階段驗證
+│   ├── tests/spine_ai_cspine_rules.test.js      # 頸椎 5 項規則與門檻邊界
+│   ├── tests/spine_ai_cspine_report.test.js     # 頸椎報告組裝順序、句型、未涵蓋清單
+│   ├── tests/spine_ai_cspine_ui.test.js         # 部位選擇、補這一節、未評估清單
+│   ├── tests/chrome_ai_report_cspine_smoke.mjs  # 頸椎 Chrome 端到端（mock，不連網）
+│   ├── tests/fixtures/stage2_crop_cases_cspine.json
+│   ├── tests/fixtures/ai_report_cspine_mock.json
+│   └── tests/test_llm_eval_cspine.py            # 頸椎離線評估（錨點、計分、region C）
+│
 ├── 部署
 │   ├── Dockerfile / docker-compose.yml   # Synology NAS 部署
 │   └── spine_inference_colab.ipynb       # Colab 推論 (Gradio)
@@ -565,6 +608,7 @@ Spine/
 
 | 版本 | 重點 | overall_mean |
 |------|------|--------------|
+| 實驗 (12-14) | spine-ai-report.html：頸椎側照支援（部位選擇、C2 錨點、頸椎規則與報告；離線評估命名院內 9/11、NHANES 8/9） | — |
 | 實驗 (12-13) | spine-ai-report.html：Claude 兩階段角點標註 + 電報體報告（命名 5/9、@best 中位數 19.5 px，醫師接受但須人工核對） | — |
 | **生產 (06-11)** | baseline + fold3 ensemble + 全後處理鏈 | **97.6 px** |
 | 06-10 | 推論優化鏈：命名錨定 / TTA / DARK / reliability | 103.5 px |

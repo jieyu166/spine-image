@@ -31,7 +31,7 @@ sys.path.insert(0, HERE)
 
 import imaging  # noqa: E402
 from html_blocks import read_json_block  # noqa: E402
-from score_corners import assign_labels  # noqa: E402
+from score_corners import REGION_LABELS, assign_labels  # noqa: E402
 
 HTML = os.path.join(REPO, "spine-ai-report.html")
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -48,8 +48,30 @@ PRICES = {
 }
 
 
+# per-region settings; the lumbar entry is the default everywhere
+REGIONS = {
+    "L": {"anchor_label": "S1", "anchor_field": "suggestedS1Index",
+          "crop_names": ("lumbosacral", "thoracolumbar"), "bottom": False},
+    "C": {"anchor_label": "C2", "anchor_field": "suggestedC2Index",
+          "crop_names": ("craniocervical", "cervicothoracic"), "bottom": True},
+}
+
+
 def load_prompts(html_path=HTML):
     return read_json_block(html_path, "pipeline-prompts")
+
+
+def region_prompts(prompts, region="L"):
+    """Same as UiCore.promptsFor: L returns the object itself; C uses the `cervical` sub-object and
+    shares the lumbar stage-2 schema. Idempotent: prompts already reduced to region C pass through."""
+    if region != "C" or "cervical" not in prompts:
+        return prompts
+    c = prompts["cervical"]
+    return {"version": prompts.get("version"), "effort": prompts["effort"],
+            "maskDefaults": prompts["maskDefaults"], "anchorCrops": c["anchorCrops"],
+            "stage1": c["stage1"],
+            "stage2": {"system": c["stage2"]["system"], "user": c["stage2"]["user"],
+                       "schema": prompts["stage2"]["schema"]}}
 
 
 # ---------- credentials (never printed) ----------
@@ -106,13 +128,9 @@ def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def validate_stage1(result, img_w, img_h):
-    errors = []
-    bodies = result.get("bodies") if isinstance(result, dict) else None
-    if not isinstance(bodies, list):
-        return {"ok": False, "errors": ["bodies 不是陣列"]}
-    if len(bodies) < 7:
-        errors.append(f"椎體只有 {len(bodies)} 節（至少 7 節）")
+def _check_stage1_bodies(bodies, img_w, img_h, errors):
+    """Shared by validate_stage1 and validate_stage1_cervical (R7): consecutive index, a 4-number bbox
+    inside the image, centre y strictly increasing top to bottom."""
     prev_cy = -math.inf
     for i, b in enumerate(bodies):
         if not isinstance(b, dict) or b.get("index") != i:
@@ -128,12 +146,63 @@ def validate_stage1(result, img_w, img_h):
         if not cy > prev_cy:
             errors.append(f"第 {i + 1} 節沒有在上一節下方")
         prev_cy = cy
+
+
+def validate_stage1(result, img_w, img_h):
+    errors = []
+    bodies = result.get("bodies") if isinstance(result, dict) else None
+    if not isinstance(bodies, list):
+        return {"ok": False, "errors": ["bodies 不是陣列"]}
+    if len(bodies) < 7:
+        errors.append(f"椎體只有 {len(bodies)} 節（至少 7 節）")
+    _check_stage1_bodies(bodies, img_w, img_h, errors)
     s1 = result.get("suggestedS1Index")
     if not _is_int(s1) or s1 < 0 or s1 > len(bodies) - 3:
         errors.append(f"suggestedS1Index（{s1}）必須是 0 到 {len(bodies) - 3}，S1 下方至少還要兩節")
     if result.get("anteriorDirection") not in ("left", "right"):
         errors.append("anteriorDirection 必須是 left 或 right")
     return {"ok": not errors, "errors": errors}
+
+
+REGION_CHECKS = ("cervical", "lumbar", "other")
+
+
+def validate_stage1_cervical(result, img_w, img_h):
+    """Port of PipelineCore.validateStage1Cervical: at most one body above C2, at least C3 and C4
+    below it; lowestVisibleLevel is a body index."""
+    errors = []
+    bodies = result.get("bodies") if isinstance(result, dict) else None
+    if not isinstance(bodies, list):
+        return {"ok": False, "errors": ["bodies 不是陣列"]}
+    if len(bodies) < 3:
+        errors.append(f"椎體只有 {len(bodies)} 節（至少 3 節）")
+    _check_stage1_bodies(bodies, img_w, img_h, errors)
+    c2 = result.get("suggestedC2Index")
+    c2_max = min(1, len(bodies) - 3)
+    if not _is_int(c2) or c2 < 0 or c2 > c2_max:
+        errors.append(f"suggestedC2Index（{c2}）必須是 0 到 {c2_max}，C2 上方最多一節、下方至少還要兩節")
+    v = result.get("lowestVisibleLevel")
+    v_min = (c2 if _is_int(c2) else 0) + 2
+    if not _is_int(v) or v < v_min or v > len(bodies) - 1:
+        errors.append(f"lowestVisibleLevel（{v}）必須是 {v_min} 到 {len(bodies) - 1}，至少要看得到 C4")
+    if result.get("anteriorDirection") not in ("left", "right"):
+        errors.append("anteriorDirection 必須是 left 或 right")
+    if result.get("regionCheck") not in REGION_CHECKS:
+        errors.append(f"regionCheck（{result.get('regionCheck')}）必須是 cervical、lumbar 或 other")
+    return {"ok": not errors, "errors": errors}
+
+
+def anchor_crop_coverage(gt_corners, img_h, anchor_crops):
+    """Free check (no API): do the two cervical anchor crops contain the GT points they must show?
+    craniocervical: every C2 and C3 point; cervicothoracic: every point of C6 and the levels below.
+    Uses the same pixel box as stage1_images (floor/ceil of the relative range)."""
+    def inside(name, levels):
+        a = anchor_crops[name]
+        y0, y1 = max(0, math.floor(a["y0"] * img_h)), min(img_h, math.ceil(a["y1"] * img_h))
+        return all(y0 <= p[1] <= y1 for lv in levels for p in (gt_corners.get(lv) or {}).values())
+    order = REGION_LABELS["C"][0]
+    return {"craniocervical": inside("craniocervical", ("C2", "C3")),
+            "cervicothoracic": inside("cervicothoracic", order[order.index("C6"):])}
 
 
 def _as_pt(p):
@@ -232,15 +301,16 @@ def _check_fits(name, im):
         raise ValueError(f"{name} {im.size} exceeds the API image limits")
 
 
-def stage1_images(img, prompts):
-    """[panorama, lumbosacral, thoracolumbar], each cut from the masked image."""
+def stage1_images(img, prompts, region="L"):
+    """[panorama, anchor 1, anchor 2], each cut from the masked image (names from REGIONS)."""
+    prompts = region_prompts(prompts, region)
     base = masked_image(img, prompts)
     W, H = base.size
     tw, th = imaging.api_resized_size(W, H)
     z = min(tw / W, th / H)
     out = [{"name": "panorama", "box": [0, 0, W, H], "zoom": z, "step": PANORAMA_STEP,
             "image": imaging.render_grid(base, [0, 0, W, H], z, PANORAMA_STEP)}]
-    for name in ("lumbosacral", "thoracolumbar"):
+    for name in REGIONS[region]["crop_names"]:
         a = prompts["anchorCrops"][name]
         box = [0, max(0, math.floor(a["y0"] * H)), W, min(H, math.ceil(a["y1"] * H))]
         cw, ch = box[2] - box[0], box[3] - box[1]
@@ -291,8 +361,9 @@ def _request(prompts, stage, model, content):
     }
 
 
-def build_stage1_request(img, prompts, model, images=None):
-    images = images or stage1_images(img, prompts)
+def build_stage1_request(img, prompts, model, images=None, region="L"):
+    prompts = region_prompts(prompts, region)
+    images = images or stage1_images(img, prompts, region)
     content = [image_block(i["image"]) for i in images]
     content.append({"type": "text", "text": prompts["stage1"]["user"]})
     return _request(prompts, "stage1", model, content)
@@ -302,6 +373,8 @@ def crop_text(c, anterior):
     x0, y0, x1, y1 = c["box"]
     if c["upperIndex"] is None:
         what = f"superior endplate of body {c['lowerIndex']}"
+    elif c["lowerIndex"] is None:
+        what = f"inferior endplate of body {c['upperIndex']}"
     else:
         what = (f"inferior endplate of body {c['upperIndex']} and "
                 f"superior endplate of body {c['lowerIndex']}")
@@ -309,9 +382,10 @@ def crop_text(c, anterior):
             f"Anterior is on the {anterior} side of the image.")
 
 
-def build_stage2_request(img, stage1, prompts, model, images=None):
+def build_stage2_request(img, stage1, prompts, model, images=None, region="L"):
+    prompts = region_prompts(prompts, region)
     W, H = img.size
-    boxes = imaging.stage2_crop_boxes(stage1["bodies"], W, H)
+    boxes = imaging.stage2_crop_boxes(stage1["bodies"], W, H, bottom=REGIONS[region]["bottom"])
     images = images or stage2_images(img, boxes, prompts)
     anterior = "right" if stage1.get("anteriorDirection") == "right" else "left"
     content = [{"type": "text", "text": prompts["stage2"]["user"]}]
@@ -324,8 +398,10 @@ def build_stage2_request(img, stage1, prompts, model, images=None):
 # ---------- records ----------
 
 def case_record(case_id, model, stage1, bodies, stage2, usage, served_model, latency_s,
-                needs_manual=None):
-    labels = assign_labels(len(bodies), stage1["suggestedS1Index"], "S1")
+                needs_manual=None, region="L"):
+    cfg = REGIONS[region]
+    labels = assign_labels(len(bodies), stage1[cfg["anchor_field"]], cfg["anchor_label"],
+                           REGION_LABELS[region][0])
     return {
         "id": case_id, "model": model, "status": "ok",
         "labels": labels, "bodies": bodies,
@@ -430,31 +506,33 @@ def call_stage(client, req):
         return None, info
 
 
-def run_case(client, case_id, img, prompts, model, save_dir=None):
+def run_case(client, case_id, img, prompts, model, save_dir=None, region="L"):
+    prompts = region_prompts(prompts, region)
+    validate = validate_stage1_cervical if region == "C" else validate_stage1
     W, H = img.size
     usage, served, lat = [], [], []
 
     def fail(err, **kw):
         return failed_record(case_id, model, err, usage=usage, served_model=served, latency_s=lat, **kw)
 
-    s1_imgs = stage1_images(img, prompts)
+    s1_imgs = stage1_images(img, prompts, region)
     if save_dir:
         _save(save_dir, case_id, s1_imgs)
-    stage1, info = call_stage(client, build_stage1_request(img, prompts, model, s1_imgs))
+    stage1, info = call_stage(client, build_stage1_request(img, prompts, model, s1_imgs, region))
     usage.append(info["usage"]); served.append(info["served_model"]); lat.append(info["latency_s"])
     print(f"  stage1 {info['latency_s']} s, served {info['served_model']}, stop {info['stop_reason']}")
     if stage1 is None:
         return fail("stage1 " + info["error"], stop_details=info["stop_details"])
-    v1 = validate_stage1(stage1, W, H)
+    v1 = validate(stage1, W, H)
     if not v1["ok"]:
         return fail("stage1 invalid: " + "; ".join(v1["errors"]), stage1=stage1)
 
     try:
-        boxes = imaging.stage2_crop_boxes(stage1["bodies"], W, H)
+        boxes = imaging.stage2_crop_boxes(stage1["bodies"], W, H, bottom=REGIONS[region]["bottom"])
         s2_imgs = stage2_images(img, boxes, prompts)
         if save_dir:
             _save(save_dir, case_id, s2_imgs)
-        req2, _ = build_stage2_request(img, stage1, prompts, model, s2_imgs)
+        req2, _ = build_stage2_request(img, stage1, prompts, model, s2_imgs, region)
     except Exception as e:  # noqa: BLE001 - keep stage-1 usage; message carries no path
         return fail(f"stage2 build {type(e).__name__}: {e}", stage1=stage1)
     stage2, info = call_stage(client, req2)
@@ -463,7 +541,8 @@ def run_case(client, case_id, img, prompts, model, save_dir=None):
     if stage2 is None:
         return fail("stage2 " + info["error"], stage1=stage1, stop_details=info["stop_details"])
     v2 = validate_stage2(stage2, boxes, stage1)
-    return case_record(case_id, model, stage1, v2["bodies"], stage2, usage, served, lat, v2["needsManual"])
+    return case_record(case_id, model, stage1, v2["bodies"], stage2, usage, served, lat, v2["needsManual"],
+                       region=region)
 
 
 # ---------- dry run ----------
@@ -505,11 +584,12 @@ def _save(save_dir, case_id, images):
         i["image"].save(os.path.join(save_dir, f"{case_id}_{i['name']}.png"))
 
 
-def dry_run_case(case_id, img, prompts, model, gt=None, save_dir=None):
+def dry_run_case(case_id, img, prompts, model, gt=None, save_dir=None, region="L"):
+    prompts = region_prompts(prompts, region)
     W, H = img.size
     rows = []
-    s1 = stage1_images(img, prompts)
-    req1 = build_stage1_request(img, prompts, model, s1)
+    s1 = stage1_images(img, prompts, region)
+    req1 = build_stage1_request(img, prompts, model, s1, region)
     text1 = prompts["stage1"]["system"] + prompts["stage1"]["user"] + json.dumps(prompts["stage1"]["schema"])
     est = {"stage1_image_tokens": 0, "stage1_text_tokens": _text_tokens(text1),
            "stage2_image_tokens": 0, "stage2_text_tokens": 0, "stage2_crops": 0}
@@ -519,11 +599,12 @@ def dry_run_case(case_id, img, prompts, model, gt=None, save_dir=None):
         rows.append(("stage1", i["name"], i["image"].size, t, len(blk["source"]["data"])))
     s2 = []
     if gt is not None:
-        bodies = standin_bodies_from_gt(gt, W, H)
+        # cervical GT has no 4-point C2 (dens) or T1 (boundary only): one extrapolated body each side
+        bodies = standin_bodies_from_gt(gt, W, H, extra=1) if region == "C" else standin_bodies_from_gt(gt, W, H)
         stage1 = {"bodies": bodies, "anteriorDirection": "left"}
-        boxes = imaging.stage2_crop_boxes(bodies, W, H)
+        boxes = imaging.stage2_crop_boxes(bodies, W, H, bottom=REGIONS[region]["bottom"])
         s2 = stage2_images(img, boxes, prompts)
-        req2, _ = build_stage2_request(img, stage1, prompts, model, s2)
+        req2, _ = build_stage2_request(img, stage1, prompts, model, s2, region)
         texts = [c["text"] for c in req2["messages"][0]["content"] if c["type"] == "text"]
         est["stage2_text_tokens"] = _text_tokens(prompts["stage2"]["system"] + "".join(texts)
                                                  + json.dumps(prompts["stage2"]["schema"]))
@@ -568,15 +649,36 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="build requests, print sizes, call nothing")
     ap.add_argument("--save-images", help="also write every image that would be sent (PNG)")
     ap.add_argument("--env", default=os.path.join(REPO, ".env"))
+    ap.add_argument("--region", choices=sorted(REGIONS), default="L", help="L lumbar (default) or C cervical")
+    ap.add_argument("--check-anchor-crops", action="store_true",
+                    help="free check, no API call: do the cervical anchor crops contain the GT points?")
     a = ap.parse_args(argv)
-    if not a.dry_run and not a.out:
-        ap.error("--out is required unless --dry-run")
+    if not a.dry_run and not a.check_anchor_crops and not a.out:
+        ap.error("--out is required unless --dry-run or --check-anchor-crops")
+    if a.check_anchor_crops and a.region != "C":
+        ap.error("--check-anchor-crops needs --region C")
 
     aliases_path = a.aliases or os.path.join(os.path.dirname(os.path.abspath(a.images)), "case_aliases.json")
     with open(aliases_path, encoding="utf-8") as f:
         aliases = json.load(f)["aliases"]
     ids = _cases(aliases, a.only)
-    prompts = load_prompts()
+    prompts = region_prompts(load_prompts(), a.region)
+
+    if a.check_anchor_crops:  # reads GT json + image size only; never builds a client
+        from score_corners import load_gt_corners
+        n = {"craniocervical": 0, "cervicothoracic": 0}
+        for cid in ids:
+            gt_path = os.path.join(a.images, aliases[cid] + ".json")
+            if not os.path.isfile(gt_path):
+                print(f"{cid}: GT not found")
+                continue
+            img = load_case_image(os.path.join(a.images, aliases[cid] + ".png"), cid)
+            res = anchor_crop_coverage(load_gt_corners(gt_path, "C"), img.size[1], prompts["anchorCrops"])
+            for k, v in res.items():
+                n[k] += bool(v)
+            print(f"{cid}  " + "  ".join(f"{k} {'ok' if v else 'MISS'}" for k, v in res.items()))
+        print(f"craniocervical {n['craniocervical']}/{len(ids)}, cervicothoracic {n['cervicothoracic']}/{len(ids)}")
+        return 0
 
     if a.dry_run:
         grand = []
@@ -587,7 +689,7 @@ def main(argv=None):
             if os.path.isfile(gt_path):
                 with open(gt_path, encoding="utf-8") as f:
                     gt = json.load(f)
-            rows, est = dry_run_case(cid, img, prompts, a.model, gt, a.save_images)
+            rows, est = dry_run_case(cid, img, prompts, a.model, gt, a.save_images, a.region)
             print(f"[{n}/{len(ids)}] {cid}  original {img.size[0]}x{img.size[1]}")
             for stage, name, size, tok, b64 in rows:
                 print(f"    {stage:6} {name:16} {size[0]:>5}x{size[1]:<5} {tok:>5} img tok  {b64 / 1024:8.1f} KiB b64")
@@ -618,7 +720,7 @@ def main(argv=None):
         print(f"[{n}/{len(ids)}] {cid}", flush=True)
         try:
             img = load_case_image(os.path.join(a.images, aliases[cid] + ".png"), cid)
-            rec = run_case(client, cid, img, prompts, a.model, a.save_images)
+            rec = run_case(client, cid, img, prompts, a.model, a.save_images, a.region)
         except (RuntimeError, ValueError) as e:  # our own messages: caseNN only
             rec = failed_record(cid, a.model, str(e))
         except Exception as e:  # noqa: BLE001 - type name only, so no chart-number path leaks

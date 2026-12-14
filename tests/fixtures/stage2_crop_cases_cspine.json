@@ -1,0 +1,43 @@
+[
+  {
+    "imgW": 1000,
+    "imgH": 1000,
+    "bodies": [
+      { "index": 0, "bbox": [100, 100, 200, 180] },
+      { "index": 1, "bbox": [100, 200, 200, 280] }
+    ],
+    "opts": { "bottom": true },
+    "expected": [
+      { "key": "top", "upperIndex": null, "lowerIndex": 0, "box": [50, 60, 250, 140] },
+      { "key": "0-1", "upperIndex": 0, "lowerIndex": 1, "box": [50, 140, 250, 240] },
+      { "key": "bottom", "upperIndex": 1, "lowerIndex": null, "box": [50, 240, 250, 320] }
+    ]
+  },
+  {
+    "imgW": 1000,
+    "imgH": 1000,
+    "bodies": [
+      { "index": 0, "bbox": [100, 820, 200, 900] },
+      { "index": 1, "bbox": [100, 950, 200, 1000] }
+    ],
+    "opts": { "bottom": true },
+    "expected": [
+      { "key": "top", "upperIndex": null, "lowerIndex": 0, "box": [50, 780, 250, 860] },
+      { "key": "0-1", "upperIndex": 0, "lowerIndex": 1, "box": [50, 860, 250, 975] },
+      { "key": "bottom", "upperIndex": 1, "lowerIndex": null, "box": [50, 975, 250, 1000] }
+    ]
+  },
+  {
+    "imgW": 1000,
+    "imgH": 1000,
+    "bodies": [
+      { "index": 0, "bbox": [100, 100, 200, 180] },
+      { "index": 1, "bbox": [100, 200, 200, 280] }
+    ],
+    "opts": {},
+    "expected": [
+      { "key": "top", "upperIndex": null, "lowerIndex": 0, "box": [50, 60, 250, 140] },
+      { "key": "0-1", "upperIndex": 0, "lowerIndex": 1, "box": [50, 140, 250, 240] }
+    ]
+  }
+]
