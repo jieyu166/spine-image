@@ -53,7 +53,9 @@ from train_vertebra_model import (
     RADIMAGENET_PATH_DEFAULT,
 )
 
-DEFAULT_GROUP_REGEX = r'(?:^|/)(\d{8}|[CL]\d{5})[^/]*$'
+# 病人群：8 位病歷號、C/L+5 位 dataset ID，或 import_training_capture.py 匯入的 CAP<14 碼時間>-<角色>
+# （醫師 2026-12-14：不同姿勢視為不同病人，每張匯入影像各自一組）
+DEFAULT_GROUP_REGEX = r'(?:^|/)(CAP\d{14}-[a-z]+|\d{8}|[CL]\d{5})[^/]*$'
 
 
 class InMemoryVertebraDataset(VertebraDataset):
