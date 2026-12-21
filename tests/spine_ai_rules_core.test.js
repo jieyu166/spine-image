@@ -187,7 +187,10 @@ test('segmentGeometry：下節上終板前後對調（case10 型）→ null，�
   const { U, L } = segmentPair(-2, 17, 10);
   const g0 = R.segmentGeometry(U, L);
   near(g0.angleDeg, 17);
-  assert.equal(R.listhesisFinding('L5/S1', g0), null); // 正常方向：後滑 5%，視為誤差
+  // 正常方向：UPI−LPS = (2, −10)，eD 在 8.5°（eL 與 eU 夾 17°）：
+  // slip = 100·(−2·cos8.5° + 10·sin8.5°)/40 ≈ −1.25%（舊 eL 投影為 −5%），遠低於 8%，視為誤差
+  near(g0.slipPercent, 100 * (-2 * Math.cos(8.5 * Math.PI / 180) + 10 * Math.sin(8.5 * Math.PI / 180)) / W, 1e-9);
+  assert.equal(R.listhesisFinding('L5/S1', g0), null);
   const g = R.segmentGeometry(U, swapSup(L));
   assert.equal(g, null);
   assert.equal(R.listhesisFinding('L5/S1', g), null);
@@ -219,4 +222,59 @@ test('lordosisFinding：T12 下終板前後對調 → null（不印 Hyperlordosi
   const sw = { ...lv, T12: { inf: { a: lv.T12.inf.p, p: lv.T12.inf.a } } };
   assert.equal(R.lordosisFinding(sw), null);
   assert.equal(R.lordosisFinding(lordosisLevels(50)), 'hyper');
+});
+
+// ---------- 2026-12-21 滑脫：投影到上下終板角平分線 eD ----------
+// 對稱椎間：下椎上終板 LAS=(0,100)、LPS=(W,100)，eL=(-1,0)；上椎下終板方向 eU 與 eL 夾 deg 度（前開）。
+// 角平分線 eD = unit(eU+eL)，上椎下終板是下椎上終板對 eD 的鏡射，所以 UPI−LPS 垂直於 eD 時，
+// 前、後緣沿 eD 的位移都是 0。extraAnt 讓上終板在前緣多延伸（比下終板寬）。
+function bisectorPair({ deg = 20, shift = 0, extraAnt = 0, rise = 10 } = {}) {
+  const th = deg * Math.PI / 180, h = th / 2;
+  const eD = pt(-Math.cos(h), -Math.sin(h));
+  const nD = pt(Math.sin(h), -Math.cos(h)); // 朝上（朝向椎間盤另一側）
+  const LAS = pt(0, 100), LPS = pt(W, 100);
+  const UPI = pt(LPS.x + rise * nD.x + shift * eD.x, LPS.y + rise * nD.y + shift * eD.y);
+  const eU = pt(-Math.cos(th), -Math.sin(th));
+  const UAI = pt(UPI.x + (W + extraAnt) * eU.x, UPI.y + (W + extraAnt) * eU.y);
+  const U = { sup: { a: pt(UAI.x, UAI.y - 30), p: pt(UPI.x, UPI.y - 30) }, inf: { a: UAI, p: UPI } };
+  const L = { sup: { a: LAS, p: LPS }, inf: { a: pt(0, 130), p: pt(W, 130) } };
+  return { U, L, eD };
+}
+
+test('slipPercent：夾角 20 度、UPI−LPS 垂直於角平分線 → 0（舊的 eL 投影會得到非 0）', () => {
+  const { U, L } = bisectorPair({ deg: 20 });
+  // 舊算法：UPI−LPS = rise·nD，dot(·, eL) = rise·sin(10°)·… ≠ 0（約 10·0.1736/40 = 4.3%）
+  near(R.segmentGeometry(U, L).slipPercent, 0, 1e-9);
+});
+
+test('anteriorSlipPercent：純平移前後緣相等 = 100·d/W；上終板較寬時前緣 > 後緣', () => {
+  const d = 6;
+  const tp = bisectorPair({ deg: 20, shift: d });
+  const t = R.segmentGeometry(tp.U, tp.L);
+  near(t.slipPercent, 100 * d / W, 1e-9);
+  near(t.anteriorSlipPercent, 100 * d / W, 1e-9);
+  // 上終板前緣多延伸 4 px：前緣沿 eD 多 4·cos(10°)，後緣不變
+  const w = bisectorPair({ deg: 20, shift: d, extraAnt: 4 });
+  const g = R.segmentGeometry(w.U, w.L);
+  near(g.slipPercent, 100 * d / W, 1e-9);
+  near(g.anteriorSlipPercent, 100 * (d + 4 * Math.cos(10 * Math.PI / 180)) / W, 1e-9);
+  assert.ok(g.anteriorSlipPercent > g.slipPercent);
+  // 平行終板（deg 0）：前後緣都等於一般位移
+  const p = segmentPair(4, 0, 10);
+  const gp = R.segmentGeometry(p.U, p.L);
+  near(gp.slipPercent, 10, 1e-9); near(gp.anteriorSlipPercent, 10, 1e-9);
+});
+
+test('listhesisFinding 腰椎邊界：8% 以上才報（比較 < 8 → null）', () => {
+  assert.equal(R.RULES.listhesisMinPercent, 8);
+  assert.equal(R.listhesisFinding('L4/5', { slipPercent: 7.999 }), null);
+  const a = R.listhesisFinding('L4/5', { slipPercent: 8 });
+  assert.equal(a.direction, 'antero'); assert.equal(a.grade, 1); assert.equal(a.percent, 8);
+  const r = R.listhesisFinding('L4/5', { slipPercent: -8 });
+  assert.equal(r.direction, 'retro'); assert.equal(r.grade, 'Mild');
+  assert.equal(R.listhesisFinding('L4/5', { slipPercent: 5.5 }), null); // 舊門檻會報
+  assert.equal(R.listhesisFinding('L4/5', { slipPercent: -7.9999 }), null);
+  // 浮點雜訊不跨邊界：7.9999999（四捨五入到 1e-6 為 8）視為 8
+  const n = R.listhesisFinding('L4/5', { slipPercent: 7.9999999 });
+  assert.ok(n && n.percent === 7.9999999); // percent 維持未四捨五入原值
 });

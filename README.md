@@ -450,7 +450,7 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
 
 | 項目 | 規則與門檻 | 報告用語 |
 |---|---|---|
-| 滑脫（listhesis） | 上節後下角相對下節後上角，沿下節上終板方向的位移 ÷ 下節上終板寬；絕對值 > 5% 才報。前滑依 Meyerding（≤25%、≤50%、≤75%、≤100%、>100% 為 Grade 1–5），後滑 ≤25% Mild、≤50% Moderate、其餘 Severe。上下兩節都在第一階段回報的內固定範圍內的節段不報 | `Grade 1 spondylolisthesis of L4 on L5.`、`Mild retrolisthesis of L2 on L3.` |
+| 滑脫（listhesis） | 上節後下角相對下節後上角，沿上下終板角平分線方向的位移 ÷ 下節上終板寬；絕對值 ≥ 8% 才報（2026-12-21 起，依據見 `docs/research/2026-12-21-listhesis-measurement.md`）。前滑依 Meyerding（≤25%、≤50%、≤75%、≤100%、>100% 為 Grade 1–5），後滑 ≤25% Mild、≤50% Moderate、其餘 Severe。上下兩節都在第一階段回報的內固定範圍內的節段不報 | `Grade 1 spondylolisthesis of L4 on L5.`、`Mild retrolisthesis of L2 on L3.` |
 | 椎間盤狹窄 | 三條規則取聯集：① 終板前或後緣重疊；或（至少 3 個節段時）小於相鄰節段平均的 0.6 倍；② L1/2→L4/5 逐節比較，下方 < 上方 × 0.9（容差 10%）；③ L4/5 應該最大，小於 L1/2–L3/4 最大值 × 0.9 就算。L5/S1 不參與 ①～③ 的比較，只有終板重疊時才報 | `L4/5 disc space narrowing.`（第一階段有退化性終板變化時改成 `Degenerative disc disease with ...`） |
 | 前楔形壓迫性骨折 | 前緣高 ÷ 後緣高（Genant）：< 0.8 為可能、< 0.75 為確定。只判 L1–L5（T12 只有下終板） | `L1 compression fracture cannot be excluded.`、`L1 compression fracture.` |
 | 楔形角（wedge angle） | 相鄰終板夾角：L1/2 > 8°、L2/3 > 14°、L3/4 > 18°、L5/S1 > 25°（White & Panjabi；文獻平均 21.6°），其他節段（T12/L1、L4/5）> 20°。只在單張側照模式報 | `Increased L3/4 wedge angle, 20 degree.` |
@@ -471,7 +471,7 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
 - **補點**：C7、T1 被肩膀擋住或模型漏列時，頁面會列出缺少的節段，醫師按「補這一節」自己標；最下節的角點也可用右鍵補點。
 - **兩張模式（flexion + extension）**：曲度（前凸）用 extension 那張量，flexion 不量曲度。
 - **最下節被肩膀擋住**：T1 上終板不可見時，報告加一行 `*Below Cn couldn't be evaluated at lateral view.`（Cn 為最下面一節完整可見的椎體，含 C7；模型說可見但角點待補的節也算在內）；曲度改用 C2 到最下可見節，門檻不變，C7/T1 椎間盤不評估。`*Below Cn` 由醫師核對後的角點推得，偏離 spec §5.3。
-- **只列在未涵蓋清單、不寫進報告的項目**：只有 facet 關節病變而沒有 uncovertebral 的所見、滑脫超過 25%（不寫百分比，也不套 Meyerding）、第一階段回 `unclear` 的項目（atlantoaxial、咽後軟組織等）、沒有描述的植入物、含數字或量測的模型自由文字（附帶所見、植入物描述）、缺漏或不合法的定性欄位（`hardware`／`otherIncidental` 整欄缺漏不當成「沒有」）、本身量不到、或相鄰節段都量不到（融合節段不當比較基準）而無法判讀的 hypermobility 節段。報告不寫 mm 與 %，數字只有 hypermobility 的整數角度。除了回 `unclear` 的項目，這些項目出現時報告不會寫 `Unremarkable bony structure.`。
+- **只列在未涵蓋清單、不寫進報告的項目**：只有 facet 關節病變而沒有 uncovertebral 的所見、滑脫超過 25%（不寫百分比，也不套 Meyerding）、只有後緣錯位（前緣未同向 ≥ 5%）的頸椎節段、第一階段回 `unclear` 的項目（atlantoaxial、咽後軟組織等）、沒有描述的植入物、含數字或量測的模型自由文字（附帶所見、植入物描述）、缺漏或不合法的定性欄位（`hardware`／`otherIncidental` 整欄缺漏不當成「沒有」）、本身量不到、或相鄰節段都量不到（融合節段不當比較基準）而無法判讀的 hypermobility 節段。報告不寫 mm 與 %，數字只有 hypermobility 的整數角度。除了回 `unclear` 的項目與只有後緣錯位的節段（目前裁定不擋，待醫師確認），這些項目出現時報告不會寫 `Unremarkable bony structure.`。
 - **第二階段被驗證器拒絕的節**：模型說完整可見（`lowestVisibleLevel` 以上）或第二階段點位被拒絕的節，列為需人工補點（紅框），不當成被肩膀擋住、不併進 `*Below Cn`；醫師補齊角點後紅框才消失。
 - **下終板看不到（被肩膀擋住）**：模型說某節完整可見（或該節第二階段被拒絕）但其實下終板被肩膀擋住時，側欄在該紅框節旁會有「下終板看不到（被肩膀擋住）」按鈕（只出現在最下一節完整椎體以下的紅框節）；按下表示該節（含）以下看不到，不再要求補點，報告改寫 `*Below` 上一節（需重新按「節數已確認」，可按「取消（重新要求補點）」復原；T1 上終板已標出時不提供）。
 - **曲度至少要 C2–C4**：最下只量得到 C3 下終板時不量曲度，列入未涵蓋清單。
@@ -480,7 +480,7 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
 | 項目 | 規則與門檻（醫師 2026-12-13 核定） | 報告用語 |
 |---|---|---|
 | 曲度 | C2 下終板與最下可見椎體下終板的 Cobb 角（前凸為正）：< 10° 為 loss，≤ −10° 為 reversal | `Loss of lordosis of spine.`、`Reversal of lordosis of spine.` |
-| 滑脫 | 沿用腰椎的後緣軸向投影法，以下節上終板寬的 % 計：前或後滑脫 ≥ 10% 才報；超過 25% 只列未涵蓋清單 | `Grade I spondylolisthesis of C3/4.`、`Mild retrolisthesis of C3/4.` |
+| 滑脫 | 沿上下終板角平分線投影，以下節上終板寬的 % 計：後緣位移 ≥ 10% 且前緣同方向位移 ≥ 5% 才報；只有後緣錯位（前緣未同向 ≥ 5%）的列入未涵蓋清單、不寫進報告；超過 25% 只列未涵蓋清單（依據見 `docs/research/2026-12-21-listhesis-measurement.md`） | `Grade I spondylolisthesis of C3/4.`、`Mild retrolisthesis of C3/4.` |
 | 椎間盤狹窄 | 每節前後緣平均高度，和 C2/3–C4/5 中最高的那節比較：< 0.75 ×；最高節本身不判；C2/3–C4/5 都量不到時該張不判狹窄並列入未涵蓋清單 | `Degenerative disc disease with C5/6/7 disc space narrowing.` |
 | 壓迫變形 | C3–C7 的前高 ÷ 後高（Genant 精神，C2 不判）：< 0.8 suspect，< 0.75 mild | `Suspect mild C5 collapse.`、`Mild C5 collapse.` |
 | hypermobility | 僅兩張模式。每節分別算 flexion 與 extension 的節段角取變化量，與任一側相鄰節段的變化量相差 > 11° 即判陽性；最上、最下節段只和單側比；融合節段（hardware 或 ankylosis）不判也不當比較基準。全部可量且無陽性才寫 `No obvious hypermobility.` | `Mild C4/5 hypermobility, angle change about 15 degree.` |

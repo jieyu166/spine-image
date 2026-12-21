@@ -1119,12 +1119,13 @@
 </script>
 <script id="rules-core">
   // 判讀規則引擎：只用角點的純函式，無 DOM。公式見 spine.md 第 71–74 行。
+  // 滑脫自 2026-12-21 起（醫師核可）改投影到上下終板角平分線 eD（原為下節上終板方向 eL），並多輸出 anteriorSlipPercent。
   // 解剖方向由點位語意決定（AS/PS/AI/PI），不依賴影像左右；y 向下也成立。
   const RulesCore = (function () {
     'use strict';
     const RULES = {
       fracture: { possible: 0.8, definite: 0.75 },
-      listhesisMinPercent: 5,
+      listhesisMinPercent: 8,
       meyerding: [25, 50, 75, 100],
       retroWording: [[25, 'Mild'], [50, 'Moderate'], [Infinity, 'Severe']],
       narrowing: { neighborRatio: 0.6, tolerance: 0.10 },
@@ -1198,24 +1199,26 @@
       const eL = unit(sub(LAS, LPS)), eU = unit(sub(UAI, UPI));
       const W = norm(sub(LAS, LPS));
       if (!eL || !eU || !(W > EPS)) return null;
-      const slipPercent = 100 * dot(sub(UPI, LPS), eL) / W;
       const gap = sub(mid(UAI, UPI), mid(LAS, LPS));
       const nL = perpToward(eL, gap);
       if (!nL) return null;
       const angleDeg = Math.atan2(dot(eU, nL), dot(eU, eL)) * 180 / Math.PI;
       const eD = unit(add(eU, eL));
       if (!eD) return null;
+      // 2026-12-21：位移投影到角平分線 eD（椎間盤夾角大時，投影到 eL 會系統性偏向後滑）；分母仍是下節上終板寬 W
+      const slipPercent = 100 * dot(sub(UPI, LPS), eD) / W;
+      const anteriorSlipPercent = 100 * dot(sub(UAI, LAS), eD) / W;
       const nD = perpToward(eD, gap);
       if (!nD) return null;
       const discA = dot(sub(UAI, LAS), nD);
       const discP = dot(sub(UPI, LPS), nD);
-      return { slipPercent, angleDeg, discA, discP, discMean: (discA + discP) / 2 };
+      return { slipPercent, anteriorSlipPercent, angleDeg, discA, discP, discMean: (discA + discP) / 2 };
     }
 
     function listhesisFinding(segName, geom) {
       if (!geom || !Number.isFinite(geom.slipPercent)) return null;
-      const percent = geom.slipPercent, abs = Math.abs(percent);
-      if (abs <= RULES.listhesisMinPercent) return null;
+      const percent = geom.slipPercent, abs = Math.abs(Math.round(percent * 1e6) / 1e6);
+      if (abs < RULES.listhesisMinPercent) return null; // 8% 以上才報；先四捨五入到 1e-6，避免浮點雜訊跨邊界
       if (percent > 0) {
         let grade = RULES.meyerding.findIndex(t => abs <= t) + 1;
         if (grade === 0) grade = RULES.meyerding.length + 1;
@@ -1497,12 +1500,15 @@
   // axesOpposed、vertebraHeights、segmentGeometry，不修改 rules-core）。門檻為醫師 2026-12-13 核定。
   // 刻意重複（計畫 R6/R7）：rules-core 未匯出 unit/sub/dot/mid/perpToward，
   // 所以 cobbDeg 在此依 lordosisFinding 的算法重寫一份最小幾何 helper。
+  // 2026-12-21（醫師核可）：rules-core 的 segmentGeometry 現在多輸出 anteriorSlipPercent，
+  // 且滑脫（slipPercent）改投影到上下終板角平分線；本檔的頸椎滑脫改為後緣與前緣需同向才報。
   const CervicalRules = (function () {
     'use strict';
     const R = RulesCore;
     const C_RULES = {
       lordosis: { loss: 10, reversal: -10 },
       listhesisPercent: 10,
+      listhesisAnteriorPercent: 5,
       gradeIMaxPercent: 25,
       narrowing: { ratio: 0.75, baseline: ['C2/3', 'C3/4', 'C4/5'] },
       collapse: { suspect: 0.8, mild: 0.75 },
@@ -1558,9 +1564,13 @@
       const percent = r6(geom.slipPercent), abs = Math.abs(percent);
       if (abs < C_RULES.listhesisPercent) return null;
       const direction = percent > 0 ? 'antero' : 'retro';
+      // 前緣條件：後緣錯位但前緣沒跟著同向動，幾何上是上下終板寬度不一致，不是平移 → posteriorOnly（不寫入報告）
+      const ant = num(geom.anteriorSlipPercent) ? r6(geom.anteriorSlipPercent) : null;
+      const sameDir = ant !== null && Math.sign(ant) === Math.sign(percent) && Math.abs(ant) >= C_RULES.listhesisAnteriorPercent;
+      if (!sameDir) return { segName, direction, percent, wording: null, posteriorOnly: true, anteriorPercent: ant };
       let wording = null;
       if (abs <= C_RULES.gradeIMaxPercent) wording = direction === 'antero' ? 'gradeI' : 'mild';
-      return { segName, direction, percent, wording };
+      return { segName, direction, percent, wording, posteriorOnly: false, anteriorPercent: ant };
     }
 
     function cervicalNarrowing(segs, excluded = []) {
@@ -1680,7 +1690,7 @@
       const fixed = new Set(arr(o.fixedLevels));
       const manual = new Set(arr(o.needsManual));
       const exists = n => hasOwn(lv, n);
-      const out = { mode, collapses: [], listheses: [], largeSlips: [], segments: {}, existingSegments: [],
+      const out = { mode, collapses: [], listheses: [], largeSlips: [], posteriorOnlySlips: [], segments: {}, existingSegments: [],
         fixedSegments: [], narrowing: [], narrowingBaseline: null, lordosis: null, belowNote: null,
         reviewLevels: [], reviewSegments: [], needsManual: Array.from(manual) };
 
@@ -1728,7 +1738,8 @@
         out.segments[name] = g;
         if (isFixed) continue; // 融合節段不判滑脫
         const f = CRL.cervicalListhesis(name, g);
-        if (f) (f.wording === null ? out.largeSlips : out.listheses).push(f);
+        if (f && f.posteriorOnly === true) out.posteriorOnlySlips.push(f);
+        else if (f) (f.wording === null ? out.largeSlips : out.listheses).push(f);
       }
 
       const nr = CRL.cervicalNarrowing(out.segments, out.fixedSegments);
@@ -1754,7 +1765,7 @@
       const fs = fx.segments || {}, es = ex.segments || {};
       const fixed = new Set([].concat(arr(fx.fixedSegments), arr(ex.fixedSegments)));
       const find = (a, n) => arr(a.listheses).concat(arr(a.largeSlips)).find(f => f.segName === n);
-      const listheses = [], largeSlips = [], singleViewSlips = [];
+      const listheses = [], largeSlips = [], singleViewSlips = [], posteriorOnlySlips = [];
       // wording 為 null（超過 Grade I 上限）的不寫句子，進 largeSlips 給未涵蓋清單
       const push = (f, suffix) => {
         const e = { segName: f.segName, direction: f.direction, wording: f.wording, suffix, percent: f.percent };
@@ -1778,6 +1789,14 @@
         else if (a && b) { push(a, 'flexion'); push(b, 'extension'); }
         else if (a || b) push(a || b, a ? 'flexion' : 'extension');
       }
+      // posterior-only：只列給未涵蓋清單（合併時等同「沒有滑脫」，上面的 find 不看它）；兩張固定聯集的節段不列
+      for (const n of SEG_ORDER) {
+        if (fixed.has(n)) continue;
+        for (const [a, suffix] of [[fx, 'flexion'], [ex, 'extension']]) {
+          const f = arr(a.posteriorOnlySlips).find(x => x.segName === n);
+          if (f) posteriorOnlySlips.push({ segName: n, direction: f.direction, percent: f.percent, suffix });
+        }
+      }
       // R13：任一張固定 → fused；兩張都有幾何 → 節段角變化量；其餘 null
       const existing = new Set([].concat(arr(fx.existingSegments), arr(ex.existingSegments)));
       const changes = {};
@@ -1794,7 +1813,7 @@
       const narrowingByView = { flexion: CRL.cervicalNarrowing(fs, excluded), extension: CRL.cervicalNarrowing(es, excluded) };
       const nset = new Set(narrowingByView.flexion.narrowed.concat(narrowingByView.extension.narrowed));
       const narrowing = SEG_ORDER.filter(n => nset.has(n));
-      return { listheses, largeSlips, hypermobility: hm.positives, judged: hm.judged, unjudged: hm.unjudged,
+      return { listheses, largeSlips, posteriorOnlySlips, hypermobility: hm.positives, judged: hm.judged, unjudged: hm.unjudged,
         allMeasurable: hm.unjudged.length === 0 && hm.judged.length > 0, singleViewSlips, changes,
         fixedSegments: excluded, narrowing, narrowingByView };
     }
@@ -1832,6 +1851,8 @@
       return a.existingSegments.every(n => fixed.has(n) || Boolean(a.segments[n]));
     }
     // (b) 任何一處來源有所見就算有所見
+    // 2026-12-21：posterior-only 不擋 Unremarkable（待醫師確認）——要翻案時，在 imageHasFinding 與 unremarkable 的動態分支
+    // 各加上 posteriorOnlySlips 的檢查即可（兩處都只讀 a.posteriorOnlySlips／dyn.posteriorOnlySlips）。
     function imageHasFinding(a) {
       return !emptyArr(a.listheses) || !emptyArr(a.largeSlips) || !emptyArr(a.collapses)
         || !emptyArr(a.narrowing) || arr(a.fixedSegments).length > 0; // 固定節段意味 hardware／ankylosis
@@ -2820,6 +2841,7 @@
         if (!dynamic) {
           if (a.lordosis === null) lines.push(`${who}：無法量測 C2 到最下可見椎體的下終板，未評估曲度`);
           for (const f of a.largeSlips || []) lines.push(`${who}：${f.segName} ${dirText(f.direction)}滑脫超過 25%，沒有核定句型，未寫入報告`);
+          for (const f of a.posteriorOnlySlips || []) lines.push(`${who}：${f.segName} 後緣${dirText(f.direction)}錯位 ${Math.round(Math.abs(f.percent))}%，前緣未同向錯位，未寫入報告`);
         }
         const hw = ownQ && Array.isArray(ownQ.hardware) ? ownQ.hardware : [];
         if (hw.some(h => !h || !String(h.description || '').trim())) lines.push(`${who}：植入物未提供描述，未寫入報告`);
@@ -2831,6 +2853,10 @@
         for (const f of dyn.largeSlips || []) {
           const who = f.suffix ? ROLE_TEXT[f.suffix] : 'Flexion／Extension';
           lines.push(`${who}：${f.segName} ${dirText(f.direction)}滑脫超過 25%，沒有核定句型，未寫入報告`);
+        }
+        for (const f of dyn.posteriorOnlySlips || []) {
+          const who = ROLE_TEXT[f.suffix];
+          lines.push(`${who}：${f.segName} 後緣${dirText(f.direction)}錯位 ${Math.round(Math.abs(f.percent))}%，前緣未同向錯位，未寫入報告`);
         }
         for (const s of dyn.singleViewSlips || []) {
           lines.push(`${s.segName}：滑脫只在 ${ROLE_TEXT[s.measuredIn]} 量得到；${ROLE_TEXT[s.unmeasuredIn]} 同節段無法量測`);

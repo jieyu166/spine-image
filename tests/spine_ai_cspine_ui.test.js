@@ -714,3 +714,17 @@ test('hiddenStatus：標示中間節（C5）且 C5 已補齊，但 C6／C7 仍�
   const lvDone = P.toLevels(cleanIm().bodies, LAB, 'C');
   assert.equal(U.hiddenStatus(lvDone, U.manualOpts(marked)).noEffect, true);
 });
+
+test('uncheckedLinesCervical：posterior-only 滑脫（單張與動態）列出，不寫入報告', () => {
+  const seg = { slipPercent: 0, angleDeg: 0, discMean: 10 };
+  const po = { segName: 'C4/5', direction: 'retro', percent: -12.4, wording: null, posteriorOnly: true, anteriorPercent: 1 };
+  const one = perOf('neutral', { posteriorOnlySlips: [po] });
+  const lines = U.uncheckedLinesCervical({ mode: 'single', per: [one], dyn: null, qualitative: cq() });
+  has(lines, '側照：C4/5 後緣後錯位 12%，前緣未同向錯位，未寫入報告');
+  const mk = role => cAnalysis(role, { existingSegments: ['C2/3'], segments: { 'C2/3': seg } });
+  const per = [{ role: 'flexion', levels: cLevels(), analysis: mk('flexion') }, { role: 'extension', levels: cLevels(), analysis: mk('extension') }];
+  const dyn = { ...plain(CR_.cervicalDynamic(mk('flexion'), mk('extension'))),
+    posteriorOnlySlips: [{ segName: 'C3/4', direction: 'antero', percent: 11.6, suffix: 'extension' }] };
+  has(U.uncheckedLinesCervical({ mode: 'dynamic', per, dyn, qualitative: cq() }),
+    'Extension：C3/4 後緣前錯位 12%，前緣未同向錯位，未寫入報告');
+});
