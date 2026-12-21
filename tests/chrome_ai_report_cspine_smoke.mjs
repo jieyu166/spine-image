@@ -271,6 +271,13 @@ try {
       true`);
   };
   const snap = () => evaluate('window.SpineAiApp.snapshot()');
+  // 選用：設了 SHOT_DIR 就把目前 viewer 畫布存成 PNG（人工檢視外框樣式用；不影響任何檢查）
+  const shot = async name => {
+    if (!process.env.SHOT_DIR) return;
+    const url = await evaluate(`document.getElementById('viewer').toDataURL('image/png')`);
+    fs.mkdirSync(process.env.SHOT_DIR, { recursive: true });
+    fs.writeFileSync(path.join(process.env.SHOT_DIR, name + '.png'), Buffer.from(url.split(',')[1], 'base64'));
+  };
   const waitDone = async n => poll(async () => {
     const s = await snap();
     if (s.globalError) throw Object.assign(new Error('頁面錯誤：' + JSON.stringify(s.globalError)), { fatal: true });
@@ -390,6 +397,7 @@ try {
   await waitDone(1);
   await click('confirmBtn');
   const sRej = await snap();
+  await shot('cspine_boxes_manual');
   const redChips = await evaluate(`Array.from(document.querySelectorAll('#sidePanel .chip.manual')).map(e => e.textContent)`);
   check('C11a C6／C7 被拒絕：rejected [4,5]、needsManual 與紅框 [C6,C7]、清單有需人工補點、報告沒有 Unremarkable 與 *Below C5',
     JSON.stringify(sRej.images[0].rejected) === '[4,5]' && JSON.stringify(sRej.images[0].needsManual) === '["C6","C7"]'

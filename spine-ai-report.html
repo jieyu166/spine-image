@@ -3180,6 +3180,19 @@
     }
 
     // ---------- 點選 ----------
+    // 椎體外框的畫法（未乘縮放的單位）。2026-12-21 醫師回饋：粗實線框會蓋住終板、妨礙補點，
+    // 所以一律細虛線，用顏色區分：選取中＝黃、待補點＝紅、兩者皆是＝同一個框上紅黃相間。
+    const BOX_SELECTED = '#ffd400', BOX_MANUAL = '#ff3b3b';
+    function bodyBoxStrokes({ isManual, sel, color }) {
+      if (isManual && sel) {
+        return [{ color: BOX_MANUAL, dash: [7, 13], offset: 0, width: 1.5, alpha: 1 },
+          { color: BOX_SELECTED, dash: [7, 13], offset: 10, width: 1.5, alpha: 1 }];
+      }
+      if (sel) return [{ color: BOX_SELECTED, dash: [8, 5], offset: 0, width: 1.5, alpha: 1 }];
+      if (isManual) return [{ color: BOX_MANUAL, dash: [8, 5], offset: 0, width: 1.5, alpha: 1 }];
+      return [{ color, dash: [6, 4], offset: 0, width: 1, alpha: 0.6 }];
+    }
+
     function nearestCorner(bodies, x, y, maxDist) {
       let best = null;
       (bodies || []).forEach((b, pos) => {
@@ -3353,7 +3366,7 @@
       manualOpts, hideCandidates, hiddenStatus, stage1ImageNames, cervicalQualitativeProblems,
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
-      baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
+      baseName, pasteTargetRole, isTextInputTarget, bodyBoxStrokes, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
       insertPosition, insertLevel, removeLevel, refitBox, addableLevels, contextAddItems, addPrompt,
       shiftStage1, promptsFor, addCandidates, resultResetFields, regionMismatchMessage, stage1ErrorMessage,
       trainingId, trainingFileNames, trainingMasks, aiSnapshot, buildTrainingCorrected, buildTrainingAi, trainingCollision };
@@ -3945,16 +3958,16 @@
       const color = isManual ? '#ff3b3b' : req.length ? '#38e07b' : '#9aa0a6';
       const bb = b.bbox;
       if (bb) {
-        g.setLineDash(isManual || sel ? [] : [6 * s, 4 * s]);
-        g.lineWidth = (isManual ? 3 : sel ? 2 : 1) * s;
-        g.strokeStyle = sel ? '#ffd400' : color;
-        g.globalAlpha = isManual || sel ? 1 : 0.6;
-        g.strokeRect(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
-        if (isManual && sel) {
-          g.strokeStyle = '#ff3b3b';
-          g.strokeRect(bb[0] - 4 * s, bb[1] - 4 * s, bb[2] - bb[0] + 8 * s, bb[3] - bb[1] + 8 * s);
+        for (const k of UiCore.bodyBoxStrokes({ isManual, sel, color })) {
+          g.setLineDash(k.dash.map(d => d * s));
+          g.lineDashOffset = k.offset * s;
+          g.lineWidth = k.width * s;
+          g.strokeStyle = k.color;
+          g.globalAlpha = k.alpha;
+          g.strokeRect(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
         }
         g.globalAlpha = 1;
+        g.lineDashOffset = 0;
         g.setLineDash([]);
       }
       for (const end of ['sup', 'inf']) {

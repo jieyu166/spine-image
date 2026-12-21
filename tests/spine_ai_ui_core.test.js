@@ -812,3 +812,19 @@ test('isTextInputTarget：文字／密碼輸入、textarea、contenteditable 不
   assert.equal(U.isTextInputTarget({ tagName: 'BODY' }), false);
   assert.equal(U.isTextInputTarget(null), false);
 });
+
+test('bodyBoxStrokes：椎體外框一律細虛線（不蓋住終板），用顏色區分選取中／待補點', () => {
+  const all = [[false, false], [false, true], [true, false], [true, true]]
+    .map(([isManual, sel]) => plain(U.bodyBoxStrokes({ isManual, sel, color: '#38e07b' })));
+  // 沒有任何一種狀態是實線，線寬都不超過 1.5
+  for (const strokes of all) for (const k of strokes) {
+    assert.ok(k.dash.length === 2 && k.dash.every(d => d > 0), JSON.stringify(k));
+    assert.ok(k.width <= 1.5, JSON.stringify(k));
+  }
+  assert.deepEqual(all[0], [{ color: '#38e07b', dash: [6, 4], offset: 0, width: 1, alpha: 0.6 }]); // 一般：沿用該節顏色、半透明
+  assert.deepEqual(all[1], [{ color: '#ffd400', dash: [8, 5], offset: 0, width: 1.5, alpha: 1 }]); // 選取中：黃
+  assert.deepEqual(all[2], [{ color: '#ff3b3b', dash: [8, 5], offset: 0, width: 1.5, alpha: 1 }]); // 待補點：紅
+  // 選取中且待補點：同一個框紅黃相間（週期 20，黃色位移 10，兩色線段不重疊）
+  assert.deepEqual(all[3], [{ color: '#ff3b3b', dash: [7, 13], offset: 0, width: 1.5, alpha: 1 },
+    { color: '#ffd400', dash: [7, 13], offset: 10, width: 1.5, alpha: 1 }]);
+});
