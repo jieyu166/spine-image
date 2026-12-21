@@ -284,6 +284,7 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #          node --test tests/spine_ai_training_capture.test.js
 #          CDP_PORT=9242 node tests/chrome_ai_report_smoke.mjs <chrome.exe> <暫存資料夾>        （mock Claude，真滑鼠操作的端到端）
 #          CDP_PORT=9242 node tests/chrome_ai_report_training_smoke.mjs <chrome.exe> <暫存資料夾>   （儲存訓練資料：假資料夾與下載退回）
+#          CDP_PORT=9242 node tests/chrome_ai_report_restore_smoke.mjs <chrome.exe> <暫存資料夾>    （上一頁／重新整理後控制項與狀態一致）
 #          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾>   （file:// 對 API 的 CORS 探測）
 #          CDP_PORT=9242 node tests/chrome_ai_report_cors_probe.mjs <chrome.exe> <暫存資料夾> ai-report-probe-openai.html
 #            （OpenAI 版：只用假 key，預期 cors-or-network；也檢查真 key 區塊存在、假 key 按下後分類為「被 CORS 擋」或「OpenAI 回錯誤」）
@@ -624,6 +625,7 @@ Spine/
 ├── 測試（AI 報告頁，儲存訓練資料）
 │   ├── tests/spine_ai_training_capture.test.js  # id、三個檔的內容組裝、API 回應 id
 │   ├── tests/chrome_ai_report_training_smoke.mjs # Chrome 端到端（假資料夾、權限、下載退回、兩張）
+│   ├── tests/chrome_ai_report_restore_smoke.mjs  # Chrome：上一頁／重新整理後控制項與 JS 狀態一致、key 欄為空
 │   └── tests/test_import_training_capture.py     # 匯入腳本：檢查、外部測試集、重複、改名、allowlist、分組 regex
 │
 ├── 部署
@@ -689,6 +691,7 @@ Spine/
 
 | 版本 | 重點 | overall_mean |
 |------|------|--------------|
+| 2026-12-21 | spine-ai-report.html：上一頁／還原分頁／重開瀏覽器後，Chrome 填回的模型、部位、模式與 JS 狀態不符（選 GPT 卻顯示 Anthropic key 欄、顯示頸椎卻跑腰椎）；改為 `autocomplete="off"`＋`pageshow` 以狀態為準同步，key 欄一律清空；新增 `tests/chrome_ai_report_restore_smoke.mjs` | — |
 | 2026-12-14 | `import_training_capture.py`：把「儲存訓練資料」資料夾匯入 `Images/capture_YYYYMM/`，命名為 `CAP<UTC 14 碼>-<角色>`；排除外部測試集與重複，寫匯入紀錄，可另寫新的 allowlist；分組 regex 收 `CAP…` | — |
 | 實驗 (12-14) | spine-ai-report.html：「儲存訓練資料」按鈕（`<id>.png`＋`<id>.json`＋`ai/<id>.json` 存到醫師選的資料夾，標註工具可直接配對） | — |
 | 實驗 (12-14) | spine-ai-report.html：頸椎側照支援（部位選擇、C2 錨點、頸椎規則與報告；離線評估命名院內 9/11、NHANES 8/9） | — |

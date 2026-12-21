@@ -67,13 +67,13 @@
     <h2>1. 影像與設定</h2>
     <div class="row">
       <span class="lbl">部位</span>
-      <label><input type="radio" name="region" id="regionLumbar" value="L" checked> 腰椎</label>
-      <label><input type="radio" name="region" id="regionCervical" value="C"> 頸椎</label>
+      <label><input type="radio" name="region" id="regionLumbar" value="L" autocomplete="off" checked> 腰椎</label>
+      <label><input type="radio" name="region" id="regionCervical" value="C" autocomplete="off"> 頸椎</label>
     </div>
     <div class="row">
       <span class="lbl">模式</span>
-      <label><input type="radio" name="mode" id="modeSingle" value="single" checked> 單張側照（neutral）</label>
-      <label><input type="radio" name="mode" id="modeDynamic" value="dynamic"> 兩張（flexion＋extension）</label>
+      <label><input type="radio" name="mode" id="modeSingle" value="single" autocomplete="off" checked> 單張側照（neutral）</label>
+      <label><input type="radio" name="mode" id="modeDynamic" value="dynamic" autocomplete="off"> 兩張（flexion＋extension）</label>
     </div>
     <div class="row"><span class="lbl"></span><span class="hint">可上傳檔案，或在頁面上按 Ctrl+V 貼上截圖（若游標在輸入框內，請先點頁面空白處再貼上）</span></div>
     <div class="row" id="rowNeutral"><span class="lbl">側照影像</span><input type="file" id="fileNeutral" accept="image/png,image/jpeg"> <button type="button" id="pasteNeutral">📋 從剪貼簿貼上</button></div>
@@ -81,7 +81,7 @@
     <div class="row hidden" id="rowExtension"><span class="lbl">Extension 影像</span><input type="file" id="fileExtension" accept="image/png,image/jpeg"> <button type="button" id="pasteExtension">📋 從剪貼簿貼上</button></div>
     <div class="row">
       <span class="lbl">模型</span>
-      <select id="modelSelect"></select>
+      <select id="modelSelect" autocomplete="off"></select>
     </div>
     <div class="row" id="rowAnthropicKey">
       <span class="lbl">Anthropic API Key</span>
@@ -4829,6 +4829,20 @@
   $('modelSelect').value = UiCore.DEFAULT_MODEL;
   $('modelSelect').addEventListener('change', renderKeyRows);
   renderKeyRows();
+  // Chrome 在上一頁／下一頁、還原分頁或重開瀏覽器還原工作階段時，會把表單控制項的舊值填回去卻不觸發 change：
+  // 畫面顯示 GPT／頸椎／兩張，JS 狀態卻仍是預設（key 欄顯示錯、甚至跑錯部位的流程）。
+  // 控制項已加 autocomplete="off"；這裡再以 JS 狀態為準把控制項寫回去（persisted＝bfcache 整頁保留，狀態與控制項本來一致）。
+  function syncControlsToState(persisted) {
+    $(state.region === 'C' ? 'regionCervical' : 'regionLumbar').checked = true;
+    $(state.mode === 'dynamic' ? 'modeDynamic' : 'modeSingle').checked = true;
+    if (!persisted) {
+      $('modelSelect').value = UiCore.DEFAULT_MODEL;
+      $('apiKey').value = '';      // API Key 絕不還原
+      $('openaiKey').value = '';
+    }
+    renderKeyRows();
+  }
+  window.addEventListener('pageshow', e => syncControlsToState(e.persisted));
   for (const id of ['regionLumbar', 'regionCervical']) {
     $(id).addEventListener('change', e => {
       if (state.running || training.saving) {
