@@ -73,7 +73,7 @@ function cleanA(over = {}) {
   const segments = {};
   for (const n of SEGS) segments[n] = { slipPercent: 0, angleDeg: 0, discA: 10, discP: 10, discMean: 10 };
   return Object.assign({
-    mode: 'neutral', collapses: [], listheses: [], largeSlips: [], segments, existingSegments: SEGS.slice(),
+    mode: 'neutral', collapses: [], listheses: [], largeSlips: [], posteriorOnlySlips: [], segments, existingSegments: SEGS.slice(),
     fixedSegments: [], narrowing: [], narrowingBaseline: 'C2/3', lordosis: { deg: 20, finding: null, to: 'C7' },
     belowNote: null, reviewLevels: [], reviewSegments: [], needsManual: [],
   }, over);
@@ -87,7 +87,7 @@ function cleanQ(over = {}) {
 }
 function cleanDyn(over = {}) {
   return Object.assign({
-    listheses: [], largeSlips: [], hypermobility: [], allMeasurable: true, unjudged: [],
+    listheses: [], largeSlips: [], posteriorOnlySlips: [], hypermobility: [], allMeasurable: true, unjudged: [],
     judged: SEGS.slice(), singleViewSlips: [],
   }, over);
 }
@@ -818,17 +818,23 @@ test('cervicalDynamic：兩張都 posterior-only → 沒有滑脫句，posterior
   deepEqual(CR.cervicalDynamic(fixedFlex, ext).posteriorOnlySlips.map(f => f.segName), ['C4/5', 'C4/5']);
 });
 
-// 2026-12-21：posterior-only 不擋 Unremarkable（待醫師確認）——翻案時這兩個測試要一起改
-test('Unremarkable：只有 posterior-only、其餘乾淨 → 單張仍輸出 Unremarkable（目前裁定，待醫師確認）', () => {
+// 2026-12-21 醫師裁定：posterior-only 也擋 Unremarkable（仍不寫滑脫句，只列未涵蓋清單）
+test('Unremarkable：只有 posterior-only、其餘乾淨 → 單張不輸出 Unremarkable 也沒有滑脫句', () => {
   const a = cleanA({ posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] });
-  assert.equal(single(a, cleanQ()), [UNREMARKABLE, AA_OK, RETRO_OK].join('\n'));
+  const t = single(a, cleanQ());
+  assert.ok(!t.includes(UNREMARKABLE), t);
+  assert.ok(!/listhesis/.test(t), t);
+  assert.equal(single(cleanA({ posteriorOnlySlips: [] }), cleanQ()), [UNREMARKABLE, AA_OK, RETRO_OK].join('\n')); // 對照
 });
 
-test('Unremarkable：只有 posterior-only、其餘乾淨 → 動態仍輸出 Unremarkable（目前裁定，待醫師確認）', () => {
-  const flex = flexA({ posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] });
-  const ext = extA({ posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] });
-  const dyn = cleanDyn({ posteriorOnlySlips: [
-    { segName: 'C4/5', direction: 'antero', percent: 12, suffix: 'flexion' },
-    { segName: 'C4/5', direction: 'antero', percent: 12, suffix: 'extension' }] });
-  assert.equal(dynamic(flex, ext, cleanQ(), dyn), ['No obvious hypermobility.', UNREMARKABLE, AA_OK, RETRO_OK].join('\n'));
+test('Unremarkable：只有 posterior-only、其餘乾淨 → 動態不輸出 Unremarkable 也沒有滑脫句', () => {
+  const po = [{ segName: 'C4/5', direction: 'antero', percent: 12, suffix: 'flexion' }];
+  // 只有 dyn 帶 posteriorOnlySlips（動態分支）
+  const t1 = dynamic(flexA(), extA(), cleanQ(), cleanDyn({ posteriorOnlySlips: po }));
+  assert.ok(!t1.includes(UNREMARKABLE), t1);
+  assert.ok(!/listhesis/.test(t1), t1);
+  // 只有單張分析帶 posteriorOnlySlips（imageHasFinding，每一張都適用）
+  const t2 = dynamic(flexA(), extA({ posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] }), cleanQ(), cleanDyn());
+  assert.ok(!t2.includes(UNREMARKABLE), t2);
+  assert.equal(dynamic(flexA(), extA(), cleanQ(), cleanDyn()), ['No obvious hypermobility.', UNREMARKABLE, AA_OK, RETRO_OK].join('\n')); // 對照
 });

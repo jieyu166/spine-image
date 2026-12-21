@@ -1217,8 +1217,8 @@
 
     function listhesisFinding(segName, geom) {
       if (!geom || !Number.isFinite(geom.slipPercent)) return null;
-      const percent = geom.slipPercent, abs = Math.abs(Math.round(percent * 1e6) / 1e6);
-      if (abs < RULES.listhesisMinPercent) return null; // 8% 以上才報；先四捨五入到 1e-6，避免浮點雜訊跨邊界
+      const percent = geom.slipPercent, abs = Math.abs(percent);
+      if (Math.abs(Math.round(percent * 1e6) / 1e6) < RULES.listhesisMinPercent) return null; // 8% 以上才報；先四捨五入到 1e-6，避免浮點雜訊跨邊界
       if (percent > 0) {
         let grade = RULES.meyerding.findIndex(t => abs <= t) + 1;
         if (grade === 0) grade = RULES.meyerding.length + 1;
@@ -1851,10 +1851,9 @@
       return a.existingSegments.every(n => fixed.has(n) || Boolean(a.segments[n]));
     }
     // (b) 任何一處來源有所見就算有所見
-    // 2026-12-21：posterior-only 不擋 Unremarkable（待醫師確認）——要翻案時，在 imageHasFinding 與 unremarkable 的動態分支
-    // 各加上 posteriorOnlySlips 的檢查即可（兩處都只讀 a.posteriorOnlySlips／dyn.posteriorOnlySlips）。
+    // 2026-12-21 醫師裁定：posterior-only 也擋 Unremarkable（仍不寫滑脫句，只列未涵蓋清單）
     function imageHasFinding(a) {
-      return !emptyArr(a.listheses) || !emptyArr(a.largeSlips) || !emptyArr(a.collapses)
+      return !emptyArr(a.listheses) || !emptyArr(a.largeSlips) || !emptyArr(a.posteriorOnlySlips) || !emptyArr(a.collapses)
         || !emptyArr(a.narrowing) || arr(a.fixedSegments).length > 0; // 固定節段意味 hardware／ankylosis
     }
     function qualitativeClean(q) {
@@ -1874,7 +1873,7 @@
       if (dynamic) {
         if (!dyn || dyn.allMeasurable !== true) return false;
         if (dyn.narrowingByView && Object.values(dyn.narrowingByView).some(v => !v || v.baseline == null)) return false;
-        if (!emptyArr(dyn.hypermobility) || !emptyArr(dyn.listheses) || !emptyArr(dyn.largeSlips)) return false;
+        if (!emptyArr(dyn.hypermobility) || !emptyArr(dyn.listheses) || !emptyArr(dyn.largeSlips) || !emptyArr(dyn.posteriorOnlySlips)) return false;
       }
       return qualitativeClean(q);
     }
