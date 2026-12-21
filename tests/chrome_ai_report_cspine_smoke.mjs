@@ -14,6 +14,11 @@
 //        報告沒有 Unremarkable 也沒有 *Below C5；醫師補齊後才是 Unremarkable、*Below C7。
 //   C12. 模型說 C7 完整可見但 C7 下終板 null → C7 紅框；真實滑鼠點「下終板看不到（被肩膀擋住）」→ needsManual []、
 //        重新確認後報告等於 C2；標示的節補齊時加註（C12g）；點「取消（重新要求補點）」→ C7 再度紅框；重跑後 hiddenFrom 清除。
+//   P1–P3. 2026-12-21 滑脫新規則（C3/4，W = 下節上終板寬 = 560−420 = 140 px，前方在左所以往後 = x 增大 = 負值）：
+//        P1 上節下終板後角往後多 16.8 px（上終板比下終板寬）：後緣 = −16.8/140 = −12%、前緣 = 0 → posterior-only：
+//           沒有 listhesis 句、沒有 Unremarkable、未涵蓋清單有「後緣後錯位 12%，前緣未同向錯位」；
+//        P2 C2、C3 整體往後移 16.8 px：後緣與前緣都 −12% → 報告有 Mild retrolisthesis of C3/4.、清單沒有 posterior-only 那句；
+//        P3 對照：角點乾淨 → 報告有 Unremarkable bony structure.。
 //
 // R6：CDP 啟動、evaluate、poll、匯出攔截、對話框自動接受的樣板刻意從 tests/chrome_ai_report_smoke.mjs 複製
 // （該檔凍結不改）；mock 為頸椎自寫。
@@ -59,6 +64,8 @@ function pageHelpers(S) {
       const dy = ((B.xPosterior - B.xAnterior) / 2) * Math.tan(v.infTiltDeg * Math.PI / 180);
       c.AI.y = t + h - dy; c.PI.y = t + h + dy;
     }
+    if (v.widenInfPost && v.widenInfPost[i]) c.PI.x += v.widenInfPost[i];
+    if (v.shiftUpTo && i <= v.shiftUpTo.upTo) for (const k of Object.keys(c)) c[k].x += v.shiftUpTo.dx;
     return c;
   }
   function bbox(c) {
@@ -557,6 +564,36 @@ try {
   const sRe = await waitDone(1);
   check('C12f 標示後重跑：hiddenFrom 回到 null、C7 再度紅框', hidBeforeRerun === 5 && sRe.images[0].hiddenFrom === null
     && JSON.stringify(sRe.images[0].needsManual) === '["C7"]', { hidBeforeRerun, hiddenFrom: sRe.images[0].hiddenFrom, nm: sRe.images[0].needsManual });
+
+  // ================= P1–P3. 滑脫新規則（頸椎單張）=================
+  // 乾淨底圖：rejectedLow 去掉 outOfCrop（C2 下終板前開 15° 曲度正常、定性全正常、最下可見 C6）
+  const runSlip = async (over, fname) => {
+    await open('');
+    await inject(['rejectedLow']);
+    await evaluate(`window.__variants[0] = { ...window.__variants[0], outOfCrop: [], lowestVisibleLevel: 4, ...${JSON.stringify(over)} }; true`);
+    await click('regionCervical');
+    await setFile('fileNeutral', 0, fname);
+    await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'image loaded');
+    await click('startBtn');
+    await waitDone(1);
+    await click('confirmBtn');
+    return snap();
+  };
+  const PO_LINE = '側照：C3/4 後緣後錯位 12%，前緣未同向錯位，未寫入報告';
+  const sP3 = await runSlip({}, 'cspine_slip_clean.png');
+  check('P3 對照：角點乾淨 → needsManual 為空、報告有 Unremarkable bony structure.、沒有 listhesis 句、清單沒有 posterior-only 句',
+    sP3.images[0].needsManual.length === 0 && sP3.reportText.includes('Unremarkable bony structure.')
+    && !/listhesis/.test(sP3.reportText) && !sP3.unchecked.some(l => l.includes('後緣')),
+    { nm: sP3.images[0].needsManual, r: sP3.reportText, unchecked: sP3.unchecked });
+  const sP1 = await runSlip({ widenInfPost: { 1: 16.8 } }, 'cspine_slip_posterior_only.png');
+  check('P1 後緣 −12%、前緣 0（上終板較寬）→ 沒有 listhesis 句、沒有 Unremarkable、清單有完整 posterior-only 句',
+    !/listhesis/.test(sP1.reportText) && !sP1.reportText.includes('Unremarkable bony structure.') && sP1.reportText !== ''
+    && sP1.unchecked.includes(PO_LINE),
+    { r: sP1.reportText, unchecked: sP1.unchecked });
+  const sP2 = await runSlip({ shiftUpTo: { upTo: 1, dx: 16.8 } }, 'cspine_slip_translate.png');
+  check('P2 整體平移（後緣與前緣都 −12%）→ 報告有 Mild retrolisthesis of C3/4.、清單沒有「後緣後錯位」句',
+    sP2.reportText.split('\n').includes('Mild retrolisthesis of C3/4.') && !sP2.unchecked.some(l => l.includes('後緣')),
+    { r: sP2.reportText, unchecked: sP2.unchecked });
 
   check('Z1 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
 

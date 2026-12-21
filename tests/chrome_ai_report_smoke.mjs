@@ -9,6 +9,9 @@
 //   B. 兩張：flexion＋extension，一節角度差 ≥ 12° → hypermobility；兩張都確認後才有報告，第一行 L-S Spine (Flex.+Ext.):
 //   G. GPT-6.3 Astra（mock OpenAI Responses API）：選 GPT 才顯示 OpenAI key 欄；請求形狀（input_image original、strict、high、store:true）；
 //      送出影像的遮罩區仍為黑色；完整跑完並產生報告；匯出 servedModels 為 gpt-6.3-astra；帶日期的 id 不顯示備援；Connection error 的訊息。
+//   L-slip. 2026-12-21 腰椎滑脫門檻 ≥ 8%（沿終板角平分線的位移 ÷ 下節上終板寬；這裡終板平行，角平分線＝水平，W = 470−330 = 140 px）：
+//      L-slip1 第 0–3 節整體往前移 8.4 px → L3/4 位移 8.4/140 = 6%（舊規則 >5% 會報）→ 報告沒有 spondylolisthesis／retrolisthesis 句；
+//      L-slip2 往前移 14 px → 14/140 = 10% → 報告有 Grade 1 spondylolisthesis of L3 on L4.
 //
 // 用法：node tests/chrome_ai_report_smoke.mjs <chrome.exe> <work-dir>      （CDP_PORT 可指定埠，預設 9242）
 // 結果寫到 <work-dir>/ai_report_smoke_result.json。
@@ -47,6 +50,8 @@ function pageHelpers(S) {
       const dy = ((B.xPosterior - B.xAnterior) / 2) * Math.tan(v.tiltDeg * Math.PI / 180);
       c.AS.y = t + dy; c.PS.y = t - dy;
     }
+    // 滑脫測試用：shiftUpTo＝{ upTo, dx }，第 0..upTo 節整體平移 dx（x 減小＝往前），只在 upTo／upTo+1 之間造成錯位
+    if (v.shiftUpTo && i <= v.shiftUpTo.upTo) for (const k of Object.keys(c)) c[k].x += v.shiftUpTo.dx;
     return c;
   }
   function bbox(c) {
@@ -993,6 +998,25 @@ try {
   check('G14 選 GPT 未填 OpenAI key：顯示「請先輸入 OpenAI API Key。」，影像未送出、沒有任何對外請求',
     gNoKey.globalError.userMessage === '請先輸入 OpenAI API Key。' && gNoKey.images[0].status === 'idle'
     && (await evaluate('window.__calls.length')) === 0 && sentNoKey.length === 0, { err: gNoKey.globalError, status: gNoKey.images[0].status, sentNoKey });
+
+  // ================= L-slip. 腰椎滑脫門檻（單張）=================
+  const runLumbarSlip = async (dx, fname) => {
+    await open('');
+    await inject(['single']);
+    await evaluate(`window.__variants[0] = { ...window.__variants[0], shiftUpTo: { upTo: 3, dx: ${dx} } }; true`);
+    await setFile('fileNeutral', 0, fname);
+    await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'image loaded');
+    await click('startBtn');
+    await waitDone(1);
+    await click('confirmBtn');
+    return snap();
+  };
+  const sL1 = await runLumbarSlip(-8.4, 'case_slip6.png');
+  check('L-slip1 L3/4 位移 6%（舊規則會報、新門檻 8% 不報）→ 報告有內容但沒有 spondylolisthesis／retrolisthesis 句',
+    firstLine(sL1.reportText) === 'L-S Spine (Lat.):' && !/spondylolisthesis|retrolisthesis/.test(sL1.reportText), sL1.reportText);
+  const sL2 = await runLumbarSlip(-14, 'case_slip10.png');
+  check('L-slip2 L3/4 位移 10% → 報告有 Grade 1 spondylolisthesis of L3 on L4.',
+    sL2.reportText.split('\n').includes('Grade 1 spondylolisthesis of L3 on L4.'), sL2.reportText);
 
   check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);

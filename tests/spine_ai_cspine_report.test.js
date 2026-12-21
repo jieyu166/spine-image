@@ -818,6 +818,14 @@ test('cervicalDynamic：兩張都 posterior-only → 沒有滑脫句，posterior
   deepEqual(CR.cervicalDynamic(fixedFlex, ext).posteriorOnlySlips.map(f => f.segName), ['C4/5', 'C4/5']);
 });
 
+test('cervicalDynamic：R15 跨張——flexion 該節 posterior-only、extension 標為 fixed → 不列該節', () => {
+  const segs = dynSegs({ 'C3/4': 0, 'C4/5': 0 });
+  const names = Object.keys(segs);
+  const flex = flexA({ segments: segs, existingSegments: names, posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] });
+  const ext = extA({ segments: segs, existingSegments: names, fixedSegments: ['C4/5'] });
+  deepEqual(CR.cervicalDynamic(flex, ext).posteriorOnlySlips, []);
+});
+
 // 2026-12-21 醫師裁定：posterior-only 也擋 Unremarkable（仍不寫滑脫句，只列未涵蓋清單）
 test('Unremarkable：只有 posterior-only、其餘乾淨 → 單張不輸出 Unremarkable 也沒有滑脫句', () => {
   const a = cleanA({ posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] });

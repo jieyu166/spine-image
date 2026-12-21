@@ -243,7 +243,7 @@ function bisectorPair({ deg = 20, shift = 0, extraAnt = 0, rise = 10 } = {}) {
 
 test('slipPercent：夾角 20 度、UPI−LPS 垂直於角平分線 → 0（舊的 eL 投影會得到非 0）', () => {
   const { U, L } = bisectorPair({ deg: 20 });
-  // 舊算法：UPI−LPS = rise·nD，dot(·, eL) = rise·sin(10°)·… ≠ 0（約 10·0.1736/40 = 4.3%）
+  // 舊算法：UPI−LPS = rise·nD，dot(·, eL) = rise·sin(10°)·… ≠ 0（約 −10·0.1736/40 = −4.34%）
   near(R.segmentGeometry(U, L).slipPercent, 0, 1e-9);
 });
 
