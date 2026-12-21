@@ -73,7 +73,7 @@ function cleanA(over = {}) {
   const segments = {};
   for (const n of SEGS) segments[n] = { slipPercent: 0, angleDeg: 0, discA: 10, discP: 10, discMean: 10 };
   return Object.assign({
-    mode: 'neutral', collapses: [], listheses: [], largeSlips: [], segments, existingSegments: SEGS.slice(),
+    mode: 'neutral', collapses: [], listheses: [], largeSlips: [], posteriorOnlySlips: [], segments, existingSegments: SEGS.slice(),
     fixedSegments: [], narrowing: [], narrowingBaseline: 'C2/3', lordosis: { deg: 20, finding: null, to: 'C7' },
     belowNote: null, reviewLevels: [], reviewSegments: [], needsManual: [],
   }, over);
@@ -87,7 +87,7 @@ function cleanQ(over = {}) {
 }
 function cleanDyn(over = {}) {
   return Object.assign({
-    listheses: [], largeSlips: [], hypermobility: [], allMeasurable: true, unjudged: [],
+    listheses: [], largeSlips: [], posteriorOnlySlips: [], hypermobility: [], allMeasurable: true, unjudged: [],
     judged: SEGS.slice(), singleViewSlips: [],
   }, over);
 }
@@ -752,4 +752,97 @@ test('final I3：hasNumber 與報告過濾（附帶所見、植入物描述）',
   assert.doesNotMatch(text, /Nodule|plate/);
   assert.match(text, /Status post anterior fixation of C5\/6\./);
   assert.match(text, /Fibrotic change of lung apex\./);
+});
+
+// ===================== 2026-12-21 posterior-only 滑脫 =====================
+// 後緣錯位但前緣沒跟著同向動：不進 listheses／largeSlips，只進 posteriorOnlySlips（未涵蓋清單）。
+const pslip = (segName, direction, percent, suffix) => {
+  const f = { segName, direction, percent, wording: null, posteriorOnly: true, anteriorPercent: 0 };
+  if (suffix !== undefined) f.suffix = suffix;
+  return f;
+};
+
+test('analyzeCervical：posterior-only 節段進 posteriorOnlySlips，不進 listheses／largeSlips，也不出句子', () => {
+  // C2、C3 都往前移 5px：C3/4 後緣前滑 5/40 = 12.5%；再把 C3 下終板前角拉回原位（前緣沒動）→ 前緣位移 0 → posterior-only
+  const lv = stack({ shift: { C2: 5, C3: 5 } });
+  lv.C3.inf.a = pt(0, lv.C3.inf.a.y);
+  const a = CR.analyzeCervical(lv, {});
+  deepEqual(a.listheses, []);
+  deepEqual(a.largeSlips, []);
+  deepEqual(a.posteriorOnlySlips.map(f => [f.segName, f.direction, f.posteriorOnly]), [['C3/4', 'antero', true]]);
+  assert.ok(Math.abs(a.posteriorOnlySlips[0].percent - 12.5) < 1e-6);
+  assert.ok(Math.abs(a.posteriorOnlySlips[0].anteriorPercent) < 1e-6);
+  a.lordosis = { deg: 15, finding: null, to: 'C7' };
+  assert.ok(!linesOf(single(a, cleanQ())).some(l => /listhesis/.test(l)));
+  // 對照：前緣同步移動 → 照報
+  const ok = CR.analyzeCervical(stack({ shift: { C2: 5, C3: 5 } }), {});
+  assert.equal(ok.posteriorOnlySlips.length, 0);
+  assert.equal(ok.listheses.length, 1);
+});
+
+test('analyzeCervical：融合節段不判 posterior-only', () => {
+  const lv = stack({ shift: { C2: 5, C3: 5 } });
+  lv.C3.inf.a = pt(0, lv.C3.inf.a.y);
+  const a = CR.analyzeCervical(lv, { fixedLevels: ['C3', 'C4'] });
+  deepEqual(a.posteriorOnlySlips, []);
+});
+
+test('cervicalDynamic：一張 posterior-only、另一張真滑脫 → 句子帶真滑脫那張的後綴', () => {
+  const segs = dynSegs({ 'C3/4': 0, 'C4/5': 0 });
+  const names = Object.keys(segs);
+  const flex = flexA({ segments: segs, existingSegments: names, posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] });
+  const ext = extA({ segments: segs, existingSegments: names, listheses: [slip('C4/5', 'antero', 12)] });
+  const d = CR.cervicalDynamic(flex, ext);
+  deepEqual(d.listheses.map(f => [f.segName, f.suffix]), [['C4/5', 'extension']]);
+  deepEqual(d.posteriorOnlySlips.map(f => [f.segName, f.suffix]), [['C4/5', 'flexion']]);
+  assert.ok(linesOf(dynamic(flex, ext, cleanQ(), d)).includes('Grade I spondylolisthesis of C4/5 during extension.'));
+});
+
+test('cervicalDynamic：兩張都 posterior-only → 沒有滑脫句，posteriorOnlySlips 兩筆各帶 suffix；fixed 節段不列', () => {
+  const segs = dynSegs({ 'C3/4': 0, 'C4/5': 0, 'C5/6': 0 });
+  const names = Object.keys(segs);
+  const flex = flexA({ segments: segs, existingSegments: names,
+    posteriorOnlySlips: [pslip('C4/5', 'antero', 12), pslip('C5/6', 'retro', -11)] });
+  const ext = extA({ segments: segs, existingSegments: names, posteriorOnlySlips: [pslip('C4/5', 'antero', 13)] });
+  const d = CR.cervicalDynamic(flex, ext);
+  deepEqual(d.listheses, []);
+  deepEqual(d.largeSlips, []);
+  deepEqual(d.posteriorOnlySlips, [
+    { segName: 'C4/5', direction: 'antero', percent: 12, suffix: 'flexion' },
+    { segName: 'C4/5', direction: 'antero', percent: 13, suffix: 'extension' },
+    { segName: 'C5/6', direction: 'retro', percent: -11, suffix: 'flexion' },
+  ]);
+  assert.ok(!linesOf(dynamic(flex, ext, cleanQ(), d)).some(l => /listhesis/.test(l)));
+  // C5/6 任一張融合 → 兩張都不列
+  const fixedFlex = { ...flex, fixedSegments: ['C5/6'] };
+  deepEqual(CR.cervicalDynamic(fixedFlex, ext).posteriorOnlySlips.map(f => f.segName), ['C4/5', 'C4/5']);
+});
+
+test('cervicalDynamic：R15 跨張——flexion 該節 posterior-only、extension 標為 fixed → 不列該節', () => {
+  const segs = dynSegs({ 'C3/4': 0, 'C4/5': 0 });
+  const names = Object.keys(segs);
+  const flex = flexA({ segments: segs, existingSegments: names, posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] });
+  const ext = extA({ segments: segs, existingSegments: names, fixedSegments: ['C4/5'] });
+  deepEqual(CR.cervicalDynamic(flex, ext).posteriorOnlySlips, []);
+});
+
+// 2026-12-21 醫師裁定：posterior-only 也擋 Unremarkable（仍不寫滑脫句，只列未涵蓋清單）
+test('Unremarkable：只有 posterior-only、其餘乾淨 → 單張不輸出 Unremarkable 也沒有滑脫句', () => {
+  const a = cleanA({ posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] });
+  const t = single(a, cleanQ());
+  assert.ok(!t.includes(UNREMARKABLE), t);
+  assert.ok(!/listhesis/.test(t), t);
+  assert.equal(single(cleanA({ posteriorOnlySlips: [] }), cleanQ()), [UNREMARKABLE, AA_OK, RETRO_OK].join('\n')); // 對照
+});
+
+test('Unremarkable：只有 posterior-only、其餘乾淨 → 動態不輸出 Unremarkable 也沒有滑脫句', () => {
+  const po = [{ segName: 'C4/5', direction: 'antero', percent: 12, suffix: 'flexion' }];
+  // 只有 dyn 帶 posteriorOnlySlips（動態分支）
+  const t1 = dynamic(flexA(), extA(), cleanQ(), cleanDyn({ posteriorOnlySlips: po }));
+  assert.ok(!t1.includes(UNREMARKABLE), t1);
+  assert.ok(!/listhesis/.test(t1), t1);
+  // 只有單張分析帶 posteriorOnlySlips（imageHasFinding，每一張都適用）
+  const t2 = dynamic(flexA(), extA({ posteriorOnlySlips: [pslip('C4/5', 'antero', 12)] }), cleanQ(), cleanDyn());
+  assert.ok(!t2.includes(UNREMARKABLE), t2);
+  assert.equal(dynamic(flexA(), extA(), cleanQ(), cleanDyn()), ['No obvious hypermobility.', UNREMARKABLE, AA_OK, RETRO_OK].join('\n')); // 對照
 });

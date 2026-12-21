@@ -67,13 +67,13 @@
     <h2>1. 影像與設定</h2>
     <div class="row">
       <span class="lbl">部位</span>
-      <label><input type="radio" name="region" id="regionLumbar" value="L" checked> 腰椎</label>
-      <label><input type="radio" name="region" id="regionCervical" value="C"> 頸椎</label>
+      <label><input type="radio" name="region" id="regionLumbar" value="L" autocomplete="off" checked> 腰椎</label>
+      <label><input type="radio" name="region" id="regionCervical" value="C" autocomplete="off"> 頸椎</label>
     </div>
     <div class="row">
       <span class="lbl">模式</span>
-      <label><input type="radio" name="mode" id="modeSingle" value="single" checked> 單張側照（neutral）</label>
-      <label><input type="radio" name="mode" id="modeDynamic" value="dynamic"> 兩張（flexion＋extension）</label>
+      <label><input type="radio" name="mode" id="modeSingle" value="single" autocomplete="off" checked> 單張側照（neutral）</label>
+      <label><input type="radio" name="mode" id="modeDynamic" value="dynamic" autocomplete="off"> 兩張（flexion＋extension）</label>
     </div>
     <div class="row"><span class="lbl"></span><span class="hint">可上傳檔案，或在頁面上按 Ctrl+V 貼上截圖（若游標在輸入框內，請先點頁面空白處再貼上）</span></div>
     <div class="row" id="rowNeutral"><span class="lbl">側照影像</span><input type="file" id="fileNeutral" accept="image/png,image/jpeg"> <button type="button" id="pasteNeutral">📋 從剪貼簿貼上</button></div>
@@ -81,7 +81,7 @@
     <div class="row hidden" id="rowExtension"><span class="lbl">Extension 影像</span><input type="file" id="fileExtension" accept="image/png,image/jpeg"> <button type="button" id="pasteExtension">📋 從剪貼簿貼上</button></div>
     <div class="row">
       <span class="lbl">模型</span>
-      <select id="modelSelect"></select>
+      <select id="modelSelect" autocomplete="off"></select>
     </div>
     <div class="row" id="rowAnthropicKey">
       <span class="lbl">Anthropic API Key</span>
@@ -1119,12 +1119,13 @@
 </script>
 <script id="rules-core">
   // 判讀規則引擎：只用角點的純函式，無 DOM。公式見 spine.md 第 71–74 行。
+  // 滑脫自 2026-12-21 起（醫師核可）改投影到上下終板角平分線 eD（原為下節上終板方向 eL），並多輸出 anteriorSlipPercent。
   // 解剖方向由點位語意決定（AS/PS/AI/PI），不依賴影像左右；y 向下也成立。
   const RulesCore = (function () {
     'use strict';
     const RULES = {
       fracture: { possible: 0.8, definite: 0.75 },
-      listhesisMinPercent: 5,
+      listhesisMinPercent: 8,
       meyerding: [25, 50, 75, 100],
       retroWording: [[25, 'Mild'], [50, 'Moderate'], [Infinity, 'Severe']],
       narrowing: { neighborRatio: 0.6, tolerance: 0.10 },
@@ -1198,24 +1199,26 @@
       const eL = unit(sub(LAS, LPS)), eU = unit(sub(UAI, UPI));
       const W = norm(sub(LAS, LPS));
       if (!eL || !eU || !(W > EPS)) return null;
-      const slipPercent = 100 * dot(sub(UPI, LPS), eL) / W;
       const gap = sub(mid(UAI, UPI), mid(LAS, LPS));
       const nL = perpToward(eL, gap);
       if (!nL) return null;
       const angleDeg = Math.atan2(dot(eU, nL), dot(eU, eL)) * 180 / Math.PI;
       const eD = unit(add(eU, eL));
       if (!eD) return null;
+      // 2026-12-21：位移投影到角平分線 eD（椎間盤夾角大時，投影到 eL 會系統性偏向後滑）；分母仍是下節上終板寬 W
+      const slipPercent = 100 * dot(sub(UPI, LPS), eD) / W;
+      const anteriorSlipPercent = 100 * dot(sub(UAI, LAS), eD) / W;
       const nD = perpToward(eD, gap);
       if (!nD) return null;
       const discA = dot(sub(UAI, LAS), nD);
       const discP = dot(sub(UPI, LPS), nD);
-      return { slipPercent, angleDeg, discA, discP, discMean: (discA + discP) / 2 };
+      return { slipPercent, anteriorSlipPercent, angleDeg, discA, discP, discMean: (discA + discP) / 2 };
     }
 
     function listhesisFinding(segName, geom) {
       if (!geom || !Number.isFinite(geom.slipPercent)) return null;
       const percent = geom.slipPercent, abs = Math.abs(percent);
-      if (abs <= RULES.listhesisMinPercent) return null;
+      if (Math.abs(Math.round(percent * 1e6) / 1e6) < RULES.listhesisMinPercent) return null; // 8% 以上才報；先四捨五入到 1e-6，避免浮點雜訊跨邊界
       if (percent > 0) {
         let grade = RULES.meyerding.findIndex(t => abs <= t) + 1;
         if (grade === 0) grade = RULES.meyerding.length + 1;
@@ -1497,12 +1500,15 @@
   // axesOpposed、vertebraHeights、segmentGeometry，不修改 rules-core）。門檻為醫師 2026-12-13 核定。
   // 刻意重複（計畫 R6/R7）：rules-core 未匯出 unit/sub/dot/mid/perpToward，
   // 所以 cobbDeg 在此依 lordosisFinding 的算法重寫一份最小幾何 helper。
+  // 2026-12-21（醫師核可）：rules-core 的 segmentGeometry 現在多輸出 anteriorSlipPercent，
+  // 且滑脫（slipPercent）改投影到上下終板角平分線；本檔的頸椎滑脫改為後緣與前緣需同向才報。
   const CervicalRules = (function () {
     'use strict';
     const R = RulesCore;
     const C_RULES = {
       lordosis: { loss: 10, reversal: -10 },
       listhesisPercent: 10,
+      listhesisAnteriorPercent: 5,
       gradeIMaxPercent: 25,
       narrowing: { ratio: 0.75, baseline: ['C2/3', 'C3/4', 'C4/5'] },
       collapse: { suspect: 0.8, mild: 0.75 },
@@ -1558,9 +1564,13 @@
       const percent = r6(geom.slipPercent), abs = Math.abs(percent);
       if (abs < C_RULES.listhesisPercent) return null;
       const direction = percent > 0 ? 'antero' : 'retro';
+      // 前緣條件：後緣錯位但前緣沒跟著同向動，幾何上是上下終板寬度不一致，不是平移 → posteriorOnly（不寫入報告）
+      const ant = num(geom.anteriorSlipPercent) ? r6(geom.anteriorSlipPercent) : null;
+      const sameDir = ant !== null && Math.sign(ant) === Math.sign(percent) && Math.abs(ant) >= C_RULES.listhesisAnteriorPercent;
+      if (!sameDir) return { segName, direction, percent, wording: null, posteriorOnly: true, anteriorPercent: ant };
       let wording = null;
       if (abs <= C_RULES.gradeIMaxPercent) wording = direction === 'antero' ? 'gradeI' : 'mild';
-      return { segName, direction, percent, wording };
+      return { segName, direction, percent, wording, posteriorOnly: false, anteriorPercent: ant };
     }
 
     function cervicalNarrowing(segs, excluded = []) {
@@ -1680,7 +1690,7 @@
       const fixed = new Set(arr(o.fixedLevels));
       const manual = new Set(arr(o.needsManual));
       const exists = n => hasOwn(lv, n);
-      const out = { mode, collapses: [], listheses: [], largeSlips: [], segments: {}, existingSegments: [],
+      const out = { mode, collapses: [], listheses: [], largeSlips: [], posteriorOnlySlips: [], segments: {}, existingSegments: [],
         fixedSegments: [], narrowing: [], narrowingBaseline: null, lordosis: null, belowNote: null,
         reviewLevels: [], reviewSegments: [], needsManual: Array.from(manual) };
 
@@ -1728,7 +1738,8 @@
         out.segments[name] = g;
         if (isFixed) continue; // 融合節段不判滑脫
         const f = CRL.cervicalListhesis(name, g);
-        if (f) (f.wording === null ? out.largeSlips : out.listheses).push(f);
+        if (f && f.posteriorOnly === true) out.posteriorOnlySlips.push(f);
+        else if (f) (f.wording === null ? out.largeSlips : out.listheses).push(f);
       }
 
       const nr = CRL.cervicalNarrowing(out.segments, out.fixedSegments);
@@ -1754,7 +1765,7 @@
       const fs = fx.segments || {}, es = ex.segments || {};
       const fixed = new Set([].concat(arr(fx.fixedSegments), arr(ex.fixedSegments)));
       const find = (a, n) => arr(a.listheses).concat(arr(a.largeSlips)).find(f => f.segName === n);
-      const listheses = [], largeSlips = [], singleViewSlips = [];
+      const listheses = [], largeSlips = [], singleViewSlips = [], posteriorOnlySlips = [];
       // wording 為 null（超過 Grade I 上限）的不寫句子，進 largeSlips 給未涵蓋清單
       const push = (f, suffix) => {
         const e = { segName: f.segName, direction: f.direction, wording: f.wording, suffix, percent: f.percent };
@@ -1778,6 +1789,14 @@
         else if (a && b) { push(a, 'flexion'); push(b, 'extension'); }
         else if (a || b) push(a || b, a ? 'flexion' : 'extension');
       }
+      // posterior-only：只列給未涵蓋清單（合併時等同「沒有滑脫」，上面的 find 不看它）；兩張固定聯集的節段不列
+      for (const n of SEG_ORDER) {
+        if (fixed.has(n)) continue;
+        for (const [a, suffix] of [[fx, 'flexion'], [ex, 'extension']]) {
+          const f = arr(a.posteriorOnlySlips).find(x => x.segName === n);
+          if (f) posteriorOnlySlips.push({ segName: n, direction: f.direction, percent: f.percent, suffix });
+        }
+      }
       // R13：任一張固定 → fused；兩張都有幾何 → 節段角變化量；其餘 null
       const existing = new Set([].concat(arr(fx.existingSegments), arr(ex.existingSegments)));
       const changes = {};
@@ -1794,7 +1813,7 @@
       const narrowingByView = { flexion: CRL.cervicalNarrowing(fs, excluded), extension: CRL.cervicalNarrowing(es, excluded) };
       const nset = new Set(narrowingByView.flexion.narrowed.concat(narrowingByView.extension.narrowed));
       const narrowing = SEG_ORDER.filter(n => nset.has(n));
-      return { listheses, largeSlips, hypermobility: hm.positives, judged: hm.judged, unjudged: hm.unjudged,
+      return { listheses, largeSlips, posteriorOnlySlips, hypermobility: hm.positives, judged: hm.judged, unjudged: hm.unjudged,
         allMeasurable: hm.unjudged.length === 0 && hm.judged.length > 0, singleViewSlips, changes,
         fixedSegments: excluded, narrowing, narrowingByView };
     }
@@ -1832,8 +1851,9 @@
       return a.existingSegments.every(n => fixed.has(n) || Boolean(a.segments[n]));
     }
     // (b) 任何一處來源有所見就算有所見
+    // 2026-12-21 醫師裁定：posterior-only 也擋 Unremarkable（仍不寫滑脫句，只列未涵蓋清單）
     function imageHasFinding(a) {
-      return !emptyArr(a.listheses) || !emptyArr(a.largeSlips) || !emptyArr(a.collapses)
+      return !emptyArr(a.listheses) || !emptyArr(a.largeSlips) || !emptyArr(a.posteriorOnlySlips) || !emptyArr(a.collapses)
         || !emptyArr(a.narrowing) || arr(a.fixedSegments).length > 0; // 固定節段意味 hardware／ankylosis
     }
     function qualitativeClean(q) {
@@ -1853,7 +1873,7 @@
       if (dynamic) {
         if (!dyn || dyn.allMeasurable !== true) return false;
         if (dyn.narrowingByView && Object.values(dyn.narrowingByView).some(v => !v || v.baseline == null)) return false;
-        if (!emptyArr(dyn.hypermobility) || !emptyArr(dyn.listheses) || !emptyArr(dyn.largeSlips)) return false;
+        if (!emptyArr(dyn.hypermobility) || !emptyArr(dyn.listheses) || !emptyArr(dyn.largeSlips) || !emptyArr(dyn.posteriorOnlySlips)) return false;
       }
       return qualitativeClean(q);
     }
@@ -2820,6 +2840,7 @@
         if (!dynamic) {
           if (a.lordosis === null) lines.push(`${who}：無法量測 C2 到最下可見椎體的下終板，未評估曲度`);
           for (const f of a.largeSlips || []) lines.push(`${who}：${f.segName} ${dirText(f.direction)}滑脫超過 25%，沒有核定句型，未寫入報告`);
+          for (const f of a.posteriorOnlySlips || []) lines.push(`${who}：${f.segName} 後緣${dirText(f.direction)}錯位 ${Math.round(Math.abs(f.percent))}%，前緣未同向錯位，未寫入報告`);
         }
         const hw = ownQ && Array.isArray(ownQ.hardware) ? ownQ.hardware : [];
         if (hw.some(h => !h || !String(h.description || '').trim())) lines.push(`${who}：植入物未提供描述，未寫入報告`);
@@ -2831,6 +2852,10 @@
         for (const f of dyn.largeSlips || []) {
           const who = f.suffix ? ROLE_TEXT[f.suffix] : 'Flexion／Extension';
           lines.push(`${who}：${f.segName} ${dirText(f.direction)}滑脫超過 25%，沒有核定句型，未寫入報告`);
+        }
+        for (const f of dyn.posteriorOnlySlips || []) {
+          const who = ROLE_TEXT[f.suffix];
+          lines.push(`${who}：${f.segName} 後緣${dirText(f.direction)}錯位 ${Math.round(Math.abs(f.percent))}%，前緣未同向錯位，未寫入報告`);
         }
         for (const s of dyn.singleViewSlips || []) {
           lines.push(`${s.segName}：滑脫只在 ${ROLE_TEXT[s.measuredIn]} 量得到；${ROLE_TEXT[s.unmeasuredIn]} 同節段無法量測`);
@@ -3155,6 +3180,19 @@
     }
 
     // ---------- 點選 ----------
+    // 椎體外框的畫法（未乘縮放的單位）。2026-12-21 醫師回饋：粗實線框會蓋住終板、妨礙補點，
+    // 所以一律細虛線，用顏色區分：選取中＝黃、待補點＝紅、兩者皆是＝同一個框上紅黃相間。
+    const BOX_SELECTED = '#ffd400', BOX_MANUAL = '#ff3b3b';
+    function bodyBoxStrokes({ isManual, sel, color }) {
+      if (isManual && sel) {
+        return [{ color: BOX_MANUAL, dash: [7, 13], offset: 0, width: 1.5, alpha: 1 },
+          { color: BOX_SELECTED, dash: [7, 13], offset: 10, width: 1.5, alpha: 1 }];
+      }
+      if (sel) return [{ color: BOX_SELECTED, dash: [8, 5], offset: 0, width: 1.5, alpha: 1 }];
+      if (isManual) return [{ color: BOX_MANUAL, dash: [8, 5], offset: 0, width: 1.5, alpha: 1 }];
+      return [{ color, dash: [6, 4], offset: 0, width: 1, alpha: 0.6 }];
+    }
+
     function nearestCorner(bodies, x, y, maxDist) {
       let best = null;
       (bodies || []).forEach((b, pos) => {
@@ -3328,7 +3366,7 @@
       manualOpts, hideCandidates, hiddenStatus, stage1ImageNames, cervicalQualitativeProblems,
       allConfirmed, buildExport, servedModels, otherServedModels, MASK_CONFIRM_TEXT, maskCoverage, reportView,
       REPORT_DISCARD_TEXT, studyChangeReport, runStartCheck, maskCheck, needsMaskReconfirm, stage2ResultFields,
-      baseName, pasteTargetRole, isTextInputTarget, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
+      baseName, pasteTargetRole, isTextInputTarget, bodyBoxStrokes, nearestCorner, bodyAt, contextTargetBody, contextMenuItems,
       insertPosition, insertLevel, removeLevel, refitBox, addableLevels, contextAddItems, addPrompt,
       shiftStage1, promptsFor, addCandidates, resultResetFields, regionMismatchMessage, stage1ErrorMessage,
       trainingId, trainingFileNames, trainingMasks, aiSnapshot, buildTrainingCorrected, buildTrainingAi, trainingCollision };
@@ -3920,16 +3958,16 @@
       const color = isManual ? '#ff3b3b' : req.length ? '#38e07b' : '#9aa0a6';
       const bb = b.bbox;
       if (bb) {
-        g.setLineDash(isManual || sel ? [] : [6 * s, 4 * s]);
-        g.lineWidth = (isManual ? 3 : sel ? 2 : 1) * s;
-        g.strokeStyle = sel ? '#ffd400' : color;
-        g.globalAlpha = isManual || sel ? 1 : 0.6;
-        g.strokeRect(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
-        if (isManual && sel) {
-          g.strokeStyle = '#ff3b3b';
-          g.strokeRect(bb[0] - 4 * s, bb[1] - 4 * s, bb[2] - bb[0] + 8 * s, bb[3] - bb[1] + 8 * s);
+        for (const k of UiCore.bodyBoxStrokes({ isManual, sel, color })) {
+          g.setLineDash(k.dash.map(d => d * s));
+          g.lineDashOffset = k.offset * s;
+          g.lineWidth = k.width * s;
+          g.strokeStyle = k.color;
+          g.globalAlpha = k.alpha;
+          g.strokeRect(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
         }
         g.globalAlpha = 1;
+        g.lineDashOffset = 0;
         g.setLineDash([]);
       }
       for (const end of ['sup', 'inf']) {
@@ -4829,6 +4867,20 @@
   $('modelSelect').value = UiCore.DEFAULT_MODEL;
   $('modelSelect').addEventListener('change', renderKeyRows);
   renderKeyRows();
+  // Chrome 在上一頁／下一頁、還原分頁或重開瀏覽器還原工作階段時，會把表單控制項的舊值填回去卻不觸發 change：
+  // 畫面顯示 GPT／頸椎／兩張，JS 狀態卻仍是預設（key 欄顯示錯、甚至跑錯部位的流程）。
+  // 控制項已加 autocomplete="off"；這裡再以 JS 狀態為準把控制項寫回去（persisted＝bfcache 整頁保留，狀態與控制項本來一致）。
+  function syncControlsToState(persisted) {
+    $(state.region === 'C' ? 'regionCervical' : 'regionLumbar').checked = true;
+    $(state.mode === 'dynamic' ? 'modeDynamic' : 'modeSingle').checked = true;
+    if (!persisted) {
+      $('modelSelect').value = UiCore.DEFAULT_MODEL;
+      $('apiKey').value = '';      // API Key 絕不還原
+      $('openaiKey').value = '';
+    }
+    renderKeyRows();
+  }
+  window.addEventListener('pageshow', e => syncControlsToState(e.persisted));
   for (const id of ['regionLumbar', 'regionCervical']) {
     $(id).addEventListener('change', e => {
       if (state.running || training.saving) {

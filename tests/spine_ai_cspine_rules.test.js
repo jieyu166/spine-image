@@ -57,7 +57,7 @@ test('cervicalSegmentName', () => {
 
 test('C_RULES 門檻與 spec 一致', () => {
   deepEqual(C.C_RULES, {
-    lordosis: { loss: 10, reversal: -10 }, listhesisPercent: 10, gradeIMaxPercent: 25,
+    lordosis: { loss: 10, reversal: -10 }, listhesisPercent: 10, listhesisAnteriorPercent: 5, gradeIMaxPercent: 25,
     narrowing: { ratio: 0.75, baseline: ['C2/3', 'C3/4', 'C4/5'] },
     collapse: { suspect: 0.8, mild: 0.75 }, collapseLevels: ['C3', 'C4', 'C5', 'C6', 'C7'],
     hypermobilityDiffDeg: 11, segOrder: ['C2/3', 'C3/4', 'C4/5', 'C5/6', 'C6/7', 'C7/T1'],
@@ -107,9 +107,10 @@ test('R10 曲度精確邊界與浮點雜訊', () => {
 });
 
 test('cervicalListhesis', () => {
-  const g = p => ({ slipPercent: p });
+  const g = (p, a = p) => ({ slipPercent: p, anteriorSlipPercent: a }); // 前緣預設與後緣相同（純平移）
   assert.equal(C.cervicalListhesis('C4/5', g(9.5)), null);
-  deepEqual(C.cervicalListhesis('C4/5', g(10.5)), { segName: 'C4/5', direction: 'antero', percent: 10.5, wording: 'gradeI' });
+  deepEqual(C.cervicalListhesis('C4/5', g(10.5)), { segName: 'C4/5', direction: 'antero', percent: 10.5, wording: 'gradeI',
+    posteriorOnly: false, anteriorPercent: 10.5 });
   const r = C.cervicalListhesis('C4/5', g(-10.5));
   assert.equal(r.direction, 'retro'); assert.equal(r.wording, 'mild');
   const big = C.cervicalListhesis('C4/5', g(30));
@@ -120,7 +121,7 @@ test('cervicalListhesis', () => {
 });
 
 test('R10 滑脫精確邊界與浮點雜訊', () => {
-  const g = p => ({ slipPercent: p });
+  const g = (p, a = p) => ({ slipPercent: p, anteriorSlipPercent: a });
   const a = C.cervicalListhesis('C3/4', g(10));
   assert.equal(a.direction, 'antero'); assert.equal(a.wording, 'gradeI');
   const b = C.cervicalListhesis('C3/4', g(-10));
@@ -131,6 +132,27 @@ test('R10 滑脫精確邊界與浮點雜訊', () => {
   assert.equal(C.cervicalListhesis('C3/4', g(25.0000000004)).wording, 'gradeI');
   assert.equal(C.cervicalListhesis('C3/4', g(25.1)).wording, null);
   assert.equal(C.cervicalListhesis('C3/4', g(-25)).wording, 'mild');
+});
+
+test('cervicalListhesis 前緣條件（2026-12-21）：後緣 ≥ 10% 且前緣同向 ≥ 5% 才報', () => {
+  const g = (p, a) => (a === undefined ? { slipPercent: p } : { slipPercent: p, anteriorSlipPercent: a });
+  const r1 = C.cervicalListhesis('C4/5', g(12, 6));
+  assert.equal(r1.wording, 'gradeI'); assert.equal(r1.posteriorOnly, false); assert.equal(r1.anteriorPercent, 6);
+  const r2 = C.cervicalListhesis('C4/5', g(-12, -6));
+  assert.equal(r2.wording, 'mild'); assert.equal(r2.direction, 'retro'); assert.equal(r2.posteriorOnly, false);
+  deepEqual(C.cervicalListhesis('C4/5', g(12, 4.999)), { segName: 'C4/5', direction: 'antero', percent: 12, wording: null,
+    posteriorOnly: true, anteriorPercent: 4.999 });
+  const edge = C.cervicalListhesis('C4/5', g(12, 5));
+  assert.equal(edge.wording, 'gradeI'); assert.equal(edge.posteriorOnly, false);
+  const rev = C.cervicalListhesis('C4/5', g(-12, 6)); // 前後緣反向
+  assert.equal(rev.posteriorOnly, true); assert.equal(rev.wording, null); assert.equal(rev.direction, 'retro');
+  const missing = C.cervicalListhesis('C4/5', g(12)); // 缺 anteriorSlipPercent
+  assert.equal(missing.posteriorOnly, true); assert.equal(missing.anteriorPercent, null);
+  assert.equal(C.cervicalListhesis('C4/5', g(12, NaN)).posteriorOnly, true);
+  const large = C.cervicalListhesis('C4/5', g(30, 20)); // 超過 25%：沒有核定句型，但不是 posterior-only
+  assert.equal(large.wording, null); assert.equal(large.posteriorOnly, false);
+  assert.equal(C.cervicalListhesis('C4/5', g(30, 2)).posteriorOnly, true);
+  assert.equal(C.cervicalListhesis('C4/5', g(9.9, 20)), null); // 後緣未達 10% 先擋掉
 });
 
 test('cervicalListhesis 搭配 segmentGeometry 的真實幾何', () => {
