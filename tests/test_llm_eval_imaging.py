@@ -509,7 +509,7 @@ def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
     img_dir = tmp_path / "imgs"
     img_dir.mkdir()
     aliases = {}
-    for k in range(1, 5):
+    for k in range(1, 6):
         Image.new("RGBA", (600, 1400), (128, 128, 128, 255)).save(img_dir / f"chart{k}.png")
         aliases[f"case0{k}"] = f"chart{k}"
     (tmp_path / "case_aliases.json").write_text(json.dumps({"aliases": aliases}), encoding="utf-8")
@@ -521,13 +521,14 @@ def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
         _msg(stop_reason="refusal", stop_details=refusal),           # case02 stage-1 refusal
         _msg(payload=s1), _msg(stop_reason="max_tokens"),            # case03 stage-2 max_tokens
         _msg(payload=_s1_payload(3)),                                # case04 stage-1 invalid
+        _msg(stop_reason="schema_enforcement_failed"),               # case05 stage-1 schema_enforcement_failed
     ]
     fake = _FakeMessages(script)
     monkeypatch.setattr(anthropic, "Anthropic", lambda api_key: _Obj(beta=_Obj(messages=fake)))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-not-a-key")
     out = tmp_path / "run"
     assert rts.main(["--images", str(img_dir), "--out", str(out)]) == 0
-    assert len(fake.calls) == 6 and fake.script == []
+    assert len(fake.calls) == 7 and fake.script == []
     printed = capsys.readouterr().out
     assert "test-not-a-key" not in printed and "chart" not in printed
 
@@ -545,16 +546,35 @@ def test_main_paid_path_with_stub_client(tmp_path, monkeypatch, capsys):
     assert f3["error"] == "stage2 max_tokens" and len(f3["served_model"]) == 2 and f3["stage1"] == s1
     f4 = json.loads((out / "failed" / "case04.json").read_text(encoding="utf-8"))
     assert f4["error"].startswith("stage1 invalid") and len(f4["served_model"]) == 1
+    f5 = json.loads((out / "failed" / "case05.json").read_text(encoding="utf-8"))
+    assert f5["error"] == "stage1 schema_enforcement_failed" and len(f5["served_model"]) == 1
     assert not (out / "case02.json").exists()
 
     summ = json.loads((out / "summary.json").read_text(encoding="utf-8"))
-    assert summ["ok"] == ["case01"] and summ["failed"] == ["case02", "case03", "case04"]
-    assert summ["input_tokens"] == 600 and summ["served_model_mismatch"] == []
+    assert summ["ok"] == ["case01"] and summ["failed"] == ["case02", "case03", "case04", "case05"]
+    assert summ["input_tokens"] == 700 and summ["served_model_mismatch"] == []
 
     # every request has the agreed shape
     for req in fake.calls:
         assert req["betas"] == ["server-side-fallback-2026-07-01"] and req["fallbacks"] == "default"
         assert "thinking" not in req and "tool_choice" not in req
+
+
+def test_prices_include_opus_5_6():
+    assert rts.PRICES["claude-opus-5-6"] == (4.0, 20.0)
+
+
+def test_call_stage_non_end_turn_and_last_text_block():
+    # 非 end_turn 一律不解析，info["error"] 為 stop_reason；end_turn 取最後一個 text block
+    for sr in ("schema_enforcement_failed", "pause_turn"):
+        fake = _FakeMessages([_msg(stop_reason=sr, payload={"ok": 1})])
+        client = _Obj(beta=_Obj(messages=fake))
+        out, info = rts.call_stage(client, {})
+        assert out is None and info["error"] == sr
+    m = _msg(payload={"first": 1})
+    m.content.append(_Obj(type="text", text=json.dumps({"last": 2})))
+    out, info = rts.call_stage(_Obj(beta=_Obj(messages=_FakeMessages([m]))), {})
+    assert out == {"last": 2} and info["error"] is None
 
 
 def test_api_error_case_counts_as_wrong_not_excluded(tmp_path, monkeypatch, capsys):
