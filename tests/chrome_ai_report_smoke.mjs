@@ -1018,6 +1018,34 @@ try {
   check('L-slip2 L3/4 位移 10% → 報告有 Grade 1 spondylolisthesis of L3 on L4.',
     sL2.reportText.split('\n').includes('Grade 1 spondylolisthesis of L3 on L4.'), sL2.reportText);
 
+  // ================= M56. Opus 5.6 輸出不符合格式 → 改選 Opus 5.5 重試 =================
+  await open('');
+  await inject(['single']);
+  // 預設模型（Opus 5.6）一律回 schema_enforcement_failed；其他模型照原本的 mock 回應
+  await evaluate(`(() => { const m = window.__SPINE_AI_MOCK__, orig = m.respond; window.__calls56 = 0;
+    m.respond = async (req, meta) => (req.model === 'claude-opus-5-6'
+      ? (window.__calls56++, { content: [], stop_reason: 'schema_enforcement_failed', stop_details: null, usage: { input_tokens: 1000, output_tokens: 0 }, model: req.model })
+      : orig.call(m, req, meta)); return true; })()`);
+  await setFile('fileNeutral', 0, 'case_m56.png');
+  await poll(async () => (await snap()).images[0]?.imageInfo?.pixelSha256, 20000, 'm56 image loaded');
+  const m56Default = await evaluate(`document.getElementById('modelSelect').value`);
+  await click('startBtn');
+  const m56Fail = await poll(async () => { const s = await snap(); return !s.running && s.images[0].status === 'failed' ? s : null; }, 20000, 'm56 failure');
+  const m56Prog = await progressText();
+  check('M56a 預設 Opus 5.6 回 schema_enforcement_failed：不解析、訊息說明輸出不符合格式並提示改選 Claude Opus 5.5，且有「重試這張」',
+    m56Default === 'claude-opus-5-6' && m56Fail.images[0].error.kind === 'invalid_json' && m56Fail.images[0].error.userMessage.includes('不符合指定格式')
+    && m56Fail.images[0].error.userMessage.includes('可改選 Claude Opus 5.5') && m56Prog.includes('重試這張') && (await evaluate('window.__calls56')) === 1
+    && (await evaluate('window.__calls.length')) === 0, { err: m56Fail.images[0].error, m56Prog });
+  await selModel('claude-opus-5-5');
+  await evaluate(`(() => { const b = [...document.querySelectorAll('#progressList button')].find(x => x.textContent === '重試這張');
+    if (!b || b.disabled) throw new Error('retry button missing/disabled'); b.click(); return true; })()`);
+  const m56Done = await waitDone(1);
+  const m56Calls = await evaluate('window.__calls.map(c => c.model)');
+  check('M56b 改選 Opus 5.5 後按「重試這張」：兩階段都以 claude-opus-5-5 送出並完成，沒有再呼叫 5.6',
+    m56Done.images[0].status === 'done' && m56Calls.length === 2 && m56Calls.every(m => m === 'claude-opus-5-5')
+    && (await evaluate('window.__calls56')) === 1 && m56Done.images[0].calls.every(c => c.model === 'claude-opus-5-5'),
+    { status: m56Done.images[0].status, m56Calls });
+
   check('Z1 全程沒有 confirm（遮罩覆蓋）對話框', !dialogs.some(maskConfirm), dialogs);
   check('Z2 全程 console 沒有 error、warning 或例外', consoleProblems.length === 0, consoleProblems);
 
