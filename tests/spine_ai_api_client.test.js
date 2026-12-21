@@ -120,6 +120,75 @@ test('callStage：文字不是合法 JSON、或沒有 text 區塊 → invalid_js
   }
 });
 
+const OPUS56 = 'claude-opus-5-6';
+const stopped = (over, params = PARAMS) => A.callStage(fakeClient(msg(over)), params).then(() => null, e => e);
+
+test('callStage：schema_enforcement_failed 且 content 為空 → schema_failed；5.6 的訊息提示可切回 5.5', async () => {
+  const err = await stopped({ stop_reason: 'schema_enforcement_failed', content: [] });
+  assert.ok(err);
+  assert.equal(err.kind, 'schema_failed');
+  const c = A.classifyError(err, undefined, undefined, OPUS56);
+  assert.equal(c.kind, 'invalid_json');
+  assert.match(c.userMessage, /不符合指定格式/);
+  assert.match(c.userMessage, /Claude Opus 5\.5/);
+});
+
+test('callStage：schema_enforcement_failed 且文字被截斷 → 仍是 schema_failed，不當成不可解析的 JSON', async () => {
+  const err = await stopped({ stop_reason: 'schema_enforcement_failed', content: [{ type: 'text', text: '{"a":' }] });
+  assert.equal(err.kind, 'schema_failed');
+});
+
+test('callStage：end_turn 有多個 text 區塊時取最後一個', async () => {
+  const r = await A.callStage(fakeClient(msg({ content: [{ type: 'text', text: '{"a":' }, { type: 'thinking', thinking: '' },
+    { type: 'text', text: '{"last":1}' }] })), PARAMS);
+  assert.deepEqual(plain(r.json), { last: 1 });
+});
+
+test('callStage：未知或缺少的 stop_reason → stopped，不解析', async () => {
+  for (const sr of ['pause_turn', 'stop_sequence', null]) {
+    const err = await stopped({ stop_reason: sr, content: [{ type: 'text', text: '{"ok":true}' }] });
+    assert.equal(err.kind, 'stopped', String(sr));
+    const c = A.classifyError(err);
+    assert.equal(c.kind, 'other');
+    assert.match(c.userMessage, /回應提前結束/);
+  }
+  const c = A.classifyError(await stopped({ stop_reason: 'pause_turn' }));
+  assert.match(c.userMessage, /pause_turn/);
+  assert.match(A.classifyError(await stopped({ stop_reason: null })).userMessage, /未提供/);
+});
+
+test('classifyError：refusal 的切回提示只在 Opus 5.6 出現；其餘維持原文', async () => {
+  const err = await stopped({ stop_reason: 'refusal', stop_details: { category: 'bio', explanation: 'x' }, content: [] });
+  const base = '模型拒絕回應（類別：bio）。可改用另一個模型重試，或改為人工標註。';
+  assert.equal(A.classifyError(err).userMessage, base);
+  assert.equal(A.classifyError(err, undefined, undefined, 'claude-opus-5-5').userMessage, base);
+  assert.equal(A.classifyError(err, undefined, undefined, 'claude-sonnet-5-5').userMessage, base);
+  assert.equal(A.classifyError(err, undefined, undefined, OPUS56).userMessage,
+    '模型拒絕回應（類別：bio）。可改選 Claude Opus 5.5（前一版）重試，或改為人工標註。');
+});
+
+test('classifyError：invalid_json 的切回提示；OpenAI 路徑文字不變', () => {
+  const e = new A.StageError('invalid_json', 'unparseable JSON');
+  assert.equal(A.classifyError(e, undefined, 'anthropic', OPUS56).userMessage,
+    '回應不是可解析的 JSON，請重試；若一再發生，可改選 Claude Opus 5.5（前一版）重試。');
+  assert.equal(A.classifyError(e, undefined, 'anthropic', 'claude-sonnet-5-5').userMessage,
+    '回應不是可解析的 JSON，請重試；若一再發生，可改用另一個模型重試。');
+  assert.equal(A.classifyError(e, undefined, 'openai', 'gpt-6.3-astra').userMessage, '回應不是可解析的 JSON，請重試。');
+});
+
+test('classifyError：HTTP 400 的資料保留與切回提示', () => {
+  const mk = message => ({ status: 400, error: { error: { type: 'invalid_request_error', message } } });
+  const ret = A.classifyError(mk('This model requires 30-day data retention'), undefined, undefined, OPUS56);
+  assert.equal(ret.kind, 'other');
+  assert.match(ret.userMessage, /30 天資料保留/);
+  assert.match(ret.userMessage, /Claude Opus 5\.5/);
+  const plainBase = 'API 拒絕這次請求（HTTP 400，invalid_request_error）。';
+  assert.equal(A.classifyError(mk('image exceeds limits')).userMessage, plainBase);
+  assert.equal(A.classifyError(mk('image exceeds limits'), undefined, undefined, 'claude-opus-5-5').userMessage, plainBase);
+  assert.equal(A.classifyError(mk('image exceeds limits'), undefined, undefined, OPUS56).userMessage,
+    plainBase + '若一再發生，可改選 Claude Opus 5.5（前一版）重試。');
+});
+
 test('callStage：API 錯誤原樣拋出，交給 classifyError', async () => {
   const e = Object.assign(new Error('401 invalid x-api-key'), { status: 401, name: 'AuthenticationError' });
   const err = await A.callStage(fakeClient(null, e), PARAMS).then(() => null, x => x);

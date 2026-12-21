@@ -356,8 +356,8 @@ try {
   await click('startBtn');
   const sDone = await waitDone(1);
   const calls = await evaluate('window.__calls');
-  check('A3 兩階段各呼叫一次，模型為預設 claude-opus-5-5',
-    calls.length === 2 && calls[0].stage === 'stage1' && calls[1].stage === 'stage2' && calls.every(c => c.model === 'claude-opus-5-5'), calls);
+  check('A3 兩階段各呼叫一次，模型為預設 claude-opus-5-6',
+    calls.length === 2 && calls[0].stage === 'stage1' && calls[1].stage === 'stage2' && calls.every(c => c.model === 'claude-opus-5-6'), calls);
   check('A4 max_tokens：第 1 階段 32000、第 2 階段 16000', calls[0].max_tokens === 32000 && calls[1].max_tokens === 16000, calls);
   check('A5 第 1 階段請求為 3 張影像在前、文字在後', JSON.stringify(calls[0].blocks) === JSON.stringify(['image', 'image', 'image', 'text']), calls[0].blocks);
   check('A6 第 2 階段 9 張 crop 影像（1 個頂端＋8 個接面）', calls[1].nImages === 9, calls[1]);
@@ -436,7 +436,7 @@ try {
   check('A29 匯出椎體為 T12、L1–L5、S1', JSON.stringify(exp.vertebrae.map(v => v.name)) === JSON.stringify(['T12', 'L1', 'L2', 'L3', 'L4', 'L5', 'S1']), exp.vertebrae.map(v => v.name));
   check('A30 imageInfo.pixelSha256 等於塗黑前的雜湊', exp.imageInfo.pixelSha256 === origHash && exp.imageInfo.pixelHashMethod === 'r-channel-v1', exp.imageInfo);
   check('A31 annotationReview.method 含要求的模型、servedModels 為實際回應、physicianReviewed 為 true',
-    exp.annotationReview.method.includes('claude-opus-5-5') && JSON.stringify(exp.annotationReview.servedModels) === JSON.stringify(['claude-opus-5-5']) && exp.annotationReview.physicianReviewed === true && !!exp.annotationReview.reviewedAt, exp.annotationReview);
+    exp.annotationReview.method.includes('claude-opus-5-6') && JSON.stringify(exp.annotationReview.servedModels) === JSON.stringify(['claude-opus-5-6']) && exp.annotationReview.physicianReviewed === true && !!exp.annotationReview.reviewedAt, exp.annotationReview);
   const vS1 = exp.vertebrae.find(v => v.name === 'S1'), vL3 = exp.vertebrae.find(v => v.name === 'L3');
   check('A32 匯出的 S1 上終板為原座標、L3 上終板前角為拖動後座標',
     JSON.stringify(vS1.points.anteriorSuperior) === JSON.stringify(pt(7, 'SA')) && JSON.stringify(vS1.points.posteriorSuperior) === JSON.stringify(pt(7, 'SP'))
@@ -921,7 +921,7 @@ try {
   const g0 = await snap();
   check('G1a 預設 Claude：只顯示 Anthropic key 欄', g0.keyRows.anthropic && !g0.keyRows.openai, g0.keyRows);
   const optList = await evaluate(`[...document.getElementById('modelSelect').options].map(o => o.value + '|' + o.textContent)`);
-  check('G1b 模型下拉第三個選項為 GPT-6.3 Astra（OpenAI）', optList.length === 3 && optList[2] === `${GPT}|GPT-6.3 Astra（OpenAI）`, optList);
+  check('G1b 模型下拉依序為 Opus 5.6（預設，試用中）、Opus 5.5（前一版，可切回）、Sonnet 5.5、GPT-6.3 Astra（OpenAI）', JSON.stringify(optList) === JSON.stringify(['claude-opus-5-6|Claude Opus 5.6（預設，試用中）', 'claude-opus-5-5|Claude Opus 5.5（前一版，可切回）', 'claude-sonnet-5-5|Claude Sonnet 5.5（較快、較便宜）', `${GPT}|GPT-6.3 Astra（OpenAI）`]), optList);
   // 假 key（mock 不會用到），只檢查兩欄各自保留、snapshot 不帶出
   await evaluate(`document.getElementById('apiKey').value = 'sk-ant-smoke-fake-a'; true`);
   await selModel(GPT);

@@ -331,7 +331,7 @@ try {
     JSON.stringify(ai.stage2Original.bodies[1].sup.a) === JSON.stringify(modelC3) && JSON.stringify(modelC3) !== JSON.stringify(edited)
     && JSON.stringify(ai.responseIds) === JSON.stringify({ stage1: 'msg_mock_stage1_0_r1', stage2: 'msg_mock_stage2_0_r1' })
     && ai.id === idC && ai.region === 'C' && ai.mode === 'single' && ai.role === 'neutral' && ai.promptVersion === '1'
-    && ai.model === 'claude-opus-5-5' && JSON.stringify(ai.image.masks) === JSON.stringify(sentMasks)
+    && ai.model === 'claude-opus-5-6' && JSON.stringify(ai.image.masks) === JSON.stringify(sentMasks)
     && JSON.stringify(ai.image.masksAtSave) === JSON.stringify([laterMask]) && ai.image.file === `${idC}.png`
     && ai.image.sha256 === png.sha256 && ai.sourcePixelSha256 === hashC && ai.savedAt === corr.exportDate
     && ai.stage1Raw && ai.stage1Raw.suggestedC2Index === 0 && ai.stage2Raw && ai.stage2Raw.bodies.length === 6
