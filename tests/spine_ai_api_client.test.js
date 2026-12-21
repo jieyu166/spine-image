@@ -183,6 +183,9 @@ test('classifyError：HTTP 400 的資料保留與切回提示', () => {
   assert.match(ret.userMessage, /30 天資料保留/);
   assert.match(ret.userMessage, /Claude Opus 5\.5/);
   const plainBase = 'API 拒絕這次請求（HTTP 400，invalid_request_error）。';
+  // 沒選 Opus 5.6 時，含 retention 的 400 不套用 5.6 的說明
+  assert.equal(A.classifyError(mk('This model requires 30-day data retention')).userMessage, plainBase);
+  assert.equal(A.classifyError(mk('This model requires 30-day data retention'), undefined, undefined, 'claude-opus-5-5').userMessage, plainBase);
   assert.equal(A.classifyError(mk('image exceeds limits')).userMessage, plainBase);
   assert.equal(A.classifyError(mk('image exceeds limits'), undefined, undefined, 'claude-opus-5-5').userMessage, plainBase);
   assert.equal(A.classifyError(mk('image exceeds limits'), undefined, undefined, OPUS56).userMessage,

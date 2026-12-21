@@ -431,10 +431,10 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
   - 輸出不符合指定格式（`stop_reason` 為 `schema_enforcement_failed`）：這次輸出會被捨棄，但仍會計費。
   - HTTP 400 提到資料保留：Opus 5.6 需要 API 帳戶設定 30 天資料保留，可到 Anthropic Console 調整，或改選 Opus 5.5。
   - 拒答（`stop_reason` 為 `refusal`）：安全分類較嚴，可改選 Opus 5.5 或改為人工標註。
-- 要整個退回前一版：把 `spine-ai-report.html` 內 `UiCore.DEFAULT_MODEL` 改回 `'claude-opus-5-5'`，選單的「預設」標記會跟著移到 5.5。
+- 要整個退回前一版：把 `spine-ai-report.html` 內 `UiCore.DEFAULT_MODEL` 改回 `'claude-opus-5-5'`，選單的「預設」標記會跟著移到 5.5。在下拉選單改選 Opus 5.5 只對目前這個分頁有效，重新整理頁面後會回到預設的 5.6。
 - `buildRequest` 組出請求，`callStage` 以 `client.beta.messages.stream(...).finalMessage()` 送出。請求用 `output_config.format`（`json_schema`）強制結構化輸出，`output_config.effort` 取自 `pipeline-prompts`。`max_tokens` 第一階段 32000、第二階段 16000，不送 thinking 參數。另帶 server-side fallback beta（`fallbacks: 'default'`），主要模型無法服務時，可能由伺服器端改用備援模型回應。
 - 影像以 base64 PNG 送出，並設定 `oversized_image: 'error'`，不讓 API 自行縮圖。送出前先在本機檢查尺寸（長邊 ≤ 2576 px、以 28 px 為一格估算不超過 4784 格），超過就停止，不會送出。
-- `callStage` 遇到 `stop_reason` 為 `refusal` 時顯示拒絕類別，建議換模型或改人工標註；`max_tokens` 視為截斷；沒有文字區塊或 JSON 無法解析視為 `invalid_json`。頁面不會自動重跑失敗的階段，失敗的影像有個別的「重試這張」鈕，由醫師決定是否再付費呼叫。
+- `callStage` 遇到 `stop_reason` 為 `refusal` 時顯示拒絕類別，建議換模型或改人工標註；`max_tokens` 視為截斷；`schema_enforcement_failed`（Opus 5.6 的輸出不符合格式）會捨棄輸出並提示重試；其他不是 `end_turn` 的停止原因一律不解析；只讀最後一個文字區塊，沒有文字區塊或 JSON 無法解析視為 `invalid_json`。頁面不會自動重跑失敗的階段，失敗的影像有個別的「重試這張」鈕，由醫師決定是否再付費呼叫。
 
 #### Provider 分流（GPT-6.3 Astra）
 

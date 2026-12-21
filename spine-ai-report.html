@@ -2392,7 +2392,8 @@
       if (/^APIConnection(Timeout)?Error$/.test(name) || /failed to fetch|networkerror|network error|load failed|err_internet|err_network|connection error|timed out/i.test(message)) {
         return out('network', '無法連線到 Anthropic API，請確認網路（醫院防火牆需允許 api.anthropic.com）後重試。');
       }
-      if (status === 400 && /retention/i.test(redact(apiMsg, secrets))) {
+      // 只在選 Opus 5.6 時套用；其他模型遇到含 retention 的 400 維持原本的訊息
+      if (is56 && status === 400 && /retention/i.test(redact(apiMsg, secrets))) {
         return out('other', '這個 API 帳戶的資料保留設定不符合所選模型的要求（Claude Opus 5.6 需要 30 天資料保留）。請改選 Claude Opus 5.5，或到 Anthropic Console 調整。', apiMsg);
       }
       if (status === 400 || status === 413 || type === 'invalid_request_error' || type === 'request_too_large') {
