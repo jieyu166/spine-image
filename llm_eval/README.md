@@ -72,6 +72,30 @@ r1：第一階段在 xhigh 下有 5/11（case03、05、07、10、11）用完 `ma
 
 v1 失敗型態：5/11 把 L5 當成 S1（shift −1），1/11 反方向錯一節。case03 的第一階段 bbox 偏前約 200 px，裁切圖沒有涵蓋後壁，所有後角都是 null。
 
+## Claude Opus 5.6 試跑（2026-12-22）
+
+同一批 11 張調整集、目前的提示詞與裁切設定（含 r2 之後加寬的第二階段 crop）、effort 維持 high，只把模型換成 `claude-opus-5-6`，醫師核准費用後執行一次。11/11 成功，兩階段都以 `end_turn` 結束，沒有拒答、沒有 `schema_enforcement_failed`、沒有轉到備援模型。實際費用約 2.33 美元（每張約 0.21 美元），平均每張約 50 秒。
+
+```
+python llm_eval/run_two_stage.py --images Images/202611 --out llm_eval/runs/<日期>_opus56 --model claude-opus-5-6
+python llm_eval/score_corners.py --gt-dir Images/202611 --pred-dir llm_eval/runs/<run> --aliases Images/case_aliases.json --exclude case04,case06
+```
+
+| 排除 case04、case06 後的 9 張 | Opus 5.6（2026-12-22） | Opus 5.5（r1b，2026-12-13） | 關卡 |
+|---|---|---|---|
+| 節段命名正確 | 8/9 | 5/9 | ≥ 8/9 |
+| @best 角點誤差中位數／P90（px） | 15.1／39.0 | 19.5／76.5 | 中位數 ≤ 25 |
+| coverage | 210/216（97.2%） | 170/216（78.7%） | ≥ 95% |
+
+全部 11 張：節段命名 10/11（5.5 為 6/11），coverage 258/264（5.5 為 214/264）。唯一錯的是 case10，S1 往下錯一節（shift +1）；5.5 在 r1b 錯的 case03、06、07、08 這次都對。
+
+解讀時的限制：
+
+- 這不是單純的模型比較。5.5 的 r1b 是在加寬第二階段 crop 之前跑的，coverage 的差距有一部分可能來自 crop，不是模型；要分開兩者，得用目前的設定重跑一次 5.5（未執行）。
+- 只跑一次，模型輸出不是每次相同；同一批 11 張既是調整集也是關卡，結果偏樂觀，宣稱可用前要在沒用來調整的影像上再驗證。
+- 這是離線腳本（Python SDK）的結果；網頁走瀏覽器端的 TypeScript SDK，頁面上的實際呼叫尚未實測。
+- 提示詞與 effort 沒有為 5.6 調整。官方建議 5.6 從 effort medium 開始比較，尚未嘗試。
+
 ## 頸椎（region C）離線評估
 
 `run_two_stage.py --region C` 與 `score_corners.py --region C` 使用 `PROMPTS.cervical`：第 1 階段送全景加 craniocervical、cervicothoracic 兩張錨點圖，錨點為 `suggestedC2Index`；第 2 階段在最後多一張 `bottom` crop（最下一節的下終板）。第 2 階段 schema 與腰椎共用。計分只取 C2 下終板（AI／PI）、C3–C7 四角、T1 上終板（AS／PS）；`--group hospital|nhanes` 依對照表的 `groups` 篩選。
