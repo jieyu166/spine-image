@@ -179,8 +179,8 @@ test('stageParams：effort／system／schema 來自 prompts，max_tokens 第 1 �
   assert.equal(s1.schema, prompts.stage1.schema);
   assert.equal(s1.maxTokens, 32000);
   assert.equal(U.stageParams(prompts, 'stage2', 'claude-opus-5-5', []).maxTokens, 16000);
-  assert.equal(U.DEFAULT_MODEL, 'claude-opus-5-5');
-  assert.deepEqual(plain(U.MODELS.map(m => m.id)), ['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.3-astra']);
+  assert.equal(U.DEFAULT_MODEL, 'claude-opus-5-6');
+  assert.deepEqual(plain(U.MODELS.map(m => m.id)), ['claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.3-astra']);
 });
 
 // ---------- 椎體、命名、needsManual、報告 ----------
@@ -335,10 +335,19 @@ test('buildExport：method 取該張影像自己的 im.model；servedModels 記�
   assert.deepEqual(d.annotationReview.servedModels, ['claude-sonnet-5-5', 'claude-sonnet-5']);
 });
 
-test('MODELS：第三個選項為 GPT-6.3 Astra（OpenAI）；modelProvider 依 id 分流', () => {
-  assert.deepEqual(plain(U.MODELS.map(m => m.id)), ['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.3-astra']);
-  assert.equal(U.MODELS[2].label, 'GPT-6.3 Astra（OpenAI）');
-  assert.equal(U.DEFAULT_MODEL, 'claude-opus-5-5');
+test('modelOptionText：下拉選單文字；只有 DEFAULT_MODEL 帶「預設」', () => {
+  const texts = plain(U.MODELS.map(m => U.modelOptionText(m)));
+  assert.deepEqual(texts, ['Claude Opus 5.6（預設，試用中）', 'Claude Opus 5.5（前一版，可切回）',
+    'Claude Sonnet 5.5（較快、較便宜）', 'GPT-6.3 Astra（OpenAI）']);
+  const marked = U.MODELS.filter(m => U.modelOptionText(m).includes('預設'));
+  assert.deepEqual(plain(marked.map(m => m.id)), [U.DEFAULT_MODEL]);
+  assert.equal(U.modelOptionText({ id: 'x', label: 'X' }), 'X');
+});
+
+test('MODELS：第四個選項為 GPT-6.3 Astra（OpenAI）；modelProvider 依 id 分流', () => {
+  assert.deepEqual(plain(U.MODELS.map(m => m.id)), ['claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.3-astra']);
+  assert.equal(U.MODELS[3].label, 'GPT-6.3 Astra');
+  assert.equal(U.DEFAULT_MODEL, 'claude-opus-5-6');
   for (const m of U.MODELS) assert.equal(U.modelProvider(m.id), m.provider, m.id);
   assert.equal(U.modelProvider('gpt-6.3-astra'), 'openai');
   assert.equal(U.modelProvider('claude-opus-5-5'), 'anthropic');

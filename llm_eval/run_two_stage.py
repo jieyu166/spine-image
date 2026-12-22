@@ -14,7 +14,7 @@ spine-ai-report.html, so the browser page and this script never drift apart.
 
     # paid run (needs ANTHROPIC_API_KEY in the environment or in the repo-root .env)
     python llm_eval/run_two_stage.py --images Images/202611 \
-        --out llm_eval/runs/<date>_<model>_<effort> [--model claude-opus-5-5] [--only case01,case02]
+        --out llm_eval/runs/<date>_<model>_<effort> [--model claude-opus-5-5|claude-opus-5-6] [--only case01,case02]
 
 Outputs and printed text use caseNN ids only; chart numbers are used only to open files.
 """
@@ -39,7 +39,9 @@ BETAS = ["server-side-fallback-2026-07-01"]
 MAX_TOKENS = {"stage1": 32000, "stage2": 16000}  # R13: stage 1 needs room for its thinking
 PANORAMA_STEP, ANCHOR_STEP, CROP_STEP = 200, 100, 25
 # USD per million tokens (input, output); claude-api skill model table, cached 2026-11-03
+# claude-opus-5-6: official model page, checked 2026-12-22 (same price as 5.5)
 PRICES = {
+    "claude-opus-5-6": (4.0, 20.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-opus-5": (5.0, 25.0),
     "claude-opus-4-8": (5.0, 25.0),
@@ -498,7 +500,13 @@ def call_stage(client, req):
     if msg.stop_reason == "max_tokens":
         info["error"] = "max_tokens"
         return None, info
-    text = next((b.text for b in msg.content if b.type == "text"), None)
+    # Opus 5.6 may end with schema_enforcement_failed (HTTP 200, empty or truncated content, still billed);
+    # only end_turn is parsed, anything else is reported as its stop_reason
+    if msg.stop_reason != "end_turn":
+        info["error"] = str(msg.stop_reason)
+        return None, info
+    # official guidance: read the last text block
+    text = next((b.text for b in reversed(msg.content) if b.type == "text"), None)
     try:
         return json.loads(text), info
     except (TypeError, ValueError):

@@ -1984,6 +1984,8 @@
     const OPENAI_SDK_URL = 'https://cdn.jsdelivr.net/npm/openai@7.74.0/+esm';
     const BETAS = ['server-side-fallback-2026-07-01'];
     const KINDS = ['auth', 'rate', 'network', 'timeout', 'refusal', 'truncated', 'invalid_json', 'internal', 'other'];
+    // 切回提示：Opus 5.6 試用期間（2026-12-22 起）失敗時，提示改選前一版 Opus 5.5
+    const OPUS_NEW = 'claude-opus-5-6';
     // OpenAI：推理 token 也算在 max_output_tokens 內，所以比 Claude 版多給 50%（模型上限 128000）
     const OPENAI_OUTPUT_FACTOR = 1.5;
     const OPENAI_MAX_OUTPUT = 128000;
@@ -2031,7 +2033,7 @@
       return new Ctor({ apiKey: key, dangerouslyAllowBrowser: true });
     }
 
-    // 與 llm_eval/run_two_stage.py _request() 相同；不送 thinking（Opus 5.5 預設 adaptive）
+    // 與 llm_eval/run_two_stage.py _request() 相同；不送 thinking（Opus 5.5／5.6 預設都是 adaptive thinking）
     function buildRequest({ model, effort, system, content, schema, maxTokens = 16000 }) {
       return {
         model,
@@ -2279,7 +2281,13 @@
         throw new StageError('refusal', 'refusal', { ...info, stopDetails: (msg && msg.stop_details) || null });
       }
       if (info.stopReason === 'max_tokens') throw new StageError('truncated', 'max_tokens', info);
-      const block = (msg && Array.isArray(msg.content) ? msg.content : []).find(b => b && b.type === 'text');
+      // Opus 5.6 的結構化輸出可能以 schema_enforcement_failed 結束（HTTP 200，content 為空或 JSON 被截斷，仍會計費）
+      if (info.stopReason === 'schema_enforcement_failed') throw new StageError('schema_failed', 'schema_enforcement_failed', info);
+      // 只有 end_turn 才解析；其他（含 null、未知值）一律不解析
+      if (info.stopReason !== 'end_turn') throw new StageError('stopped', String(info.stopReason), info);
+      // 官方要求讀「最後一個」text 區塊
+      const textBlocks = (msg && Array.isArray(msg.content) ? msg.content : []).filter(b => b && b.type === 'text');
+      const block = textBlocks[textBlocks.length - 1];
       if (!block || typeof block.text !== 'string') throw new StageError('invalid_json', 'no text block', info);
       let json;
       try { json = JSON.parse(block.text); } catch (e) { throw new StageError('invalid_json', 'unparseable JSON', info); }
@@ -2300,9 +2308,14 @@
     }
     const safeWord = (s, n = 40) => (typeof s === 'string' && /^[A-Za-z0-9_.\-]+$/.test(s) ? s.slice(0, n) : '');
 
+    // 失敗時的切換提示：Opus 5.6 可切回前一版 5.5，其餘模型只能改用另一個
+    function switchHint(model) {
+      return model === OPUS_NEW ? '可改選 Claude Opus 5.5（前一版）重試' : '可改用另一個模型重試';
+    }
+
     // userMessage 只由固定字串與狀態碼／類別組成，不引用原始錯誤訊息；detail 為遮蔽後的 API 說明。
     // provider 未給時取錯誤物件上的 provider（OpenAI 路徑會標上），否則視為 Anthropic。
-    function classifyError(err, secrets = [], provider) {
+    function classifyError(err, secrets = [], provider, model) {
       const e = typeof err === 'string' ? { message: err } : (err && typeof err === 'object' ? err : {});
       const pv = provider || (e.provider === 'openai' ? 'openai' : 'anthropic');
       const openai = pv === 'openai';
@@ -2317,6 +2330,8 @@
       const apiMsg = inner && inner.error && typeof inner.error.message === 'string' ? inner.error.message
         : (inner && typeof inner.message === 'string' ? inner.message : '');
       const out = (kind, userMessage, detail = '') => ({ kind, userMessage, detail: redact(detail, secrets) });
+      const is56 = model === OPUS_NEW;
+      const hint = switchHint(model);
 
       if (e.kind === 'sdk') {
         return out('network', `無法載入 ${vendor} SDK（需要連線到 cdn.jsdelivr.net），請確認網路後重試。`);
@@ -2333,7 +2348,7 @@
       if (e.kind === 'refusal') {
         const sd = e.stopDetails || {};
         const cat = safeWord(sd.category);
-        return out('refusal', `模型拒絕回應（類別：${cat || '未提供'}）。可改用另一個模型重試，或改為人工標註。`,
+        return out('refusal', `模型拒絕回應（類別：${cat || '未提供'}）。${hint}，或改為人工標註。`,
           typeof sd.explanation === 'string' ? sd.explanation : '');
       }
       if (e.kind === 'truncated') {
@@ -2341,7 +2356,15 @@
           ? '回應超過 max_output_tokens（含推理 token）被截斷，請重試；若一再發生請改用另一個模型。'
           : '回應超過 max_tokens 被截斷，請重試；若一再發生請改用另一個模型。');
       }
-      if (e.kind === 'invalid_json') return out('invalid_json', '回應不是可解析的 JSON，請重試。');
+      if (e.kind === 'schema_failed') {
+        return out('invalid_json', '模型這次的輸出不符合指定格式，已捨棄（這次呼叫仍會計費）。請重試；若一再發生，' + hint + '。');
+      }
+      if (e.kind === 'stopped') {
+        return out('other', '回應提前結束（' + (safeWord(e.stopReason) || '未提供') + '），沒有可用的結果，請重試。');
+      }
+      if (e.kind === 'invalid_json') {
+        return out('invalid_json', openai ? '回應不是可解析的 JSON，請重試。' : '回應不是可解析的 JSON，請重試；若一再發生，' + hint + '。');
+      }
       if (e.kind === 'auth' && !status) return out('auth', `請先輸入 ${vendor} API Key。`);
 
       if (openai) {
@@ -2369,8 +2392,12 @@
       if (/^APIConnection(Timeout)?Error$/.test(name) || /failed to fetch|networkerror|network error|load failed|err_internet|err_network|connection error|timed out/i.test(message)) {
         return out('network', '無法連線到 Anthropic API，請確認網路（醫院防火牆需允許 api.anthropic.com）後重試。');
       }
+      // 只在選 Opus 5.6 時套用；其他模型遇到含 retention 的 400 維持原本的訊息
+      if (is56 && status === 400 && /retention/i.test(redact(apiMsg, secrets))) {
+        return out('other', '這個 API 帳戶的資料保留設定不符合所選模型的要求（Claude Opus 5.6 需要 30 天資料保留）。請改選 Claude Opus 5.5，或到 Anthropic Console 調整。', apiMsg);
+      }
       if (status === 400 || status === 413 || type === 'invalid_request_error' || type === 'request_too_large') {
-        return out('other', `API 拒絕這次請求（HTTP ${status || '—'}${type ? '，' + type : ''}）。`, apiMsg);
+        return out('other', `API 拒絕這次請求（HTTP ${status || '—'}${type ? '，' + type : ''}）。` + (is56 ? '若一再發生，可改選 Claude Opus 5.5（前一版）重試。' : ''), apiMsg);
       }
       if (status && status >= 500) return out('other', `Anthropic 伺服器錯誤（HTTP ${status}），請稍後重試。`, apiMsg);
       if (status) return out('other', `API 回傳錯誤（HTTP ${status}${type ? '，' + type : ''}）。`, apiMsg);
@@ -2391,13 +2418,22 @@
   const UiCore = (() => {
     'use strict';
     const EPS = 1e-9;
-    const DEFAULT_MODEL = 'claude-opus-5-5';
+    // 要整個退回前一版時，只需把 DEFAULT_MODEL 改回 'claude-opus-5-5'（選單的「預設」標記會跟著移動）
+    const DEFAULT_MODEL = 'claude-opus-5-6';
     const MODELS = [
-      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5（預設）', provider: 'anthropic' },
-      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5（較快、較便宜）', provider: 'anthropic' },
+      { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', note: '試用中', provider: 'anthropic' },   // 2026-12-22 起試用；只離線試跑過一次（llm_eval/README.md）
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: '前一版，可切回', provider: 'anthropic' }, // 已評估的版本
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: '較快、較便宜', provider: 'anthropic' },
       // 未經本專案評估；提示詞是為 Claude 調的
-      { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra（OpenAI）', provider: 'openai' },
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', note: 'OpenAI', provider: 'openai' },
     ];
+    // 下拉選單文字：label（預設，note）；括號內只有 DEFAULT_MODEL 那一項帶「預設」
+    const modelOptionText = m => {
+      const parts = [];
+      if (m.id === DEFAULT_MODEL) parts.push('預設');
+      if (m.note) parts.push(m.note);
+      return parts.length ? `${m.label}（${parts.join('，')}）` : m.label;
+    };
     // 與 ApiClient.providerOf 相同的規則：gpt-* 走 OpenAI
     const modelProvider = id => (typeof id === 'string' && /^gpt-/i.test(id.trim()) ? 'openai' : 'anthropic');
     const MAX_TOKENS = { stage1: 32000, stage2: 16000 }; // R13
@@ -3358,7 +3394,7 @@
       return '第 1 階段回傳的椎體清單不合格，請重試。';
     }
 
-    return { EPS, DEFAULT_MODEL, MODELS, modelProvider, sameServedModel, modelMismatchNote, MAX_TOKENS, STEPS, roundHalfEven,
+    return { EPS, DEFAULT_MODEL, MODELS, modelOptionText, modelProvider, sameServedModel, modelMismatchNote, MAX_TOKENS, STEPS, roundHalfEven,
       defaultMasksPx, normalizeRect, maskAt, fitsApi, renderSize, stage1Plan, stage2Plan, gridTicks, gridFontSize,
       luma, percentileFromHist, stretchLut, imageBlock, stage2CropText, buildStage1Content, buildStage2Content,
       stageParams, requiredCorners, computeNeedsManual, ROLE_TEXT, missingLevels, uncheckedLines, reportGateClass, qualitativeToLevels, mergeQualitative, composeReport,
@@ -3746,7 +3782,7 @@
       im.status = 'failed';
       if (e && e.local) im.error = { kind: 'other', userMessage: e.userMessage, detail: ApiClient.redact(e.detail || '', secrets) };
       else {
-        im.error = ApiClient.classifyError(e, secrets, UiCore.modelProvider(model));
+        im.error = ApiClient.classifyError(e, secrets, UiCore.modelProvider(model), model);
         if (e && e.kind === 'refusal') im.error.stopDetails = e.stopDetails || null;
       }
     } finally {
@@ -3789,7 +3825,7 @@
     try {
       const provider = UiCore.modelProvider(state.runModel);
       try { made = await makeClient(provider); } catch (e) {
-        setGlobalError(ApiClient.classifyError(e, allSecrets(), provider));
+        setGlobalError(ApiClient.classifyError(e, allSecrets(), provider, state.runModel));
         return;
       }
       // I1／R21a：等待 SDK 載入時遮罩可能被改；送出前（同步、緊接著建立塗黑影像）再檢查一次
@@ -4861,7 +4897,7 @@
   for (const m of UiCore.MODELS) {
     const o = document.createElement('option');
     o.value = m.id;
-    o.textContent = m.label;
+    o.textContent = UiCore.modelOptionText(m);
     $('modelSelect').appendChild(o);
   }
   $('modelSelect').value = UiCore.DEFAULT_MODEL;

@@ -247,7 +247,7 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 
 # 1e. AI 輔助報告頁（2026-12，實驗功能）：用 Claude 看 1–2 張腰椎側位 X 光，先標每節椎體 4 角點，再產生電報體英文報告。
 #    直接用 Chrome 打開 spine-ai-report.html（不需要 Python）。流程：
-#    (1) 選模型（Claude Opus 5.5 預設、Claude Sonnet 5.5，或 GPT-6.3 Astra（OpenAI）），輸入對應的 API Key：
+#    (1) 選模型（Claude Opus 5.6（預設，試用中）、Claude Opus 5.5（前一版，可切回）、Claude Sonnet 5.5，或 GPT-6.3 Astra（OpenAI）），輸入對應的 API Key：
 #        選 Claude 顯示 Anthropic API Key 欄，選 GPT 顯示另一個 OpenAI API Key 欄；兩欄各自保留、切換模型不互相覆蓋，
 #        都只存在這個分頁的記憶體（不提供「記住」，重新整理就要重填），錯誤訊息一律遮蔽 key。
 #        GPT-6.3 Astra 是醫師每次自己選的另一個選項：沒有經過本專案評估（下方的成本與表現數字都是 Claude 的），
@@ -265,7 +265,7 @@ python export_medsam_onnx.py --decoder endplate_training_data/runs/medsam_refine
 #    (4) 每張影像都必須由醫師核對節段命名（數到 S1／L5 是否正確），確認後才會產生報告；
 #        信心高低不能當成略過檢查的理由（評估時第一階段信心無法分辨命名錯誤）。
 #    (5) 可拖曳、新增角點（影像上按右鍵可直接補點或移動角點；模型漏列整節時，在框外右鍵選「新增 L1」或按側欄「補這一節」自己標）；被拒絕的椎體會顯示紅色「需人工標點」（刻意偏離設計規格 §5.3：第二階段不重試被拒絕的椎體，改由醫師手動標點，以節省 API 用量）；匯出 JSON（v2.3）與電報體英文報告。
-#    成本與表現（claude-opus-5-5，11 張調整集；關卡數字以排除 case04、case06 後的 9 張子集量測）：每張約 54 秒、約 0.19 美元；
+#    成本與表現（claude-opus-5-5，11 張調整集；關卡數字以排除 case04、case06 後的 9 張子集量測）：每張約 54 秒、約 0.19 美元（Claude Opus 5.6 於 2026-12-22 離線試跑同一批，數字見 llm_eval/README.md）；
 #    節段命名 5/9 正確、角點誤差中位數 19.5 px、角點 coverage 78.7%、104/216（約 48%）的角點誤差 ≤ 25 px。關卡未達標，醫師於 2026-12-13 接受此做法，
 #    所以輸出一律是「草稿」，節段命名與每個角點都要人工看過。第二階段裁切範圍於最後一次評估後加寬，尚未重新量測。
 #    限制：本機以 9 張影像比對「AI 角點」與「醫師角點」各自套用同一套規則所產生的報告，只有部分報告行一致：
@@ -426,10 +426,15 @@ python import_training_capture.py <capture 資料夾> [--dry-run] [--holdout <ma
 ### API 呼叫方式
 
 - 瀏覽器直接呼叫 Anthropic API：從 jsdelivr 動態載入釘選版本的 `@anthropic-ai/sdk`（`+esm`），以 `dangerouslyAllowBrowser: true` 建立 client，金鑰由醫師在頁面輸入。
-- 模型預設 `claude-opus-5-5`，下拉選單可改 `claude-sonnet-5-5`。每張影像記錄要求的模型與每次呼叫實際回應的模型；兩者不同時頁面會標示，匯出 JSON 也會寫入 `servedModels`。
+- 模型預設 `claude-opus-5-6`，下拉選單可改選 `claude-opus-5-5`（前一版，可切回）或 `claude-sonnet-5-5`。每張影像記錄要求的模型與每次呼叫實際回應的模型；兩者不同時頁面會標示，匯出 JSON 也會寫入 `servedModels`。
+- Claude Opus 5.6 自 2026-12-22 起試用，只離線試跑過一次（11 張調整集，結果見 `llm_eval/README.md`），網頁上的實際呼叫尚未實測；安全界線也比 5.5 高。可能遇到三種情況，對策都是在下拉選單改選 Claude Opus 5.5 後重試：
+  - 輸出不符合指定格式（`stop_reason` 為 `schema_enforcement_failed`）：這次輸出會被捨棄，但仍會計費。
+  - HTTP 400 提到資料保留：Opus 5.6 需要 API 帳戶設定 30 天資料保留，可到 Anthropic Console 調整，或改選 Opus 5.5。
+  - 拒答（`stop_reason` 為 `refusal`）：安全分類較嚴，可改選 Opus 5.5 或改為人工標註。
+- 要整個退回前一版：把 `spine-ai-report.html` 內 `UiCore.DEFAULT_MODEL` 改回 `'claude-opus-5-5'`，選單的「預設」標記會跟著移到 5.5。在下拉選單改選 Opus 5.5 只對目前這個分頁有效，重新整理頁面後會回到預設的 5.6。
 - `buildRequest` 組出請求，`callStage` 以 `client.beta.messages.stream(...).finalMessage()` 送出。請求用 `output_config.format`（`json_schema`）強制結構化輸出，`output_config.effort` 取自 `pipeline-prompts`。`max_tokens` 第一階段 32000、第二階段 16000，不送 thinking 參數。另帶 server-side fallback beta（`fallbacks: 'default'`），主要模型無法服務時，可能由伺服器端改用備援模型回應。
 - 影像以 base64 PNG 送出，並設定 `oversized_image: 'error'`，不讓 API 自行縮圖。送出前先在本機檢查尺寸（長邊 ≤ 2576 px、以 28 px 為一格估算不超過 4784 格），超過就停止，不會送出。
-- `callStage` 遇到 `stop_reason` 為 `refusal` 時顯示拒絕類別，建議換模型或改人工標註；`max_tokens` 視為截斷；沒有文字區塊或 JSON 無法解析視為 `invalid_json`。頁面不會自動重跑失敗的階段，失敗的影像有個別的「重試這張」鈕，由醫師決定是否再付費呼叫。
+- `callStage` 遇到 `stop_reason` 為 `refusal` 時顯示拒絕類別，建議換模型或改人工標註；`max_tokens` 視為截斷；`schema_enforcement_failed`（Opus 5.6 的輸出不符合格式）會捨棄輸出並提示重試；其他不是 `end_turn` 的停止原因一律不解析；只讀最後一個文字區塊，沒有文字區塊或 JSON 無法解析視為 `invalid_json`。頁面不會自動重跑失敗的階段，失敗的影像有個別的「重試這張」鈕，由醫師決定是否再付費呼叫。
 
 #### Provider 分流（GPT-6.3 Astra）
 
